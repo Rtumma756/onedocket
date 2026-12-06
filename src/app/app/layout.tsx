@@ -48,8 +48,13 @@ const CLIENT_NAV: NavItem[] = [
 ];
 
 export default async function AppShell({ children }: { children: React.ReactNode }) {
-  const ctx = await requireSession().catch(() => null);
-  if (!ctx) redirect("/auth/signin");
+  // requireSession() signals the MFA gates by throwing Next.js redirect()
+  // (to /auth/mfa/setup or /auth/mfa). Do NOT catch it here: catching
+  // swallows the redirect and the layout substitutes /auth/signin, so a
+  // first sign-in loops back to sign-in and MFA enrolment is unreachable
+  // by navigation (QA Bug 2, Phase 4a fix round). requireSession() itself
+  // redirects to /auth/signin when there is truly no session.
+  const ctx = await requireSession();
   const { user } = ctx;
   const isClient = user.roles.includes("External Client") || user.roles.includes("External Participant");
   const nav = (isClient ? CLIENT_NAV : FIRM_NAV).filter((item) => hasPermission(user.roles, item.resource, item.action));

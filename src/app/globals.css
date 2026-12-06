@@ -51,52 +51,61 @@
   --breakpoint-tablet: 840px;
 }
 
-html {
-  font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.5;
-  color: var(--color-ink);
-  background: var(--color-page);
-}
+/* Base element styles live in @layer base so Tailwind utilities (which
+   live in the utilities layer) can override them. Unlayered author CSS
+   beats ALL layered CSS in the cascade, so hand-written h1/a rules left
+   outside a layer silently overrode text-[32px], text-white and the
+   nav-link colours (found by computed-style checks in the 4a fix round:
+   hero H1 rendered 24px not 32px, the white "Explore" link on the navy
+   hero rendered accent blue). */
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--color-ink);
+    background: var(--color-page);
+  }
 
-body {
-  margin: 0;
-}
+  body {
+    margin: 0;
+  }
 
-h1 {
-  font-size: 24px;
-  line-height: 1.25;
-  font-weight: 700;
-  margin: 0 0 8px;
-}
+  h1 {
+    font-size: 24px;
+    line-height: 1.25;
+    font-weight: 700;
+    margin: 0 0 8px;
+  }
 
-h2 {
-  font-size: 18px;
-  line-height: 1.3;
-  font-weight: 650;
-  margin: 0 0 8px;
-}
+  h2 {
+    font-size: 18px;
+    line-height: 1.3;
+    font-weight: 650;
+    margin: 0 0 8px;
+  }
 
-h3 {
-  font-size: 15px;
-  line-height: 1.4;
-  font-weight: 650;
-  margin: 0 0 6px;
-}
+  h3 {
+    font-size: 15px;
+    line-height: 1.4;
+    font-weight: 650;
+    margin: 0 0 6px;
+  }
 
-a {
-  color: var(--color-accent);
-  text-decoration: none;
-}
+  a {
+    color: var(--color-accent);
+    text-decoration: none;
+  }
 
-a:hover {
-  text-decoration: underline;
-}
+  a:hover {
+    text-decoration: underline;
+  }
 
-/* Visible focus everywhere (2px accent outline, offset 2px). */
-:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+  /* Visible focus everywhere (2px accent outline, offset 2px). */
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
 }
 
 /* Motion: subtle, purposeful, disabled for prefers-reduced-motion. */

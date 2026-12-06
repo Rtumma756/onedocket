@@ -48,7 +48,7 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
       db!.trustTransaction.count({ where: { trustAccount: { organizationId: SEED_ORG.id } } }),
     ]);
     expect(orgs).toBe(1);
-    expect(users).toBe(5);
+    expect(users).toBe(6);
     expect(matters).toBe(EXPECTED_SEED.matters);
     expect(clients).toBe(6);
     expect(entries).toBe(35);

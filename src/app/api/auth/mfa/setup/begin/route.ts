@@ -8,10 +8,13 @@ import { getSessionContext } from "@/lib/auth";
 export const MFA_SETUP_COOKIE = "onedocket-mfa-setup";
 
 // Begin MFA enrolment: generate a TOTP secret for the signed-in user,
-// return the otpauth URL + QR code. The secret itself is stored encrypted
-// in a short-lived httpOnly cookie — it is never sent to the browser in
-// the clear, and it only becomes the user's MFA secret after the user
-// proves it by entering a valid code (see confirm/route.ts).
+// return the otpauth URL + QR code + the secret itself (manualSecret) so
+// the user can type it into their authenticator app by hand. Returning
+// the secret to the already-authenticated user during enrolment is
+// standard authenticator UX — it is shown only to that user, only
+// during enrolment. The same secret is ALSO stored encrypted in a
+// short-lived httpOnly cookie; it only becomes the user's MFA secret
+// after the user proves it by entering a valid code (see confirm/route.ts).
 export async function POST() {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;

@@ -63,6 +63,11 @@ export const SEED_ORG = {
 };
 
 export const SEED_USERS = [
+  // Firm Owner — the only seed user who can export the audit log (the
+  // export gate allows Firm Owner / Managing Partner only). Without a
+  // seed user in one of those roles the export workflow is unreachable
+  // with the seed as shipped (QA Bug 3, Phase 4a fix round).
+  { id: seedUuid("u-whitfield"), name: "A. Whitfield", email: "whitfield@harbourlaw.example", role: "Firm Owner", initials: "AW", costRate: 150 },
   { id: seedUuid("u-tremblay"), name: "A. Tremblay", email: "tremblay@harbourlaw.example", role: "Lawyer", initials: "AT", costRate: 150 },
   { id: seedUuid("u-patel"), name: "J. Patel", email: "patel@harbourlaw.example", role: "Paralegal", initials: "JP", costRate: 90 },
   { id: seedUuid("u-nair"), name: "P. Nair", email: "nair@harbourlaw.example", role: "Law Clerk", initials: "PN", costRate: 90 },
@@ -413,7 +418,7 @@ export function buildCanonicalSeed(): CanonicalSeed {
 // engine tests and by the seed script after loading into Postgres).
 export const EXPECTED_SEED = {
   matters: 6,
-  users: 5,
+  users: 6,
   billed: 29200,
   unbilled: 6650,
   totalWorkValue: 35850,

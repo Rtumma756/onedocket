@@ -1,7 +1,7 @@
 // OneDocket public homepage — W6 pattern from design-pack/01-homepage.html.
-// Proof figures are COMPUTED from the seed ledger (loadHomepageProof),
-// never hardcoded. When this deployment has no database attached, the
-// proof strip says so plainly instead of showing fake figures.
+// The proof strip shows STATIC DEMO figures (loadHomepageProof) — fixed
+// illustrative numbers, clearly labelled — never live firm data. The
+// public page never queries a firm's ledger.
 import Link from "next/link";
 import { loadHomepageProof } from "../lib/firm";
 import { fmtMoneyWhole } from "../lib/utils";
@@ -28,9 +28,6 @@ export default async function Homepage() {
         <Link href="/auth/signin" className="text-[15px] font-medium">
           Sign in
         </Link>
-        <Link href="/auth/signin">
-          <Button>Book a Demo</Button>
-        </Link>
       </header>
 
       <main>
@@ -47,66 +44,53 @@ export default async function Homepage() {
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-4">
               <Link href="/auth/signin">
-                <Button>Book a Demo</Button>
-              </Link>
-              <Link href="/auth/signin">
-                <Button variant="secondary">Get Started</Button>
+                <Button>Get Started</Button>
               </Link>
               <a href="#what" className="text-white">
                 Explore the Platform →
               </a>
             </div>
 
-            {/* Proof preview — computed from the ledger, or an honest not-connected state. */}
+            {/* Proof preview — static DEMO figures (illustrative examples),
+                never live firm data. In the app the same figures are
+                calculated from the signed-in firm's own ledger. */}
             <div className="mt-8 rounded-[8px] bg-white p-5 text-[#1a2233]">
-              {proof ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[12px] font-medium uppercase tracking-wide text-[#8a94a6]">
-                        {proof.organizationName} · Demo firm
-                      </div>
-                      <h2 className="mt-1 text-[18px]">What the ledger says today</h2>
-                    </div>
-                    <Pill tone="teal">Trust — separate</Pill>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-[12px] font-medium uppercase tracking-wide text-[#8a94a6]">
+                    {proof.organizationName} · Demo firm — illustrative figures
                   </div>
-                  <div className="mt-4 grid gap-4 sm:grid-cols-3">
-                    <div>
-                      <div className="text-[28px] font-bold leading-none">{fmtMoneyWhole(proof.totalWorkValue)}</div>
-                      <div className="mt-1 text-[13px] text-[#5b6577]">
-                        Total work value · billed {fmtMoneyWhole(proof.billed)} + unbilled {fmtMoneyWhole(proof.unbilled)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[28px] font-bold leading-none">{fmtMoneyWhole(proof.trust.balance)}</div>
-                      <div className="mt-1 text-[13px] text-[#5b6577]">
-                        Trust balance · received {fmtMoneyWhole(proof.trust.received)} − used{" "}
-                        {fmtMoneyWhole(proof.trust.used)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[28px] font-bold leading-none">{proof.utilization}%</div>
-                      <div className="mt-1 text-[13px] text-[#5b6577]">
-                        Billable utilisation · {proof.matterCount} matters · collected{" "}
-                        {fmtMoneyWhole(proof.collected)} · outstanding {fmtMoneyWhole(proof.outstanding)}
-                      </div>
-                    </div>
+                  <h2 className="mt-1 text-[18px]">What the ledger says today</h2>
+                </div>
+                <Pill tone="teal">Trust — separate</Pill>
+              </div>
+              <div className="mt-4 grid gap-4 sm:grid-cols-3">
+                <div>
+                  <div className="text-[28px] font-bold leading-none">{fmtMoneyWhole(proof.totalWorkValue)}</div>
+                  <div className="mt-1 text-[13px] text-[#5b6577]">
+                    Total work value · billed {fmtMoneyWhole(proof.billed)} + unbilled {fmtMoneyWhole(proof.unbilled)}
                   </div>
-                  <p className="mt-4 text-[13px] text-[#5b6577]">
-                    Every figure above is calculated from the firm&apos;s time entries, invoices, payments and trust
-                    ledger — never typed in.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <h2 className="text-[18px]">What the ledger says today</h2>
-                  <p className="mt-2 text-[15px] text-[#5b6577]">
-                    <strong>Database not connected.</strong> This deployment has no database attached, so no firm figures
-                    can be shown. Connect a database and the proof figures here are calculated from its ledger — never
-                    typed in, never faked.
-                  </p>
-                </>
-              )}
+                </div>
+                <div>
+                  <div className="text-[28px] font-bold leading-none">{fmtMoneyWhole(proof.trust.balance)}</div>
+                  <div className="mt-1 text-[13px] text-[#5b6577]">
+                    Trust balance · received {fmtMoneyWhole(proof.trust.received)} − used{" "}
+                    {fmtMoneyWhole(proof.trust.used)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[28px] font-bold leading-none">{proof.utilization}%</div>
+                  <div className="mt-1 text-[13px] text-[#5b6577]">
+                    Billable utilisation · {proof.matterCount} matters · collected{" "}
+                    {fmtMoneyWhole(proof.collected)} · outstanding {fmtMoneyWhole(proof.outstanding)}
+                  </div>
+                </div>
+              </div>
+              <p className="mt-4 text-[13px] text-[#5b6577]">
+                These figures are fixed demo examples from the demo firm — illustrative, not live data from any real
+                firm. Inside the app, the same figures are calculated from the signed-in firm&apos;s own time entries,
+                invoices, payments and trust ledger — never typed in.
+              </p>
             </div>
           </div>
         </section>
@@ -237,15 +221,15 @@ export default async function Homepage() {
           </div>
           <div className="mt-8">
             <Link href="/auth/signin">
-              <Button>Book a Demo</Button>
+              <Button>Get Started</Button>
             </Link>
           </div>
         </section>
       </main>
 
       <footer className="border-t border-[#d9dee6] bg-white px-6 py-6 text-center text-[13px] text-[#5b6577]">
-        OneDocket — One matter. Every side of the firm. · Demo figures are calculated from the demo ledger. Deadline
-        rules are DEMO — not lawyer-verified. Not legal advice.
+        OneDocket — One matter. Every side of the firm. · Demo figures are illustrative examples, not live firm data.
+        Deadline rules are DEMO — not lawyer-verified. Not legal advice.
       </footer>
     </div>
   );

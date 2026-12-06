@@ -5,7 +5,7 @@
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
-import { loadHomepageProof } from "@/lib/firm";
+import { loadFirmProof } from "@/lib/firm";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Callout, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 
@@ -34,7 +34,7 @@ export default async function AppHome() {
   const [matterCount, auditCount, proof] = await Promise.all([
     db.matter.count({ where: { organizationId: user.organizationId } }),
     db.auditEvent.count({ where: { organizationId: user.organizationId } }),
-    loadHomepageProof(),
+    loadFirmProof(user.organizationId),
   ]);
   const matters = await db.matter.findMany({
     where: { organizationId: user.organizationId },
