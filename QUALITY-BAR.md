@@ -1,4 +1,4 @@
-# OneDocket — QUALITY BAR (Phase 4a)
+# OneDocket — QUALITY BAR (Phase 4b)
 
 Standing rules, the proven-good list, and the regression gate for the
 OneDocket app. Nothing ships unless the gate is green. A regression
@@ -15,11 +15,22 @@ suite runs after each fix or update.
 - **Design system**: navy #1b2a4a, accent #1d4ed8, neutrals, semantic status colours ALWAYS paired with text labels, 15px body, H1 24px, 4px base unit / layout in multiples of 8, phone <600dp / tablet 600–840dp / desktop ≥840dp. No gradients, glass effects, neon or decorative shadows. Every screen must pass the 3-second test.
 - **Ontario legal-accounting validation is a human/lawyer step** — implement the ledger, never claim it production-validated. Trust-ledger gate G1 open; deadline rules are DEMO, not lawyer-verified.
 
-## Phase 4a scope (what is built — and what is NOT)
+## Phase 4b scope (what is built — and what is NOT)
 
-Built: Next.js 16 App Router scaffold; design-system tokens + Button/Input/Card/Table/Drawer/Modal/Toast primitives; Prisma data model (all 30 DATA-MODEL.md entities + Session + MfaBackupCode); credentials auth (bcrypt) + server sessions + TOTP MFA (enrolment, verify, backup codes), MFA required for firm users; permissions (8 user types + Law Clerk, 4 levels, lawyer-only actions incl. writeOff, server-side enforcement, role changes audit-logged); append-only audit log (DB trigger rejects UPDATE/DELETE) + CSV export; merged deadline & finance engines ported from DocketCA/EasyLaw; canonical seed (Harbour Law LLP, 6 users incl. a Firm Owner); public homepage with static DEMO proof figures (illustrative constants, never live firm data); sign-in / MFA / MFA-setup pages; app shell with permission-filtered navigation; "Not built yet — Phase 4b" placeholders for Matters/Clients/Calendar/Docket/Documents/Tasks/Time & Billing/Trust & Retainers/Reports/AI Assistant/Administration and the client-portal sections.
+Built (Dec 6, 2026): **Matters** (list/detail/create 3-step wizard/edit, search + status/classification filters, firm-namespaced `OD-YYYY-NNNN` reference unique per organisation, classification & jurisdiction ON, court & file number, responsible lawyer & assigned staff, closure & reopening as audited events, participants, related matters, notes & activity history); **Clients** (profiles, contacts, conflict-check gate — no matter opens until the conflict check passes; enquiry → conflict check → acceptance → onboarding → engagement → retainer → matter creation → team assignment); **Docketing & calendar** (DocketEntry CRUD with rule-based calculation — source, rule version, assumptions and the full calculation shown as "Why this date?"; status flow suggested → pending-confirmation → confirmed → completed; Gate G3 — a lawyer must confirm before a consequential deadline activates; all user-created entries start `suggested`; CourtEvents; calendar month/week/day views; reminders 14/7/3/1/0 days; overdue escalation with dedupe; recurring tasks store the recurrence rule, not copies); **Documents** (matter folders, upload, immutable DocumentVersions with sha256 hash, classification, evidence indexing, search, per-document permissions + client-visible flag; Gate G4 — internal notes/drafts/privileged strategy are NEVER client-visible, enforced at the data layer; file bytes stored in Postgres `bytea`, 10 MB per version); **Tasks** (CRUD, matter link, assignee, due date, priority, status, recurring rules; assignees can complete/reopen their own tasks); **Time & Billing** (manual time entry + start/stop timer, matter & task association, billable/non-billable, hourly & fixed-fee, disbursements, WIP, invoice generation from unbilled entries with the total DERIVED from items, invoice issue as an audited approval-workflow action, payment recording, AR). Shared services in `src/lib/services/` (clients, matters, docket, documents, tasks, billing) used by server actions AND tests; `src/lib/access.ts` (org permission + matter visibility + reference/invoice numbering); `src/lib/action-helpers.ts`; `ActionForm` with per-field errors; `DbNotConnected` state for DB-backed pages when no database is attached. Trust placeholder corrected: Trust & Retainers is **Phase 4c**, not 4b.
 
-NOT built (Phase 4b and later): Matters, Docketing, Documents, Tasks, Time & Billing, Trust & Retainers, Reports, AI Assistant, Administration, client portal. Each is labelled "Not built yet" in the app — never presented as working.
+NOT built (Phase 4c and later): Trust & Retainers UI, Reports, AI Assistant, Administration UI, client portal. Each is labelled "Not built yet — Phase 4c" (AI Assistant 4d, portal 4e) in the app — never presented as working.
+
+## Proven-good list (Phase 4b — additions; the 4a list above still holds)
+
+- Conflict-check gate: `createMatter` refuses unless the client `conflictCheckStatus === "passed"`; the check is a name search across other clients/contacts/matter titles in the org (matter titles require the FULL name — all tokens — to match, so a shared surname in a title is not noise); matches are stored on the audit event's `after` JSON; clearing a conflict flag is lawyer-only.
+- Gate G3: a DocketEntry cannot be confirmed by a Paralegal (permission + lawyer-role check); confirmed entries cannot be deleted; only confirmed entries can be completed; overdue confirmed entries escalate once (deduped by `actionRef` `docket:{id}:overdue`).
+- Gate G4: `resolveClientVisible` forces client visibility OFF for Internal note / Draft / Privileged strategy at the data layer; reclassifying to internal clears the flag; `setDocumentClientVisible` refuses internal documents; a client-role actor gets null (404) on download of a document they cannot see.
+- Document versions are immutable: upload always creates a new version with a sha256 hash; bytes round-trip through Postgres `bytea`; 10 MB per-version limit, refused above it.
+- Time → WIP → invoice → issue → payment: billable time lands as "Unbilled" (never "Invoiced"); invoice is generated only from unbilled entries and moves them to "Invoiced" — the only path to Invoiced; invoice total is derived from items, never stored; issue requires `invoices.approve` and is audited; overpayment is refused; the invoice becomes Paid only when payments cover the derived total; invoiced entries cannot be deleted; future-dated entries are refused; overlap is a warning, never a block.
+- Firm-to-firm isolation: a user of another firm sees no matters/tasks and cannot create a matter against a client of the first firm (`matterAccessFor` throws).
+- Seed still reconciles after the 4b migrations (billed $29,200 + unbilled $6,650 = $35,850; collected $13,400 + outstanding $15,800 = $29,200; trust $18,500 − $4,600 = $13,900; 107.5 h, 93%). Seed transaction timeout raised to 60 s (the 5 s default tripped at 5031 ms under load during the 4b build).
+- Local production smoke (fresh build, real local Postgres, Firm Owner sign-in + TOTP MFA enrol): **21/24** checks passed on first run; the 3 "failures" were a smoke-script needle bug (React inserts `<!-- -->` between JSX text and an interpolated value, so "Not built yet — Phase 4c" renders as `Not built yet — <!-- -->Phase 4c<!-- -->.`) — re-checked directly and confirmed present on /app/trust, /app/reports and /app/admin. Effective result **24/24**: all 4b pages 200 with real seed content (matters, clients, docket, calendar, documents, tasks, time-billing, all new forms, invoice generator, matter detail with finance figures).
 
 ## Proven-good list (Phase 4a)
 
@@ -54,7 +65,12 @@ npx tsc --noEmit     # typecheck, clean
 npm test             # vitest: engines + permissions + audit + db (needs TEST_DATABASE_URL)
 ```
 
-Current status (Phase 4a second fix round, Dec 6, 2026 — QA rerun BUG 7 fixed, ~7:45 p.m. EST):
+Current status (Phase 4b, Dec 6, 2026):
+- `npm test`: **91 passed / 0 failed** (engines 46, permissions 22, audit 4, db 8, homepage-proof 2, phase4b 9 — new: conflict gate, G3 docket flow, document bytes + G4, time→invoice→payment, firm isolation; integration vs real local Postgres). `npx tsc --noEmit`: clean, 0 errors. `npm run build`: clean. `npm run regression` (build + full suite): exit 0, 91/91.
+- Local production smoke: **24/24 effective** (see Proven-good list above).
+- Seed re-run reconciles (see Proven-good list); dev DB left pristine after verification (re-seeded, 6 users, 0 MFA enrolled).
+
+Prior status (Phase 4a second fix round, Dec 6, 2026 — QA rerun BUG 7 fixed, ~7:45 p.m. EST):
 - **BUG 7 (HIGH, QA rerun): `/api/audit/export` ignored the MFA step-up** — a password-only session got the full audit CSV (200) before MFA enrolment and while MFA-pending. Fixed in `src/app/api/audit/export/route.ts`: the route now rejects with 403 when `ctx.mfaPending` is true and when a firm user has not enrolled (`isFirmUser(roles) && !user.mfaEnabled`) — the same two gates `requireSession()` enforces for pages — before the role check. Only a fully MFA-verified session reaches the export. (Only API route using `getCurrentSession()`; no other route shares the gap.)
 - Export-matrix harness (local production server on the freshly re-seeded test DB, `/tmp/export-matrix.mjs`): **13/13** — unauthenticated → 401; Firm Owner pre-enrolment → 403 (while `GET /app` 307s to `/auth/mfa/setup`); Firm Owner MFA-pending after enrolment → 403 (while `GET /app` 307s to `/auth/mfa`); Firm Owner post-MFA → 200 CSV (57 lines, `at,actorId,action,entityType,entityId,before,after` header); Lawyer post-MFA → 403.
 - `npm test`: **82 passed / 0 failed** (engines 46, permissions 22, audit 4, db 8, homepage-proof 2). `npx tsc --noEmit`: clean, 0 errors. `npm run build`: clean, **zero warnings**. `npm run regression` (build + full suite): exit 0, 82/82.
@@ -79,12 +95,15 @@ Prior status (Phase 4a, Dec 6, 2026 — first green run, ~6:55 p.m. EST):
 - Known build-environment quirk: the `@next/swc-linux-x64-gnu` binary shipped truncated (78.6 MB) by the slow npm install and bus-errored on load; reinstalled from the npm cache at its full 100.9 MB. Vercel builds on its own network and is unaffected.
 - Audit-log hardening landed after the first green run: AuditEvent org FK is Restrict (not Cascade) and actor FK is Restrict (not SetNull) — deleting an org or a user can never destroy or rewrite audit history. Users are never hard-deleted; they are deactivated (status = suspended).
 
-Local database: PostgreSQL 16 (local, `onedocket_dev` / `onedocket_test`, user `onedocket`). Hosted database: NOT created — the decision (Supabase free tier is the known path) is the user's; flag it in every handover until he decides. The Vercel deploy has no database: DB pages show "database not connected", never fake data.
+Local database: PostgreSQL 16 (local, `onedocket_dev` / `onedocket_test`, user `onedocket`). Hosted database: **APPROVED by the user Dec 6, 2026 (~4:35 p.m.) but not yet created** — it needs a browser dashboard step (Supabase project creation), handled separately by the coordinator. Exact wiring steps once the project exists: `HOSTED-DB-WIRING.md` (prisma migrate deploy + seed against the hosted DATABASE_URL, set DATABASE_URL in Vercel production, redeploy, verify live sign-in). The Vercel deploy has no database until then: DB pages show "database not connected", never fake data.
 
-## Known limitations (Phase 4a)
+## Known limitations (Phase 4b — additions; the 4a list above still holds)
 
+- Document bytes live in Postgres (`bytea`), 10 MB per version; there is no large-file path (no object storage, no chunked upload) — a version above 10 MB is refused with a plain-words error.
+- The start/stop timer is browser-side: start time survives a reload via localStorage and submits as a duration entry on stop; there is no server-side running-timer record, so a timer started in one browser cannot be stopped from another.
+- The conflict check is a name search, not a legal opinion — it flags possible matches for a lawyer to review; it does not clear a client.
 - Deadline rules are DEMO — not lawyer-verified; rule content must be reviewed by an Ontario lawyer before production use.
 - Trust ledger is implemented, not production-validated for Ontario legal accounting (gate G1 open).
-- No hosted database yet (user decision pending); the Vercel deployment cannot sign in or show firm data until one is connected.
+- No hosted database yet (user decision pending); the Vercel deployment cannot sign in or show firm data until one is connected. Wiring note: `HOSTED-DB-WIRING.md`.
 - MFA enrolment requires an authenticator app; there is no self-service MFA reset (Firm Owner resets it).
 - Seed users have no MFA enrolled by design (forced enrolment on first sign-in); demo password is `onedocket-demo-2026` — DEMO ONLY.

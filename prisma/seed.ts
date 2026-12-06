@@ -29,6 +29,9 @@ async function main(): Promise<void> {
   const seed = buildCanonicalSeed();
   console.log(`Seeding ${SEED_ORG.name} (${SEED_ORG.id})...`);
 
+  // The seed does a lot of work inside one transaction; the default
+  // 5 s interactive-transaction timeout is marginal under load (it
+  // tripped at 5031 ms during the 4b build), so allow 60 s.
   await db.$transaction(async (tx) => {
     // Wipe the seed org's data WITHOUT deleting the org row and WITHOUT
     // touching audit_events: the audit log is append-only (a DB trigger
@@ -247,7 +250,7 @@ async function main(): Promise<void> {
       entityType: "Organization", entityId: org.id,
       after: { matters: seed.matters.length, users: seed.users.length, note: "Canonical seed loaded (demo data)" },
     });
-  });
+  }, { timeout: 60_000 });
 
   // ---- Re-assert from the DATABASE (not the in-memory seed object) ----
   console.log("Reconciling from the database...");

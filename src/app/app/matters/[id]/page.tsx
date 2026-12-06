@@ -1,0 +1,362 @@
+// OneDocket Phase 4b — Matter detail (W3 pattern): header card, the
+// four figures that matter, then the matter's docket, tasks, documents,
+// time, participants, notes & activity — all from the one record.
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { requireSession } from "@/lib/session";
+import { getDb, isDatabaseConfigured } from "@/lib/db";
+import { hasPermission } from "@/lib/permissions";
+import { matterFinance } from "@/lib/engines/finance";
+import { fmtDateLong } from "@/lib/access";
+import { fmtMoneyWhole } from "@/lib/utils";
+import { Button, Callout, Card, EmptyState, Field, Pill, StatCard, Textarea } from "@/components/ui/primitives";
+import { ActionForm, FormFieldError } from "@/components/ui/forms";
+import { DbNotConnected } from "@/components/ui/db-not-connected";
+import { addNoteAction, addParticipantAction, closeMatterAction, removeParticipantAction, reopenMatterAction } from "../actions";
+
+export const dynamic = "force-dynamic";
+
+function docketPill(status: string) {
+  switch (status) {
+    case "confirmed": return <Pill tone="green">Confirmed</Pill>;
+    case "completed": return <Pill tone="info">Completed</Pill>;
+    case "pending-confirmation": return <Pill tone="amber">Pending confirmation</Pill>;
+    default: return <Pill tone="info">Suggested</Pill>;
+  }
+}
+
+export default async function MatterDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const ctx = await requireSession();
+  if (!isDatabaseConfigured()) return <DbNotConnected />;
+  const { id } = await params;
+  const db = getDb();
+  const matter = await db.matter.findFirst({
+    where: { id, organizationId: ctx.user.organizationId },
+    include: {
+      client: true,
+      responsibleLawyer: { select: { id: true, name: true } },
+      participants: { include: { user: { select: { name: true } } } },
+      docketEntries: { orderBy: { dueAt: "asc" }, take: 6 },
+      tasks: { where: { status: "Open" }, orderBy: { dueAt: "asc" }, take: 6 },
+      documents: { orderBy: { updatedAt: "desc" }, take: 6 },
+      timeEntries: { orderBy: { date: "desc" }, take: 6, include: { user: { select: { name: true } } } },
+      communications: { orderBy: { createdAt: "desc" }, take: 10, include: { author: { select: { name: true } } } },
+    },
+  });
+  if (!matter) notFound();
+  const canWrite = hasPermission(ctx.user.roles, "matters", "write");
+  const isLawyer = ctx.user.roles.some((r) => ["Lawyer", "Firm Owner", "Managing Partner"].includes(r));
+
+  // Finance from the one ledger (engine, never stored figures).
+  const [entries, invoices, trustTx] = await Promise.all([
+    db.timeEntry.findMany({ where: { matterId: matter.id } }),
+    db.invoice.findMany({ where: { matterId: matter.id }, include: { items: true } }),
+    db.trustTransaction.findMany({ where: { matterId: matter.id } }),
+  ]);
+  const fin = matterFinance(
+    { id: matter.id, budget: matter.budget, feeArrangement: matter.feeArrangement },
+    entries.map((e) => ({
+      matterId: e.matterId, date: e.date.toISOString().slice(0, 10), category: e.activity,
+      hours: Number(e.hours), status: e.billableStatus as "Billable" | "Unbilled" | "Non-billable",
+      billing: e.billing, owner: e.userId ?? undefined,
+    })),
+    invoices.map((i) => ({ matterId: i.matterId, total: i.items.reduce((a, it) => a + it.amount, 0), status: i.status })),
+    trustTx.map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
+  );
+  const related = await db.matter.findMany({
+    where: { organizationId: ctx.user.organizationId, clientId: matter.clientId, id: { not: matter.id } },
+    orderBy: { createdAt: "desc" }, take: 5,
+  });
+  const activity = await db.auditEvent.findMany({
+    where: { organizationId: ctx.user.organizationId, entityType: "Matter", entityId: matter.id },
+    orderBy: { at: "desc" }, take: 8, include: { actor: { select: { name: true } } },
+  });
+  const firmUsers = await db.user.findMany({
+    where: { organizationId: ctx.user.organizationId, status: "active" },
+    orderBy: { name: "asc" },
+  });
+  const clientContacts = await db.contact.findMany({ where: { clientId: matter.clientId }, orderBy: { name: "asc" } });
+
+  return (
+    <div>
+      {/* Header card (W3): entity name + id + status pill. */}
+      <Card className="mb-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1>{matter.title}</h1>
+            <p className="text-[#5b6577]">
+              <span className="font-mono text-[13px]">{matter.reference}</span> · {matter.client.name} ·{" "}
+              {matter.classification ?? "No classification"} · {matter.jurisdiction}
+              {matter.court ? ` · ${matter.court}` : ""}{matter.fileNumber ? ` · File ${matter.fileNumber}` : ""}
+            </p>
+            <p className="mt-1 text-[13px] text-[#5b6577]">
+              Responsible lawyer: {matter.responsibleLawyer?.name ?? "Not assigned"} · Stage: {matter.stage ?? "—"} ·{" "}
+              Opened {fmtDateLong(matter.openedAt)}{matter.closedAt ? ` · Closed ${fmtDateLong(matter.closedAt)}` : ""}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {matter.status === "open" ? <Pill tone="green">Open</Pill> : matter.status === "closed" ? <Pill tone="info">Closed</Pill> : <Pill tone="amber">Reopened</Pill>}
+            {canWrite && <Link href={`/app/matters/${matter.id}/edit`}><Button variant="secondary">Edit</Button></Link>}
+          </div>
+        </div>
+        {matter.notes && <p className="mt-3 border-t border-[#d9dee6] pt-3 text-[15px]">{matter.notes}</p>}
+      </Card>
+
+      {/* The four figures that matter (W1 stat row). */}
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard figure={fmtMoneyWhole(fin.remaining)} caption={`Budget remaining of ${fmtMoneyWhole(matter.budget)} · ${fin.pct}% used`} />
+        <StatCard figure={fmtMoneyWhole(fin.billed)} caption="Billed work" action={<Link href="/app/time-billing">Time & billing →</Link>} />
+        <StatCard figure={fmtMoneyWhole(fin.unbilled)} caption="Unbilled work (WIP)" action={<Link href="/app/time-billing">Review unbilled →</Link>} />
+        <StatCard figure={fmtMoneyWhole(fin.trust.balance)} caption="Trust balance — separate, never fees" action={<span><Pill tone="teal">Trust — separate</Pill></span>} />
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        {/* Docket */}
+        <Card>
+          <h2>Deadlines</h2>
+          {matter.docketEntries.length === 0 ? (
+            <EmptyState title="No deadlines yet" body="Add a deadline from a rule or by hand — it starts as suggested until a lawyer confirms it." action={<Link href={`/app/docket/new?matterId=${matter.id}`}><Button>Add a deadline</Button></Link>} />
+          ) : (
+            <>
+              <ul className="divide-y divide-[#d9dee6]">
+                {matter.docketEntries.map((d) => (
+                  <li key={d.id} className="flex items-start justify-between gap-2 py-2">
+                    <div>
+                      <Link href={`/app/docket/${d.id}`} className="font-semibold">{d.title}</Link>
+                      <div className="text-[13px] text-[#5b6577]">Due {fmtDateLong(d.dueAt)}{d.critical ? " · Critical" : ""}</div>
+                    </div>
+                    {docketPill(d.status)}
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-3"><Link href={`/app/docket?matterId=${matter.id}`}>All deadlines for this matter →</Link></div>
+            </>
+          )}
+        </Card>
+
+        {/* Tasks */}
+        <Card>
+          <h2>Open tasks</h2>
+          {matter.tasks.length === 0 ? (
+            <EmptyState title="No open tasks" body="Tasks for this matter live here, with assignee, due date and priority." action={<Link href={`/app/tasks/new?matterId=${matter.id}`}><Button>Add a task</Button></Link>} />
+          ) : (
+            <>
+              <ul className="divide-y divide-[#d9dee6]">
+                {matter.tasks.map((t) => (
+                  <li key={t.id} className="py-2">
+                    <div className="font-semibold">{t.title}</div>
+                    <div className="text-[13px] text-[#5b6577]">
+                      {t.dueAt ? `Due ${fmtDateLong(t.dueAt)} · ` : ""}{t.priority} priority{t.recurringRule ? ` · Repeats ${t.recurringRule}` : ""}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-3"><Link href={`/app/tasks?matterId=${matter.id}`}>All tasks →</Link></div>
+            </>
+          )}
+        </Card>
+
+        {/* Documents */}
+        <Card>
+          <h2>Documents</h2>
+          {matter.documents.length === 0 ? (
+            <EmptyState title="No documents yet" body="Upload the first document for this matter — versions are kept, and internal notes are never client-visible." action={<Link href={`/app/documents/new?matterId=${matter.id}`}><Button>Upload a document</Button></Link>} />
+          ) : (
+            <>
+              <ul className="divide-y divide-[#d9dee6]">
+                {matter.documents.map((d) => (
+                  <li key={d.id} className="py-2">
+                    <Link href={`/app/documents/${d.id}`} className="font-semibold">{d.name}</Link>
+                    <div className="text-[13px] text-[#5b6577]">
+                      {d.folder}{d.classification ? ` · ${d.classification}` : ""}{d.clientVisible ? " · Shared with client" : " · Internal only"}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-3"><Link href={`/app/documents?matterId=${matter.id}`}>All documents →</Link></div>
+            </>
+          )}
+        </Card>
+
+        {/* Time */}
+        <Card>
+          <h2>Recent time</h2>
+          {matter.timeEntries.length === 0 ? (
+            <EmptyState title="No time logged yet" body="Log time against this matter — billable work starts as unbilled until an invoice is generated." action={<Link href={`/app/time-billing/new?matterId=${matter.id}`}><Button>Log time</Button></Link>} />
+          ) : (
+            <>
+              <ul className="divide-y divide-[#d9dee6]">
+                {matter.timeEntries.map((e) => (
+                  <li key={e.id} className="py-2">
+                    <div className="font-semibold">{e.description}</div>
+                    <div className="text-[13px] text-[#5b6577]">
+                      {fmtDateLong(e.date)} · {Number(e.hours)} h · {e.activity} · {e.user?.name ?? "—"} · {e.billableStatus} · {e.billing}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-3"><Link href={`/app/time-billing?matterId=${matter.id}`}>Time & billing →</Link></div>
+            </>
+          )}
+        </Card>
+      </div>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        {/* Participants */}
+        <Card>
+          <h2>People on this matter</h2>
+          <ul className="mb-4 divide-y divide-[#d9dee6]">
+            {matter.participants.map((p) => (
+              <li key={p.id} className="flex items-start justify-between gap-2 py-2">
+                <div>
+                  <div className="font-semibold">{p.user?.name ?? "External participant"}</div>
+                  <div className="text-[13px] text-[#5b6577]">{p.role}</div>
+                </div>
+                {canWrite && p.userId !== matter.responsibleLawyerId && (
+                  <ActionForm action={removeParticipantAction} submitLabel="Remove">
+                    <input type="hidden" name="participantId" value={p.id} />
+                  </ActionForm>
+                )}
+              </li>
+            ))}
+          </ul>
+          {canWrite && (
+            <details>
+              <summary className="cursor-pointer text-[15px] font-semibold text-[#1d4ed8]">+ Add a participant</summary>
+              <div className="mt-3">
+                <ActionForm action={addParticipantAction} submitLabel="Add participant">
+                  <input type="hidden" name="matterId" value={matter.id} />
+                  <Field label="Who" htmlFor="participant-kind">
+                    <select name="kind" id="participant-kind" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+                      <option value="user">Firm user</option>
+                      <option value="contact">External contact</option>
+                    </select>
+                  </Field>
+                  <Field label="Firm user" htmlFor="participant-user">
+                    <select name="userId" id="participant-user" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+                      {firmUsers.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="External contact" htmlFor="participant-contact">
+                    <select name="contactId" id="participant-contact" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+                      {clientContacts.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.role ?? "contact"})</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Role" htmlFor="participant-role">
+                    <input name="role" id="participant-role" defaultValue="assigned staff" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]" />
+                  </Field>
+                  <p className="mb-3 text-[13px] text-[#5b6577]">
+                    New participants see nothing until granted: tick what they may do.
+                  </p>
+                  <div className="mb-4 flex flex-wrap gap-3 text-[15px]">
+                    {["documents.read", "documents.write", "tasks.write", "financials.read", "docket.write"].map((p) => (
+                      <label key={p} className="flex items-center gap-1.5">
+                        <input type="checkbox" name="permissions" value={p} /> {p}
+                      </label>
+                    ))}
+                  </div>
+                </ActionForm>
+              </div>
+            </details>
+          )}
+        </Card>
+
+        {/* Notes & activity */}
+        <Card>
+          <h2>Notes & activity</h2>
+          {matter.communications.length === 0 && activity.length === 0 ? (
+            <p className="text-[15px] text-[#5b6577]">Nothing recorded yet — notes and matter events appear here.</p>
+          ) : (
+            <ul className="mb-4 divide-y divide-[#d9dee6]">
+              {matter.communications.map((n) => (
+                <li key={n.id} className="py-2">
+                  <div className="text-[15px]">{n.body}</div>
+                  <div className="text-[13px] text-[#5b6577]">
+                    {n.author?.name ?? "—"} · {fmtDateLong(n.createdAt)} · {n.audience === "internal" ? "Internal note — never client-visible" : "Client note"} · {n.status}
+                  </div>
+                </li>
+              ))}
+              {activity.map((a) => (
+                <li key={a.id} className="py-2 text-[13px] text-[#5b6577]">
+                  {a.action} — {a.actor?.name ?? "System"} · {fmtDateLong(a.at)}
+                </li>
+              ))}
+            </ul>
+          )}
+          {canWrite && (
+            <details>
+              <summary className="cursor-pointer text-[15px] font-semibold text-[#1d4ed8]">+ Add a note</summary>
+              <div className="mt-3">
+                <ActionForm action={addNoteAction} submitLabel="Add note">
+                  <input type="hidden" name="matterId" value={matter.id} />
+                  <Field label="Note" htmlFor="note-body">
+                    <Textarea id="note-body" name="body" rows={3} required placeholder="Internal note — never shown to the client." />
+                    <FormFieldError name="body" />
+                  </Field>
+                  <Field label="Audience" htmlFor="note-audience">
+                    <select name="audience" id="note-audience" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+                      <option value="internal">Internal only</option>
+                      {isLawyer && <option value="client">Share with client</option>}
+                    </select>
+                  </Field>
+                </ActionForm>
+              </div>
+            </details>
+          )}
+        </Card>
+      </div>
+
+      {/* Related matters + closure */}
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <Card>
+          <h2>Related matters</h2>
+          {related.length === 0 ? (
+            <p className="text-[15px] text-[#5b6577]">No other matters for {matter.client.name}.</p>
+          ) : (
+            <ul className="divide-y divide-[#d9dee6]">
+              {related.map((m) => (
+                <li key={m.id} className="py-2">
+                  <Link href={`/app/matters/${m.id}`} className="font-semibold">{m.title}</Link>
+                  <div className="text-[13px] text-[#5b6577]"><span className="font-mono">{m.reference}</span> · {m.status}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+        <Card>
+          <h2>Closure</h2>
+          {matter.status === "closed" ? (
+            <>
+              <p className="text-[15px]">Closed {fmtDateLong(matter.closedAt)}. The matter stays readable; reopening is recorded in the audit log.</p>
+              {canWrite && (
+                <div className="mt-3">
+                  <ActionForm action={reopenMatterAction} submitLabel="Reopen matter">
+                    <input type="hidden" name="matterId" value={matter.id} />
+                  </ActionForm>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="text-[15px]">This matter is {matter.status}. Closing it is an audited event — deadlines, documents and time stay on the record.</p>
+              {canWrite && (
+                <div className="mt-3">
+                  <ActionForm action={closeMatterAction} submitLabel="Close matter">
+                    <input type="hidden" name="matterId" value={matter.id} />
+                  </ActionForm>
+                </div>
+              )}
+            </>
+          )}
+        </Card>
+      </div>
+
+      <div className="mt-6">
+        <Callout>
+          <strong>Deadline rules are DEMO — not lawyer-verified.</strong> Every calculated deadline on this matter
+          shows its rule, version and counting steps on the docket page (“Why this date?”).
+        </Callout>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,240 @@
+// OneDocket Phase 4b — Matters service.
+// The matter is THE central record: everything links here. Reference is
+// firm-namespaced (OD-YYYY-NNNN, unique per organisation). Closure and
+// reopening are audited events. The conflict-check gate lives here:
+// createMatter refuses a client whose conflict check has not passed.
+import { writeAuditEvent } from "../audit";
+import {
+  matterAccessFor, nextMatterReference, requireOrgPermission, ValidationError,
+  visibleMattersWhere, type Actor, type Db,
+} from "../access";
+
+export const MATTER_CLASSIFICATIONS = [
+  "Civil litigation",
+  "Family",
+  "Real estate",
+  "Corporate",
+  "Employment",
+  "Wills & estates",
+  "Immigration",
+  "Other",
+] as const;
+
+export interface CreateMatterInput {
+  clientId: string;
+  title: string;
+  classification?: string;
+  jurisdiction?: string;
+  court?: string;
+  fileNumber?: string;
+  responsibleLawyerId?: string;
+  stage?: string;
+  feeArrangement?: string;
+  budget?: number;
+  fixedFee?: number;
+  hourlyRate?: number;
+  triggerEvent?: string;
+  triggerDate?: string;
+  triggerTime?: string;
+  notes?: string;
+}
+
+export async function createMatter(db: Db, actor: Actor, input: CreateMatterInput) {
+  requireOrgPermission(actor, "matters", "write");
+  const title = input.title.trim();
+  if (!title) throw new ValidationError("Enter a matter title.", { title: "Enter a matter title." });
+  const client = await db.client.findFirst({ where: { id: input.clientId, organizationId: actor.organizationId } });
+  if (!client) throw new ValidationError("Choose a client for this matter.", { clientId: "Choose a client for this matter." });
+  // THE conflict-check gate: no matter opens until the check passes.
+  if (client.conflictCheckStatus !== "passed") {
+    throw new ValidationError(
+      `The conflict check for ${client.name} has not passed (status: ${client.conflictCheckStatus}). Run the conflict check and clear any flag before opening a matter.`,
+      { clientId: "Conflict check has not passed for this client." },
+    );
+  }
+  let responsibleLawyerId: string | null = null;
+  if (input.responsibleLawyerId) {
+    const lawyer = await db.user.findFirst({ where: { id: input.responsibleLawyerId, organizationId: actor.organizationId, status: "active" } });
+    if (!lawyer) throw new ValidationError("That responsible lawyer does not exist in your firm.", { responsibleLawyerId: "Choose a lawyer from your firm." });
+    responsibleLawyerId = lawyer.id;
+  }
+  const reference = await nextMatterReference(db, actor.organizationId);
+  const matter = await db.matter.create({
+    data: {
+      organizationId: actor.organizationId,
+      reference,
+      clientId: client.id,
+      title,
+      classification: input.classification || null,
+      jurisdiction: input.jurisdiction || "ON",
+      court: input.court?.trim() || null,
+      fileNumber: input.fileNumber?.trim() || null,
+      responsibleLawyerId,
+      stage: input.stage?.trim() || null,
+      status: "open",
+      feeArrangement: input.feeArrangement || "Hourly",
+      budget: input.budget ?? 0,
+      fixedFee: input.fixedFee ?? 0,
+      hourlyRate: input.hourlyRate ?? null,
+      triggerEvent: input.triggerEvent?.trim() || null,
+      triggerDate: input.triggerDate ? new Date(input.triggerDate) : null,
+      triggerTime: input.triggerTime?.trim() || null,
+      notes: input.notes?.trim() || null,
+      participants: responsibleLawyerId
+        ? { create: [{ userId: responsibleLawyerId, role: "responsible lawyer", permissions: ["matters.read", "matters.write", "documents.read", "documents.write", "financials.read", "tasks.write", "docket.write"] }] }
+        : undefined,
+    },
+  });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId,
+    action: "matter.create", entityType: "Matter", entityId: matter.id,
+    after: { reference, title, clientId: client.id },
+  });
+  return matter;
+}
+
+export async function updateMatter(db: Db, actor: Actor, matterId: string, input: Partial<CreateMatterInput>) {
+  requireOrgPermission(actor, "matters", "write");
+  const { matter } = await matterAccessFor(db, actor, matterId);
+  const title = (input.title ?? matter.title).trim();
+  if (!title) throw new ValidationError("Enter a matter title.", { title: "Enter a matter title." });
+  const updated = await db.matter.update({
+    where: { id: matter.id },
+    data: {
+      title,
+      classification: input.classification !== undefined ? input.classification || null : undefined,
+      court: input.court !== undefined ? input.court.trim() || null : undefined,
+      fileNumber: input.fileNumber !== undefined ? input.fileNumber.trim() || null : undefined,
+      stage: input.stage !== undefined ? input.stage.trim() || null : undefined,
+      feeArrangement: input.feeArrangement ?? undefined,
+      budget: input.budget ?? undefined,
+      fixedFee: input.fixedFee ?? undefined,
+      hourlyRate: input.hourlyRate !== undefined ? input.hourlyRate : undefined,
+      triggerEvent: input.triggerEvent !== undefined ? input.triggerEvent.trim() || null : undefined,
+      triggerDate: input.triggerDate !== undefined ? (input.triggerDate ? new Date(input.triggerDate) : null) : undefined,
+      triggerTime: input.triggerTime !== undefined ? input.triggerTime.trim() || null : undefined,
+      notes: input.notes !== undefined ? input.notes.trim() || null : undefined,
+    },
+  });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId,
+    action: "matter.update", entityType: "Matter", entityId: matter.id,
+    before: { title: matter.title }, after: { title: updated.title },
+  });
+  return updated;
+}
+
+/** Close a matter — an audited event; the matter stays readable. */
+export async function closeMatter(db: Db, actor: Actor, matterId: string) {
+  requireOrgPermission(actor, "matters", "write");
+  const { matter } = await matterAccessFor(db, actor, matterId);
+  if (matter.status === "closed") throw new ValidationError("This matter is already closed.");
+  const updated = await db.matter.update({ where: { id: matter.id }, data: { status: "closed", closedAt: new Date() } });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId,
+    action: "matter.close", entityType: "Matter", entityId: matter.id,
+    before: { status: matter.status }, after: { status: "closed" },
+  });
+  return updated;
+}
+
+/** Reopen a closed matter — an audited event. */
+export async function reopenMatter(db: Db, actor: Actor, matterId: string) {
+  requireOrgPermission(actor, "matters", "write");
+  const { matter } = await matterAccessFor(db, actor, matterId);
+  if (matter.status !== "closed") throw new ValidationError("Only a closed matter can be reopened.");
+  const updated = await db.matter.update({ where: { id: matter.id }, data: { status: "reopened", closedAt: null } });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId,
+    action: "matter.reopen", entityType: "Matter", entityId: matter.id,
+    before: { status: "closed" }, after: { status: "reopened" },
+  });
+  return updated;
+}
+
+export async function addParticipant(
+  db: Db, actor: Actor, matterId: string,
+  input: { userId?: string; contactId?: string; role: string; permissions?: string[] },
+) {
+  requireOrgPermission(actor, "matters", "write");
+  const { matter } = await matterAccessFor(db, actor, matterId);
+  if (!input.userId && !input.contactId) throw new ValidationError("Choose a firm user or an external contact to add.");
+  if (input.userId) {
+    const u = await db.user.findFirst({ where: { id: input.userId, organizationId: actor.organizationId } });
+    if (!u) throw new ValidationError("That firm user does not exist.");
+  }
+  const participant = await db.matterParticipant.create({
+    data: {
+      matterId: matter.id,
+      userId: input.userId ?? null,
+      contactId: input.contactId ?? null,
+      role: input.role,
+      permissions: input.permissions ?? [],
+    },
+  });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId,
+    action: "matter.participant_add", entityType: "Matter", entityId: matter.id,
+    after: { participantId: participant.id, role: input.role },
+  });
+  return participant;
+}
+
+export async function removeParticipant(db: Db, actor: Actor, participantId: string): Promise<void> {
+  requireOrgPermission(actor, "matters", "write");
+  const p = await db.matterParticipant.findFirst({
+    where: { id: participantId, matter: { organizationId: actor.organizationId } },
+  });
+  if (!p) throw new ValidationError("That participant does not exist.");
+  await matterAccessFor(db, actor, p.matterId);
+  await db.matterParticipant.delete({ where: { id: p.id } });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId,
+    action: "matter.participant_remove", entityType: "Matter", entityId: p.matterId,
+    before: { participantId: p.id, role: p.role },
+  });
+}
+
+/** Internal note on a matter — audience=internal, NEVER client-visible
+ *  (Gate G4: enforced at the data layer by the audience field; the
+ *  client portal can only ever query audience=client rows). */
+export async function addMatterNote(db: Db, actor: Actor, matterId: string, body: string, audience: "internal" | "client" = "internal") {
+  requireOrgPermission(actor, "matters", "write");
+  const access = await matterAccessFor(db, actor, matterId);
+  if (audience === "client" && !access.canSeeInternalNotes) {
+    throw new ValidationError("Only the responsible lawyer can share a note with the client.");
+  }
+  const text = body.trim();
+  if (!text) throw new ValidationError("Write the note first.", { body: "Write the note first." });
+  const note = await db.communication.create({
+    data: { matterId: access.matter.id, channel: "note", authorId: actor.userId, audience, body: text, status: "draft" },
+  });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId,
+    action: "matter.note_add", entityType: "Matter", entityId: access.matter.id,
+    after: { audience, noteId: note.id },
+  });
+  return note;
+}
+
+export async function listMatters(db: Db, actor: Actor, opts: { q?: string; status?: string; classification?: string } = {}) {
+  requireOrgPermission(actor, "matters", "read");
+  const where = visibleMattersWhere(actor);
+  const and: object[] = [];
+  if (opts.q) {
+    const q = opts.q.trim();
+    and.push({ OR: [
+      { title: { contains: q, mode: "insensitive" as const } },
+      { reference: { contains: q, mode: "insensitive" as const } },
+      { client: { name: { contains: q, mode: "insensitive" as const } } },
+      { fileNumber: { contains: q, mode: "insensitive" as const } },
+    ] });
+  }
+  if (opts.status && opts.status !== "all") and.push({ status: opts.status });
+  if (opts.classification && opts.classification !== "all") and.push({ classification: opts.classification });
+  return db.matter.findMany({
+    where: and.length ? { ...where, AND: and } : where,
+    include: { client: true, responsibleLawyer: { select: { id: true, name: true } } },
+    orderBy: [{ status: "asc" }, { createdAt: "desc" }],
+  });
+}

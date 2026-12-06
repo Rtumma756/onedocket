@@ -133,11 +133,13 @@ export default async function AppHome() {
 
       <div className="mt-6">
         <Callout>
-          <strong>What&apos;s built in Phase 4a:</strong> design-system components, the data model, the deadline and
-          finance engines, real auth with MFA, permissions, and the append-only audit log.{" "}
-          <strong>Not built yet:</strong> Matters, Docketing, Documents, Tasks, Time &amp; Billing, Trust, Reports and
-          the client portal — those are Phase 4b and later. They are listed in the navigation so you can see where
-          they will live, and each one says plainly that it is not built yet.
+          <strong>What&apos;s built in Phase 4b:</strong> Matters, Clients (with the conflict-check gate), Docketing
+          &amp; calendar, Documents (stored in the database), Tasks, and Time &amp; Billing — on top of the Phase 4a
+          foundation (design-system components, the data model, the deadline and finance engines, real auth with MFA,
+          permissions, and the append-only audit log).{" "}
+          <strong>Not built yet:</strong> Trust &amp; Retainers, Reports and Administration (Phase 4c), the AI
+          Assistant (Phase 4d) and the client portal (Phase 4e). They are listed in the navigation so you can see
+          where they will live, and each one says plainly that it is not built yet.
         </Callout>
       </div>
     </div>

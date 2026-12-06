@@ -366,6 +366,9 @@ model CourtEvent {
 
 model Task {
   id            String   @id @default(uuid()) @db.Uuid
+  // Phase 4b: every task is firm-scoped, even one with no matter —
+  // a matterless task has no other organisation link.
+  organizationId String? @db.Uuid
   matterId      String?  @db.Uuid
   matter        Matter?  @relation(fields: [matterId], references: [id], onDelete: Cascade)
   assigneeId    String?  @db.Uuid
@@ -377,6 +380,7 @@ model Task {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
+  @@index([organizationId])
   @@index([matterId])
   @@index([assigneeId])
   @@index([status])
@@ -414,7 +418,13 @@ model DocumentVersion {
   documentId String   @db.Uuid
   document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
   version    Int
-  storageRef String?  // encrypted object-storage reference (4b+); null in 4a (metadata only)
+  // Phase 4b: file bytes live in Postgres (bytea) — no paid storage
+  // service, bytes persist across redeploys. 10 MB per version limit
+  // enforced in the application (see src/lib/services/documents.ts).
+  content    Bytes?
+  sizeBytes  Int?
+  mimeType   String?
+  storageRef String?  // object-storage reference (future, 4b+); null while bytes are in Postgres
   hash       String?
   uploadedById String? @db.Uuid
   uploadedAt DateTime @default(now())
