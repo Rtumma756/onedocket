@@ -54,7 +54,13 @@ npx tsc --noEmit     # typecheck, clean
 npm test             # vitest: engines + permissions + audit + db (needs TEST_DATABASE_URL)
 ```
 
-Current status (Phase 4a fix round, Dec 6, 2026 — all 6 QA bugs fixed, ~7:30 p.m. EST):
+Current status (Phase 4a second fix round, Dec 6, 2026 — QA rerun BUG 7 fixed, ~7:45 p.m. EST):
+- **BUG 7 (HIGH, QA rerun): `/api/audit/export` ignored the MFA step-up** — a password-only session got the full audit CSV (200) before MFA enrolment and while MFA-pending. Fixed in `src/app/api/audit/export/route.ts`: the route now rejects with 403 when `ctx.mfaPending` is true and when a firm user has not enrolled (`isFirmUser(roles) && !user.mfaEnabled`) — the same two gates `requireSession()` enforces for pages — before the role check. Only a fully MFA-verified session reaches the export. (Only API route using `getCurrentSession()`; no other route shares the gap.)
+- Export-matrix harness (local production server on the freshly re-seeded test DB, `/tmp/export-matrix.mjs`): **13/13** — unauthenticated → 401; Firm Owner pre-enrolment → 403 (while `GET /app` 307s to `/auth/mfa/setup`); Firm Owner MFA-pending after enrolment → 403 (while `GET /app` 307s to `/auth/mfa`); Firm Owner post-MFA → 200 CSV (57 lines, `at,actorId,action,entityType,entityId,before,after` header); Lawyer post-MFA → 403.
+- `npm test`: **82 passed / 0 failed** (engines 46, permissions 22, audit 4, db 8, homepage-proof 2). `npx tsc --noEmit`: clean, 0 errors. `npm run build`: clean, **zero warnings**. `npm run regression` (build + full suite): exit 0, 82/82.
+- QA rerun (`QA-REPORT-4a-RERUN.md`) verified all 6 first-pass bugs fixed (33/33 E2E, 12/12 viewport, 11/11 isolation, 12/12 seed reconciliation); BUG 7 was its only new finding and is now fixed + matrix-verified above.
+
+Prior status (Phase 4a fix round, Dec 6, 2026 — all 6 QA bugs fixed, ~7:30 p.m. EST):
 - `npm run build` (Next.js 16.4.6 Turbopack): clean — compiled + TypeScript pass, no CSS warning (the `@theme` warning is gone now that PostCSS runs).
 - `npx tsc --noEmit`: clean, 0 errors.
 - Full test suite: **82 passed / 0 failed** — engines 46, permissions 22, audit 4, db 8, homepage-proof 2 (new: DEMO constants pinned to EXPECTED_SEED).

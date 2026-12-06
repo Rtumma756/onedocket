@@ -2,14 +2,24 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { auditEventsToCsv } from "@/lib/audit";
 import { getCurrentSession } from "@/lib/session";
+import { isFirmUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 
 // GET /api/audit/export — CSV export of the organisation's audit log.
 // Firm Owner and Managing Partner only. The export is a view over the
 // append-only log; it never edits it.
+// MFA step-up (same gates as requireSession() enforces for pages): a
+// session that has not completed MFA verification, and a firm user who
+// has not enrolled in MFA, may not reach the export at all.
 export async function GET() {
   const ctx = await getCurrentSession();
   if (!ctx) return NextResponse.json({ error: "Sign in first." }, { status: 401 });
+  if (ctx.mfaPending) {
+    return NextResponse.json({ error: "Complete MFA verification before exporting the audit log." }, { status: 403 });
+  }
+  if (isFirmUser(ctx.user.roles) && !ctx.user.mfaEnabled) {
+    return NextResponse.json({ error: "MFA enrolment is required before exporting the audit log." }, { status: 403 });
+  }
   if (!hasPermission(ctx.user.roles, "admin", "read") && !ctx.user.roles.includes("Managing Partner")) {
     return NextResponse.json({ error: "Only the Firm Owner or Managing Partner can export the audit log." }, { status: 403 });
   }
