@@ -21,9 +21,17 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const TEAM_ID = "team_RioNrdga3Q1JDQxnbYBPW1HM";
 const VERCEL_CLI = "/opt/hatch/bin/vercel";
 
-// Source only — never node_modules, build output, git, env files or tests.
+// Source only — never node_modules, build output, git, env files, tests,
+// or generated artifacts (tsconfig.tsbuildinfo, next-env.d.ts).
 const EXCLUDE_DIRS = new Set(["node_modules", ".next", ".git", ".vercel", "tests"]);
-const EXCLUDE_FILES = new Set([".vercel-project.json", ".env", ".env.local"]);
+const EXCLUDE_FILES = new Set([".vercel-project.json", ".env", ".env.local", "tsconfig.tsbuildinfo", "next-env.d.ts", "package-lock.json"]);
+// package-lock.json (230 KB) is also excluded: the connector CLI takes
+// arguments on the command line and a single argv is capped at 128 KB, so
+// its base64 (~307 KB) cannot be passed to upload_file (spawn E2BIG).
+// Vercel installs from package.json instead — next/react are pinned exact
+// (16.4.6 / 19.3.0); the ^ ranges resolve to latest in range. If a
+// deterministic lockfile is ever needed on Vercel, upload it through the
+// Vercel dashboard or a direct API call instead of this script.
 
 function listFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -64,11 +72,12 @@ const saved = (() => {
 })();
 
 const files = listFiles(ROOT).sort();
-console.log(`Uploading ${files.length} files...`);
+console.log(`Uploading ${files.length} files (package-lock.json excluded — see note above)...`);
 const deploymentFiles = [];
 for (const rel of files) {
   const buf = fs.readFileSync(path.join(ROOT, rel));
   const sha = createHash("sha1").update(buf).digest("hex");
+  console.log(`  ${rel} (${buf.length} bytes)`);
   const res = await callTool("upload_file", {
     teamId: TEAM_ID,
     xVercelDigest: sha,
