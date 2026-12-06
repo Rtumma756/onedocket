@@ -73,6 +73,27 @@ export async function matterAccessFor(db: Db, actor: Actor, matterId: string): P
   return { ...access, matter };
 }
 
+/** Page-load form of `matterAccessFor`: returns the access when the
+ *  actor may see the matter, `null` when the matter does not exist in
+ *  their organisation or is invisible to them. Detail pages turn the
+ *  null into a 404 — an unassigned user gets "not found", never a
+ *  partial page and never a redirect loop, exactly like the filtered
+ *  lists (which simply omit the matter) and the service layer (which
+ *  throws). Firm Owner / Managing Partner keep firm-wide access:
+ *  `resolveMatterAccess` grants them `canRead` on every matter. */
+export async function matterAccessOrNull(
+  db: Db,
+  actor: Actor,
+  matterId: string,
+): Promise<(MatterAccess & { matter: { id: string; organizationId: string; clientId: string; status: string; title: string; reference: string } }) | null> {
+  try {
+    return await matterAccessFor(db, actor, matterId);
+  } catch (e) {
+    if (e instanceof PermissionDeniedError) return null;
+    throw e;
+  }
+}
+
 /** Next firm-namespaced matter reference, OD-YYYY-NNNN, unique per
  *  organisation. Numbers never restart across years; the sequence is
  *  per-organisation, so two firms never collide. */

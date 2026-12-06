@@ -43,7 +43,11 @@ export default async function TimeBillingPage({ searchParams }: { searchParams: 
       orderBy: { createdAt: "desc" },
     }),
     db.payment.findMany({ where: { invoice: { matter: where } } }),
-    db.trustTransaction.findMany({ where: { trustAccount: { organizationId: ctx.user.organizationId } } }),
+    // BUG 8 (4b rerun, audit extra): trust rows were loaded org-wide even
+    // though this page only ever shows visible matters. Scope them the
+    // same way; totals.trust is not rendered here, so nothing visible
+    // changes — the query simply stops pulling other matters' rows.
+    db.trustTransaction.findMany({ where: { matter: where } }),
     db.expenseEntry.findMany({
       where: { matter: where, ...(matterFilter ? { matterId: matterFilter } : {}) },
       include: { matter: { select: { reference: true } } },

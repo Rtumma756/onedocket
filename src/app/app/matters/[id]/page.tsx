@@ -7,7 +7,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { matterFinance } from "@/lib/engines/finance";
-import { fmtDateLong } from "@/lib/access";
+import { fmtDateLong, matterAccessOrNull, visibleMattersWhere } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Callout, Card, EmptyState, Field, Pill, StatCard, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
@@ -30,6 +30,12 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const { id } = await params;
   const db = getDb();
+  // BUG 8 (4b rerun): a matter's detail page must enforce matter
+  // visibility, not just organisation scoping — an unassigned same-firm
+  // user gets a 404, exactly like the filtered lists and the services.
+  const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
+  const access = await matterAccessOrNull(db, actor, id);
+  if (!access) notFound();
   const matter = await db.matter.findFirst({
     where: { id, organizationId: ctx.user.organizationId },
     include: {
@@ -64,7 +70,9 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
     trustTx.map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
   );
   const related = await db.matter.findMany({
-    where: { organizationId: ctx.user.organizationId, clientId: matter.clientId, id: { not: matter.id } },
+    // BUG 8: related matters are still matter-scoped — only ones the
+    // viewer may see, never a bare org-wide list of the client's matters.
+    where: { ...visibleMattersWhere(actor), clientId: matter.clientId, id: { not: matter.id } },
     orderBy: { createdAt: "desc" }, take: 5,
   });
   const activity = await db.auditEvent.findMany({

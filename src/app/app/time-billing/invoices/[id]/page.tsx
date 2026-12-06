@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong } from "@/lib/access";
+import { fmtDateLong, matterAccessOrNull } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
@@ -29,6 +29,12 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
     },
   });
   if (!invoice) notFound();
+  // BUG 8 (4b rerun): the invoice's matter must be visible to the
+  // viewer — org scoping alone exposed invoice numbers, clients and
+  // payment history to any same-firm user.
+  const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
+  const access = await matterAccessOrNull(db, actor, invoice.matterId);
+  if (!access) notFound();
   const client = await db.client.findUnique({ where: { id: invoice.clientId }, select: { name: true } });
   const canIssue = hasPermission(ctx.user.roles, "invoices", "approve");
   const canPay = hasPermission(ctx.user.roles, "invoices", "write");

@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong } from "@/lib/access";
+import { fmtDateLong, visibleMattersWhere } from "@/lib/access";
 import { Button, Callout, Card, EmptyState, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
@@ -24,9 +24,14 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const { id } = await params;
   const db = getDb();
+  const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   const client = await db.client.findFirst({
     where: { id, organizationId: ctx.user.organizationId },
-    include: { contacts: { orderBy: { name: "asc" } }, matters: { orderBy: { createdAt: "desc" }, include: { responsibleLawyer: { select: { name: true } } } } },
+    // BUG 8 (4b rerun): the Matters section listed every matter of the
+    // client, including ones the viewer cannot see. Only visible matters
+    // are listed — the client profile itself is not matter-scoped, so the
+    // page still renders (with zero matters for a viewer who sees none).
+    include: { contacts: { orderBy: { name: "asc" } }, matters: { where: visibleMattersWhere(actor), orderBy: { createdAt: "desc" }, include: { responsibleLawyer: { select: { name: true } } } } },
   });
   if (!client) notFound();
   const canWrite = hasPermission(ctx.user.roles, "clients", "write");

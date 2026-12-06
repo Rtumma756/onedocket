@@ -9,6 +9,7 @@ import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { updateMatterAction } from "../../actions";
 import { MATTER_CLASSIFICATIONS } from "@/lib/services/matters";
+import { matterAccessOrNull } from "@/lib/access";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +25,15 @@ export default async function EditMatterPage({ params }: { params: Promise<{ id:
     );
   }
   const { id } = await params;
-  const matter = await getDb().matter.findFirst({ where: { id, organizationId: ctx.user.organizationId } });
+  // BUG 8 (4b rerun): the edit form itself reveals the matter (title,
+  // budget, fees) — enforce matter visibility, not just org scoping.
+  // The update action is separately service-gated; this keeps the read
+  // consistent with the detail page.
+  const db = getDb();
+  const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
+  const access = await matterAccessOrNull(db, actor, id);
+  if (!access) notFound();
+  const matter = await db.matter.findFirst({ where: { id, organizationId: ctx.user.organizationId } });
   if (!matter) notFound();
 
   return (

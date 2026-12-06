@@ -10,7 +10,8 @@ import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { uploadDocumentAction } from "../actions";
 import { DOCUMENT_CLASSIFICATIONS, DOCUMENT_FOLDERS } from "@/lib/services/documents";
-import { visibleMattersWhere } from "@/lib/access";
+import { matterAccessOrNull, visibleMattersWhere } from "@/lib/access";
+import { notFound } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 
@@ -29,9 +30,20 @@ export default async function NewDocumentPage({ searchParams }: { searchParams: 
   const db = getDb();
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   const matters = await db.matter.findMany({ where: visibleMattersWhere(actor), orderBy: { title: "asc" } });
-  const existing = sp.documentId
-    ? await db.document.findFirst({ where: { id: sp.documentId, matter: { organizationId: ctx.user.organizationId } } })
-    : null;
+  // BUG 8 (4b rerun, audit extra): ?documentId= loaded the document with
+  // org-only scoping and printed its name in the heading — a new-version
+  // form for a matter the viewer cannot see. A missing or invisible
+  // document is a 404, exactly like the document detail page. (The
+  // upload action itself is service-gated; this keeps the read
+  // consistent.)
+  let existing = null;
+  if (sp.documentId) {
+    const found = await db.document.findFirst({ where: { id: sp.documentId, matter: { organizationId: ctx.user.organizationId } } });
+    if (!found) notFound();
+    const docAccess = await matterAccessOrNull(db, actor, found.matterId);
+    if (!docAccess) notFound();
+    existing = found;
+  }
 
   return (
     <div>

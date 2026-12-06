@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong } from "@/lib/access";
+import { fmtDateLong, matterAccessOrNull } from "@/lib/access";
 import { Button, Callout, Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
@@ -29,6 +29,13 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
     },
   });
   if (!doc) notFound();
+  // BUG 8 (4b rerun): the document's matter must be visible to the
+  // viewer — org scoping alone exposed internal-note metadata + hashes
+  // to any same-firm user. (The download route already enforces this;
+  // the detail page did not.)
+  const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
+  const access = await matterAccessOrNull(db, actor, doc.matterId);
+  if (!access) notFound();
   const canWrite = hasPermission(ctx.user.roles, "documents", "write");
   const internal = isInternalClassification(doc.classification);
 

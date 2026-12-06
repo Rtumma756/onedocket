@@ -6,6 +6,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { loadFirmProof } from "@/lib/firm";
+import { visibleMattersWhere } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Callout, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 
@@ -31,13 +32,20 @@ export default async function AppHome() {
   }
 
   const db = getDb();
+  // BUG 8 (4b rerun, audit extra): the recent-matters table was loaded
+  // org-wide — it showed matter titles and client names to any firm
+  // user, while the Matters list correctly filters. Only matters the
+  // viewer may see are listed or counted here. The firm-proof aggregates
+  // above (total work value, trust balance, utilisation) are firm-level
+  // figures, labelled as such, and are unchanged.
+  const actor = { userId: user.id, organizationId: user.organizationId, roles: user.roles };
   const [matterCount, auditCount, proof] = await Promise.all([
-    db.matter.count({ where: { organizationId: user.organizationId } }),
+    db.matter.count({ where: visibleMattersWhere(actor) }),
     db.auditEvent.count({ where: { organizationId: user.organizationId } }),
     loadFirmProof(user.organizationId),
   ]);
   const matters = await db.matter.findMany({
-    where: { organizationId: user.organizationId },
+    where: visibleMattersWhere(actor),
     orderBy: { createdAt: "asc" },
     take: 6,
     include: { client: true },
