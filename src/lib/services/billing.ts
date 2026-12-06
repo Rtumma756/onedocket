@@ -8,7 +8,7 @@
 //     draft → Sent requires the invoices.approve permission.
 //   - Recording a payment against a Sent invoice updates collected /
 //     outstanding everywhere; an invoice is Paid when payments cover it.
-import { buildTimeEntry, entryDollars, findOverlap, type TimeEntryLike } from "../engines/finance";
+import { buildTimeEntry, entryDollars, findOverlap, UNBILLED_BILLABLE_STATUSES, type TimeEntryLike } from "../engines/finance";
 import { writeAuditEvent } from "../audit";
 import {
   matterAccessFor, nextInvoiceNumber, requireOrgPermission, ValidationError, todayISO, type Actor, type Db,
@@ -186,8 +186,10 @@ export async function generateInvoice(db: Db, actor: Actor, input: GenerateInvoi
   if (!input.timeEntryIds.length && !input.expenseEntryIds.length) {
     throw new ValidationError("Select at least one unbilled time entry or disbursement to invoice.");
   }
+  // Unbilled = engine definition (see UNBILLED_BILLABLE_STATUSES): both
+  // "Billable" and legacy/seeded "Unbilled" billableStatus values.
   const entries = await db.timeEntry.findMany({
-    where: { id: { in: input.timeEntryIds }, matterId: access.matter.id, billing: "Unbilled", billableStatus: "Billable" },
+    where: { id: { in: input.timeEntryIds }, matterId: access.matter.id, billing: "Unbilled", billableStatus: { in: UNBILLED_BILLABLE_STATUSES } },
   });
   const expenses = await db.expenseEntry.findMany({
     where: { id: { in: input.expenseEntryIds }, matterId: access.matter.id, status: "Unbilled" },

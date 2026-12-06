@@ -32,8 +32,10 @@ DATABASE_URL="postgresql://postgres.<ref>:<password>@<host>:<port>/postgres" \
 ```
 
 This applies every migration in `prisma/migrations/` in order,
-including the Phase 4b ones (`20261206170000_document_bytes`,
-`20261206170500_fix_4b_column_names`). Expect `All migrations have
+including the Phase 4b ones (`20261206185000_document_bytes`,
+`20261206185100_fix_4b_column_names`) — renamed in the 4b fix round so they
+sort after the init migration `20261206183940_init` (they previously sorted
+before it and `migrate deploy` failed on a fresh database). Expect `All migrations have
 been successfully applied.`
 
 ## 3. Seed the hosted database

@@ -69,11 +69,11 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
           aria-label="Search documents"
           className="h-10 w-full max-w-md rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]"
         />
-        <select name="matterId" defaultValue={sp.matterId ?? ""} className="h-10 rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+        <select name="matterId" defaultValue={sp.matterId ?? ""} className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
           <option value="">All matters</option>
           {matters.map((m) => <option key={m.id} value={m.id}>{m.reference} — {m.title}</option>)}
         </select>
-        <select name="folder" defaultValue={sp.folder ?? "all"} className="h-10 rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+        <select name="folder" defaultValue={sp.folder ?? "all"} className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
           <option value="all">All folders</option>
           {DOCUMENT_FOLDERS.map((f) => <option key={f} value={f}>{f}</option>)}
         </select>

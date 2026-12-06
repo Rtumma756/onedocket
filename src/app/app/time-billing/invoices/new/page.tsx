@@ -5,7 +5,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { entryDollars } from "@/lib/engines/finance";
+import { entryDollars, UNBILLED_BILLABLE_STATUSES } from "@/lib/engines/finance";
 import { fmtDateLong } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
@@ -35,7 +35,8 @@ export default async function GenerateInvoicePage({ searchParams }: { searchPara
 
   const unbilled = matter
     ? await db.timeEntry.findMany({
-        where: { matterId: matter.id, billing: "Unbilled", billableStatus: "Billable" },
+        // Unbilled = engine definition: "Billable" AND legacy "Unbilled".
+        where: { matterId: matter.id, billing: "Unbilled", billableStatus: { in: UNBILLED_BILLABLE_STATUSES } },
         include: { user: { select: { name: true } } },
         orderBy: { date: "asc" },
       })

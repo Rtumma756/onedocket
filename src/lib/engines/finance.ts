@@ -47,6 +47,20 @@ export const CATEGORIES = ["Research", "Court prep", "Client comm", "Drafting", 
 export const SHORT_LABELS: Record<string, string> = { Research: "Research", "Court prep": "Court", "Client comm": "Client", Drafting: "Drafting", Admin: "Admin" };
 
 export type EntryStatus = "Billable" | "Unbilled" | "Non-billable";
+
+// BUG 3 (4b fix round) — ONE vocabulary for "unbilled", shared by the
+// engine, the WIP card, the invoice generator and generateInvoice:
+// billable work whose billing state is still "Unbilled". That covers BOTH
+// spellings the data carries: newly logged work (billableStatus
+// "Billable", billing "Unbilled") AND seeded/legacy work (billableStatus
+// "Unbilled", billing "Unbilled"). Non-billable work is never unbilled.
+// Filtering on billableStatus === "Billable" alone stranded all seeded
+// WIP ($6,650) — the WIP card showed $0 and nothing could be invoiced.
+export const UNBILLED_BILLABLE_STATUSES: EntryStatus[] = ["Billable", "Unbilled"];
+export function isUnbilledWork(e: { status?: string; billableStatus?: string; billing?: string }): boolean {
+  const status = e.status ?? e.billableStatus;
+  return e.billing === "Unbilled" && status !== "Non-billable";
+}
 export type BillingState = "Paid" | "Invoiced" | "Unbilled" | "—";
 
 export interface TimeEntryLike {

@@ -25,6 +25,21 @@ export async function getActor(): Promise<Actor> {
 }
 
 export function toActionState(e: unknown): ActionState {
+  // BUG 2 (4b fix round): Next.js redirect() throws a NEXT_REDIRECT error
+  // to unwind the server action — it is control flow, not a failure.
+  // Every redirecting action calls redirect() inside try/catch, so this
+  // rethrow is the single place that keeps all of them working: without
+  // it the redirect is swallowed, the user sees "Something went wrong"
+  // while the record WAS created, and a retry creates a duplicate.
+  // The digest check is used (not the next/dist import) so it works in
+  // every Next.js runtime that issues NEXT_REDIRECT digests.
+  if (
+    e instanceof Error &&
+    typeof (e as unknown as { digest?: unknown }).digest === "string" &&
+    (e as unknown as { digest: string }).digest.startsWith("NEXT_REDIRECT")
+  ) {
+    throw e;
+  }
   if (e instanceof ValidationError) {
     return { ok: false, error: e.message, fieldErrors: e.fieldErrors };
   }

@@ -6,7 +6,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { CATEGORIES, entryDollars, firmTotals } from "@/lib/engines/finance";
+import { CATEGORIES, entryDollars, firmTotals, isUnbilledWork } from "@/lib/engines/finance";
 import { fmtDateLong } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
@@ -61,8 +61,10 @@ export default async function TimeBillingPage({ searchParams }: { searchParams: 
     payments.map((p) => ({ amount: p.amount })),
     trustTx.map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
   );
+  // WIP uses the engine's unbilled definition (isUnbilledWork) — the same
+  // set the invoice generator lists — so WIP, Home and matter detail agree.
   const wip = entries
-    .filter((e) => e.billing === "Unbilled" && e.billableStatus === "Billable")
+    .filter((e) => isUnbilledWork({ billableStatus: e.billableStatus, billing: e.billing }))
     .reduce((a, e) => a + entryDollars({ date: e.date.toISOString().slice(0, 10), hours: Number(e.hours), rate: e.rate ?? 0, category: e.activity, status: "Billable" }), 0);
 
   return (

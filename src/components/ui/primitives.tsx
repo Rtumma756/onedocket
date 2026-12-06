@@ -146,7 +146,7 @@ export function Callout({
   tone = "info",
   children,
 }: {
-  tone?: "info" | "amber";
+  tone?: "info" | "amber" | "green";
   children: ReactNode;
 }) {
   return (
@@ -155,6 +155,7 @@ export function Callout({
         "rounded-[8px] border px-4 py-3 text-[15px]",
         tone === "info" && "border-[#d9dee6] bg-[#eef1f6] text-[#1a2233]",
         tone === "amber" && "border-[#f0dfae] bg-[#fdf3d7] text-[#8a5a00]",
+        tone === "green" && "border-[#a7d8b5] bg-[#e6f4ec] text-[#177245]",
       )}
     >
       {children}

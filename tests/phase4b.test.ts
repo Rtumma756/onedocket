@@ -294,6 +294,32 @@ describe.skipIf(!TEST_DB)("phase 4b — matters, clients, docket, documents, tas
     expect(reviewed.status).toBe("reviewed");
   });
 
+  it("BUG 3 (fix round): seeded/legacy unbilled work (billableStatus Unbilled) can be invoiced", async () => {
+    const client = await createClient(db!, owner, { type: "individual", name: "Legacy WIP Client" });
+    await runConflictCheck(db!, owner, client.id);
+    const matter = await createMatter(db!, owner, {
+      clientId: client.id, title: "Legacy v. WIP", feeArrangement: "Hourly", hourlyRate: 300, budget: 10000,
+      responsibleLawyerId: lawyer.userId,
+    });
+    const today = new Date().toISOString().slice(0, 10);
+    // A seeded-style entry: billableStatus "Unbilled" (not "Billable"),
+    // billing "Unbilled" — the spelling the canonical seed carries.
+    const legacy = await db!.timeEntry.create({
+      data: {
+        matterId: matter.id, userId: lawyer.userId, date: new Date(today), hours: 2, activity: "Research",
+        rate: 300, rateSource: "Activity", billable: true, status: "draft",
+        billableStatus: "Unbilled", billing: "Unbilled", description: "Legacy research",
+      },
+    });
+    const invoice = await generateInvoice(db!, lawyer, { matterId: matter.id, timeEntryIds: [legacy.id], expenseEntryIds: [] });
+    expect(invoice.status).toBe("draft");
+    const items = await db!.invoiceItem.findMany({ where: { invoiceId: invoice.id } });
+    expect(items).toHaveLength(1);
+    expect(items[0].amount).toBe(600); // 2 h × $300
+    const afterGen = await db!.timeEntry.findUnique({ where: { id: legacy.id } });
+    expect(afterGen!.billing).toBe("Invoiced");
+  });
+
   it("firm-to-firm isolation: another firm's user sees nothing of this firm", async () => {
     const myMatters = await listMatters(db!, owner, {});
     expect(myMatters.length).toBeGreaterThan(0);
