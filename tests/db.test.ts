@@ -1,0 +1,207 @@
+// OneDocket database integration tests — run against REAL local
+// Postgres (TEST_DATABASE_URL, database onedocket_test). Skipped when
+// TEST_DATABASE_URL is not set, so `npm test` still passes on a machine
+// without a database — but the 4a gate requires this file to run green
+// against the local database before handover.
+//
+// The suite migrates and re-seeds the test database once (beforeAll),
+// then asserts: the seed round-trips through Postgres, firm totals
+// re-derived from DB rows match EXPECTED_SEED, matter references are
+// unique per organisation, trust/retainer/invoice balances are derived
+// (no stored balance/total columns), the audit trigger rejects
+// UPDATE/DELETE, and the auth + MFA round-trip works.
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { execSync } from "node:child_process";
+import { PrismaClient } from "@prisma/client";
+import { authenticator } from "otplib";
+import { EXPECTED_SEED, SEED_ORG } from "../prisma/seed-data";
+import { firmTotals } from "../src/lib/engines/finance";
+import { writeAuditEvent } from "../src/lib/audit";
+import { signIn, getSessionContext, generateMfaSecret, verifyTotp, enrolMfa, verifyMfa } from "../src/lib/auth";
+import { assignRoleToUser, revokeRoleFromUser } from "../src/lib/admin";
+
+const TEST_DB = process.env.TEST_DATABASE_URL;
+const DEMO_PASSWORD = process.env.SEED_USER_PASSWORD || "onedocket-demo-2026";
+
+const db = TEST_DB ? new PrismaClient({ datasources: { db: { url: TEST_DB } } }) : null;
+
+describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real Postgres)", () => {
+  beforeAll(() => {
+    const env = { ...process.env, DATABASE_URL: TEST_DB as string };
+    execSync("npx prisma migrate deploy", { cwd: process.cwd(), env, stdio: "pipe" });
+    execSync("npx tsx prisma/seed.ts", { cwd: process.cwd(), env, stdio: "pipe" });
+  }, 300_000);
+
+  afterAll(async () => {
+    await db?.$disconnect();
+  });
+
+  it("seed counts in the database", async () => {
+    const [orgs, users, matters, clients, entries, invoices, payments, trustTx] = await Promise.all([
+      db!.organization.count({ where: { id: SEED_ORG.id } }),
+      db!.user.count({ where: { organizationId: SEED_ORG.id } }),
+      db!.matter.count({ where: { organizationId: SEED_ORG.id } }),
+      db!.client.count({ where: { organizationId: SEED_ORG.id } }),
+      db!.timeEntry.count({ where: { matter: { organizationId: SEED_ORG.id } } }),
+      db!.invoice.count({ where: { matter: { organizationId: SEED_ORG.id } } }),
+      db!.payment.count({ where: { invoice: { matter: { organizationId: SEED_ORG.id } } } }),
+      db!.trustTransaction.count({ where: { trustAccount: { organizationId: SEED_ORG.id } } }),
+    ]);
+    expect(orgs).toBe(1);
+    expect(users).toBe(5);
+    expect(matters).toBe(EXPECTED_SEED.matters);
+    expect(clients).toBe(6);
+    expect(entries).toBe(36);
+    expect(invoices).toBe(9);
+    expect(payments).toBe(5);
+    expect(trustTx).toBe(10);
+  });
+
+  it("firm totals re-derived from DB rows match EXPECTED_SEED", async () => {
+    const [matters, entries, invoices, payments, trustTx] = await Promise.all([
+      db!.matter.findMany({ where: { organizationId: SEED_ORG.id } }),
+      db!.timeEntry.findMany({ where: { matter: { organizationId: SEED_ORG.id } } }),
+      db!.invoice.findMany({ where: { matter: { organizationId: SEED_ORG.id } }, include: { items: true } }),
+      db!.payment.findMany({ where: { invoice: { matter: { organizationId: SEED_ORG.id } } } }),
+      db!.trustTransaction.findMany({ where: { trustAccount: { organizationId: SEED_ORG.id } } }),
+    ]);
+    const totals = firmTotals(
+      matters.map((m) => ({ id: m.id, budget: m.budget, feeArrangement: m.feeArrangement })),
+      entries.map((e) => ({
+        id: e.id, matterId: e.matterId, date: e.date.toISOString().slice(0, 10), item: e.description,
+        category: e.activity, hours: Number(e.hours),
+        status: e.billableStatus as "Billable" | "Unbilled" | "Non-billable",
+        billing: e.billing, owner: e.userId ?? undefined,
+        rate: e.rate ?? undefined, rateSource: e.rateSource ?? undefined,
+      })),
+      invoices.map((i) => ({ id: i.id, matterId: i.matterId, status: i.status, total: i.items.reduce((a, x) => a + x.amount, 0) })),
+      payments.map((p) => ({ id: p.id, amount: p.amount })),
+      trustTx.map((t) => ({ id: t.id, matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
+    );
+    expect(totals.billed).toBe(EXPECTED_SEED.billed);
+    expect(totals.unbilled).toBe(EXPECTED_SEED.unbilled);
+    expect(totals.totalWorkValue).toBe(EXPECTED_SEED.totalWorkValue);
+    expect(totals.collected).toBe(EXPECTED_SEED.collected);
+    expect(totals.outstanding).toBe(EXPECTED_SEED.outstanding);
+    expect(totals.invoiced).toBe(EXPECTED_SEED.invoiced);
+    expect(totals.trust.balance).toBe(EXPECTED_SEED.trustBalance);
+    expect(totals.recordedHours).toBe(EXPECTED_SEED.recordedHours);
+    expect(totals.utilization).toBe(EXPECTED_SEED.utilization);
+    // Invoice totals are derived from items, never stored.
+    for (const inv of invoices) {
+      expect(inv.items.reduce((a, x) => a + x.amount, 0)).toBeGreaterThan(0);
+    }
+  });
+
+  it("matter reference is unique per organisation (a duplicate is rejected)", async () => {
+    const existing = await db!.matter.findFirst({ where: { organizationId: SEED_ORG.id } });
+    await expect(
+      db!.matter.create({
+        data: {
+          organizationId: SEED_ORG.id, clientId: existing!.clientId, reference: existing!.reference,
+          title: "Duplicate reference probe", jurisdiction: "ON", feeArrangement: "Hourly", budget: 0,
+        },
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("no stored balance/total columns: trust_accounts, retainers and invoices carry no balance or total", async () => {
+    const rows = await db!.$queryRaw<{ table_name: string; column_name: string }[]>`
+      SELECT table_name, column_name FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name IN ('trust_accounts', 'retainers', 'invoices')
+        AND column_name IN ('balance', 'total', 'total_amount')
+    `;
+    expect(rows).toEqual([]);
+  });
+
+  it("audit log is append-only: UPDATE and DELETE are rejected by the database", async () => {
+    const actor = await db!.user.findFirst({ where: { organizationId: SEED_ORG.id } });
+    await writeAuditEvent(db!, {
+      organizationId: SEED_ORG.id, actorId: actor!.id, action: "test.probe",
+      entityType: "Matter", entityId: null,
+    });
+    const row = await db!.auditEvent.findFirst({ where: { action: "test.probe" } });
+    expect(row).not.toBeNull();
+    await expect(db!.auditEvent.update({ where: { id: row!.id }, data: { action: "test.tampered" } })).rejects.toThrow();
+    await expect(db!.auditEvent.delete({ where: { id: row!.id } })).rejects.toThrow();
+    // The row is still there, untampered.
+    const still = await db!.auditEvent.findUnique({ where: { id: row!.id } });
+    expect(still!.action).toBe("test.probe");
+    // Cleanup of the probe row must go through the trigger too — it stays.
+    // (The test database is re-seeded on every run, so the probe row is harmless.)
+  });
+
+  it("auth round-trip: sign-in, wrong password, session context", async () => {
+    const ok = await signIn(db!, "tremblay@harbourlaw.example", DEMO_PASSWORD);
+    expect(ok.ok).toBe(true);
+    if (!ok.ok) throw new Error("seed sign-in failed");
+    expect(ok.needsMfa).toBe(false); // seed users have no MFA enrolled yet
+    const ctx = await getSessionContext(db!, ok.token);
+    expect(ctx).not.toBeNull();
+    expect(ctx!.user.email).toBe("tremblay@harbourlaw.example");
+    expect(ctx!.user.roles).toContain("Lawyer");
+    expect(ctx!.mfaPending).toBe(false);
+    const bad = await signIn(db!, "tremblay@harbourlaw.example", "wrong-password");
+    expect(bad.ok).toBe(false);
+    const unknown = await signIn(db!, "nobody@harbourlaw.example", DEMO_PASSWORD);
+    expect(unknown.ok).toBe(false);
+  });
+
+  it("MFA round-trip: enrol with a valid TOTP code, then sign-in requires MFA and a backup code works once", async () => {
+    const patel = await db!.user.findUnique({ where: { email: "patel@harbourlaw.example" } });
+    expect(patel!.mfaEnabled).toBe(false);
+    const { secret } = generateMfaSecret("patel@harbourlaw.example");
+    const code = authenticator.generate(secret);
+    expect(verifyTotp(secret, code)).toBe(true);
+    const enrolled = await enrolMfa(db!, patel!.id, secret, code);
+    expect(enrolled.ok).toBe(true);
+    expect(enrolled.backupCodes!.length).toBe(10);
+    const signedIn = await signIn(db!, "patel@harbourlaw.example", DEMO_PASSWORD);
+    expect(signedIn.ok).toBe(true);
+    if (!signedIn.ok) throw new Error("MFA sign-in failed");
+    expect(signedIn.needsMfa).toBe(true);
+    const verified = await verifyMfa(db!, signedIn.token, authenticator.generate(secret));
+    expect(verified.ok).toBe(true);
+    // Backup code: works once, then is spent.
+    const signedIn2 = await signIn(db!, "patel@harbourlaw.example", DEMO_PASSWORD);
+    if (!signedIn2.ok) throw new Error("second MFA sign-in failed");
+    const backup = enrolled.backupCodes![0];
+    expect((await verifyMfa(db!, signedIn2.token, backup)).ok).toBe(true);
+    const signedIn3 = await signIn(db!, "patel@harbourlaw.example", DEMO_PASSWORD);
+    if (!signedIn3.ok) throw new Error("third MFA sign-in failed");
+    expect((await verifyMfa(db!, signedIn3.token, backup)).ok).toBe(false);
+  });
+
+  it("role changes are Firm-Owner-only and audit-logged", async () => {
+    const owner = await db!.user.findFirst({ where: { email: "tremblay@harbourlaw.example" } });
+    const patel = await db!.user.findFirst({ where: { email: "patel@harbourlaw.example" } });
+    const clerkRole = await db!.role.findFirst({ where: { organizationId: SEED_ORG.id, name: "Law Clerk" } });
+    // A non-owner may not assign roles.
+    await expect(assignRoleToUser(db!, {
+      actorId: patel!.id, actorRoles: ["Paralegal"], organizationId: SEED_ORG.id,
+      userId: patel!.id, roleId: clerkRole!.id,
+    })).rejects.toThrow(/Only the Firm Owner/);
+    // The owner may — and it is audit-logged.
+    await assignRoleToUser(db!, {
+      actorId: owner!.id, actorRoles: ["Firm Owner", "Lawyer"], organizationId: SEED_ORG.id,
+      userId: patel!.id, roleId: clerkRole!.id,
+    });
+    const logged = await db!.auditEvent.findFirst({
+      where: { organizationId: SEED_ORG.id, action: "role.assign", entityId: patel!.id },
+      orderBy: { at: "desc" },
+    });
+    expect(logged).not.toBeNull();
+    expect(logged!.actorId).toBe(owner!.id);
+    // Revoke restores the seed state.
+    await revokeRoleFromUser(db!, {
+      actorId: owner!.id, actorRoles: ["Firm Owner", "Lawyer"], organizationId: SEED_ORG.id,
+      userId: patel!.id, roleId: clerkRole!.id,
+    });
+    const revoked = await db!.auditEvent.findFirst({
+      where: { organizationId: SEED_ORG.id, action: "role.revoke", entityId: patel!.id },
+      orderBy: { at: "desc" },
+    });
+    expect(revoked).not.toBeNull();
+  });
+});

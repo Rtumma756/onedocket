@@ -1,0 +1,157 @@
+@import "tailwindcss";
+
+/* OneDocket design tokens — DESIGN-SYSTEM.md §6–§8.
+   Navy #1b2a4a, accent #1d4ed8, neutrals, semantic status colours ALWAYS
+   paired with text labels. Type scale: 15px body, H1 24px. Spacing: 4px
+   base unit, layout in multiples of 8. No gradients, glass effects, neon
+   or decorative shadows. */
+@theme {
+  --color-navy: #1b2a4a;
+  --color-accent: #1d4ed8;
+  --color-accent-dark: #1e40af;
+  --color-accent-contrast: #6ea8fe;
+  --color-page: #f6f7f9;
+  --color-surface: #ffffff;
+  --color-muted-surface: #f2f4f7;
+  --color-border: #d9dee6;
+  --color-ink: #1a2233;
+  --color-ink-2: #5b6577;
+  --color-ink-3: #8a94a6;
+  --color-good: #177245;
+  --color-good-bg: #e6f4ec;
+  --color-warn: #8a5a00;
+  --color-warn-bg: #fdf3d7;
+  --color-bad: #b42318;
+  --color-bad-bg: #fdecea;
+  --color-info: #3d4b63;
+  --color-info-bg: #eef1f6;
+  --color-teal: #0f766e;
+  --color-teal-bg: #e6f4f1;
+
+  --font-sans: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+
+  --text-display: 32px;
+  --text-h1: 24px;
+  --text-h2: 18px;
+  --text-h3: 15px;
+  --text-body: 15px;
+  --text-small: 13px;
+  --text-micro: 12px;
+  --text-stat: 28px;
+
+  --radius-card: 8px;
+  --radius-btn: 6px;
+  --radius-modal: 12px;
+
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.08);
+  --shadow-modal: 0 8px 24px rgba(16, 24, 40, 0.16);
+
+  --breakpoint-phone: 600px;
+  --breakpoint-tablet: 840px;
+}
+
+html {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--color-ink);
+  background: var(--color-page);
+}
+
+body {
+  margin: 0;
+}
+
+h1 {
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 700;
+  margin: 0 0 8px;
+}
+
+h2 {
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 650;
+  margin: 0 0 8px;
+}
+
+h3 {
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 650;
+  margin: 0 0 6px;
+}
+
+a {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* Visible focus everywhere (2px accent outline, offset 2px). */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Motion: subtle, purposeful, disabled for prefers-reduced-motion. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.fade-in {
+  animation: od-fade-in 0.25s ease-out;
+}
+
+@keyframes od-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Responsive tables: stack into labelled cards below 600px (phone). */
+@media (max-width: 599px) {
+  table.od-responsive thead {
+    display: none;
+  }
+  table.od-responsive,
+  table.od-responsive tbody,
+  table.od-responsive tr,
+  table.od-responsive td {
+    display: block;
+    width: 100%;
+  }
+  table.od-responsive tr {
+    background: #fff;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    margin-bottom: 12px;
+    padding: 8px 12px;
+  }
+  table.od-responsive td {
+    border: 0;
+    padding: 4px 0;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  table.od-responsive td::before {
+    content: attr(data-label);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--color-ink-3);
+  }
+}

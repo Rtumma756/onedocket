@@ -1,0 +1,688 @@
+// OneDocket — Prisma schema (Phase 4a foundation).
+// All 30 entities from design-pack/DATA-MODEL.md, plus Session (server
+// sessions for credentials auth) and MfaBackupCode (hashed backup codes).
+//
+// Hard rules enforced by the schema:
+//  - Every tenant record carries organizationId.
+//  - Matter identity is a stable internal UUID (id) + a human reference
+//    unique PER ORGANIZATION (@@unique([organizationId, reference])).
+//    A bare matter number can never collide across firms.
+//  - Trust balances are DERIVED ONLY from TrustTransaction rows. There is
+//    NO balance column on TrustAccount or Retainer anywhere in this file.
+//  - Retainer balance is derived, never stored as an editable field.
+//  - Invoice totals are derived from InvoiceItems — no stored total.
+//  - AuditEvent rows are append-only: a database trigger (see migration)
+//    rejects UPDATE and DELETE on audit_events, so application code can
+//    never rewrite history even by accident.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Tenancy, identity, access ----------
+
+model Organization {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  province  String   @default("ON")
+  timezone  String   @default("America/Toronto")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users          User[]
+  roles          Role[]
+  clients        Client[]
+  matters        Matter[]
+  trustAccounts  TrustAccount[]
+  auditEvents    AuditEvent[]
+  integrations   Integration[]
+  deadlineRules  DeadlineRule[]
+
+  @@map("organizations")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name         String
+  email        String   @unique
+  passwordHash String
+  status       String   @default("active") // active | invited | suspended
+  // MFA is REQUIRED for firm users. mfaSecret is encrypted at rest
+  // (AES-256-GCM, key from MFA_ENCRYPTION_KEY); null until enrolled.
+  mfaEnabled   Boolean  @default(false)
+  mfaSecret    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  userRoles        UserRole[]
+  sessions         Session[]
+  backupCodes      MfaBackupCode[]
+  responsibleMatters Matter[] @relation("ResponsibleLawyer")
+  matterParticipants MatterParticipant[]
+  timeEntries      TimeEntry[]
+  auditEvents      AuditEvent[] @relation("AuditActor")
+  notifications    Notification[]
+  documentsUploaded Document[] @relation("UploadedBy")
+  communicationsAuthored Communication[] @relation("CommunicationAuthor")
+  communicationsApproved Communication[] @relation("CommunicationApprover")
+  aiReviews        AIProcessingRecord[] @relation("AIReviewer")
+  trustTransactionsCreated TrustTransaction[] @relation("TrustTxCreator")
+  docketEntriesConfirmed DocketEntry[] @relation("DocketConfirmedBy")
+
+  @@index([organizationId])
+  @@map("users")
+}
+
+model Role {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  scope          String   @default("organization") // organization | matter
+  builtIn        Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  userRoles    UserRole[]
+  permissions  Permission[]
+
+  @@unique([organizationId, name])
+  @@map("roles")
+}
+
+model UserRole {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roleId    String   @db.Uuid
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  grantedAt DateTime @default(now())
+  grantedBy String?  @db.Uuid
+
+  @@unique([userId, roleId])
+  @@map("user_roles")
+}
+
+model Permission {
+  id       String @id @default(uuid()) @db.Uuid
+  roleId   String @db.Uuid
+  role     Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  resource String // matters | documents | time | invoices | trust | reports | admin | clients | docket | portal
+  action   String // read | create | update | delete | approve | writeOff | verifyCritical | ...
+  level    String // organisation | matter | document | financial
+
+  @@unique([roleId, resource, action, level])
+  @@map("permissions")
+}
+
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique
+  // MFA step-up: a session is created at sign-in but is NOT fully
+  // authenticated until MFA passes (mfaVerifiedAt set).
+  mfaVerifiedAt DateTime?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  userAgent String?
+  ipAddress String?
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model MfaBackupCode {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash   String
+  usedAt     DateTime?
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+  @@map("mfa_backup_codes")
+}
+
+// ---------- Clients & matters ----------
+
+model Client {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @db.Uuid
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  type                 String   // individual | business
+  name                 String
+  email                String?
+  phone                String?
+  conflictCheckStatus  String   @default("not_run") // not_run | passed | conflict | pending
+  conflictCheckedAt    DateTime?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  contacts Contact[]
+  matters  Matter[]
+  retainers Retainer[]
+  trustTransactions TrustTransaction[]
+
+  @@index([organizationId])
+  @@map("clients")
+}
+
+model Contact {
+  id        String   @id @default(uuid()) @db.Uuid
+  clientId  String   @db.Uuid
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  name      String
+  role      String?  // client staff | opposing counsel | witness | expert
+  email     String?
+  phone     String?
+  createdAt DateTime @default(now())
+
+  @@index([clientId])
+  @@map("contacts")
+}
+
+model Matter {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @db.Uuid
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // Human reference, namespaced per firm (e.g. OD-2026-0147). Unique per
+  // organisation — the same number can never mean two matters in one firm,
+  // and numbers are never shared across firms.
+  reference            String
+  clientId             String   @db.Uuid
+  client               Client   @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  title                String
+  classification       String?  // Civil litigation | Family | Real estate | ...
+  jurisdiction         String   @default("ON")
+  court                String?
+  fileNumber           String?
+  responsibleLawyerId  String?  @db.Uuid
+  responsibleLawyer    User?    @relation("ResponsibleLawyer", fields: [responsibleLawyerId], references: [id], onDelete: SetNull)
+  stage                String?  // Discovery — affidavit stage, ...
+  status               String   @default("open") // open | closed | reopened
+  feeArrangement       String   @default("Hourly") // Hourly | Fixed fee | Contingency
+  budget               Int      @default(0) // fee budget in whole CAD dollars; 0 = no budget
+  fixedFee             Int      @default(0)
+  hourlyRate           Int?
+  triggerEvent         String?
+  triggerDate          DateTime? @db.Date
+  triggerTime          String?
+  notes                String?
+  openedAt             DateTime @default(now())
+  closedAt             DateTime?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  participants     MatterParticipant[]
+  courtCases       CourtCase[]
+  docketEntries    DocketEntry[]
+  courtEvents      CourtEvent[]
+  tasks            Task[]
+  documents        Document[]
+  evidenceRecords  EvidenceRecord[]
+  aiRecords        AIProcessingRecord[]
+  communications   Communication[]
+  notifications    Notification[]
+  timeEntries      TimeEntry[]
+  expenseEntries   ExpenseEntry[]
+  retainers        Retainer[]
+  trustTransactions TrustTransaction[]
+  invoices         Invoice[]
+
+  @@unique([organizationId, reference])
+  @@index([organizationId])
+  @@index([clientId])
+  @@index([status])
+  @@map("matters")
+}
+
+model MatterParticipant {
+  id          String   @id @default(uuid()) @db.Uuid
+  matterId    String   @db.Uuid
+  matter      Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  // Either a firm user or an external contact (client / authorised third
+  // party). Exactly one of userId / contactId is set.
+  userId      String?  @db.Uuid
+  user        User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contactId   String?  @db.Uuid
+  role        String   // responsible lawyer | assigned staff | external participant
+  // Matter-level permission grants, e.g. ["documents.read", "tasks.write"].
+  // Empty = least privilege: the participant sees the matter exists and
+  // nothing else until granted.
+  permissions Json     @default("[]")
+  createdAt   DateTime @default(now())
+
+  @@index([matterId])
+  @@index([userId])
+  @@map("matter_participants")
+}
+
+model CourtCase {
+  id         String   @id @default(uuid()) @db.Uuid
+  matterId   String   @db.Uuid
+  matter     Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  court      String
+  fileNumber String?
+  parties    String?
+  status     String   @default("open")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([matterId])
+  @@map("court_cases")
+}
+
+// ---------- Docketing ----------
+
+model DeadlineRule {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String?  @db.Uuid
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  jurisdiction   String   // ON | BC | AB | FC
+  ruleSource     String   // e.g. Ontario Rules of Civil Procedure r. 3.01
+  version        String   // e.g. 2026.1
+  trigger        String
+  countingMethod String?
+  exceptions     String?
+  lineId         String   // e.g. on-defence
+  lineName       String
+  days           Int?
+  years          Int?
+  citation       String?
+  serviceMethod  String?
+  critical       Boolean  @default(false)
+  firmRule       Boolean  @default(false)
+  effectiveFrom  DateTime @db.Date
+  lastVerified   DateTime? @db.Date
+  demo           Boolean  @default(true) // DEMO — not lawyer-verified
+  createdAt      DateTime @default(now())
+
+  docketEntries DocketEntry[]
+
+  @@unique([jurisdiction, version, lineId])
+  @@index([jurisdiction])
+  @@map("deadline_rules")
+}
+
+model DocketEntry {
+  id             String   @id @default(uuid()) @db.Uuid
+  matterId       String   @db.Uuid
+  matter         Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  type           String   // appearance | filing | service | limitation | procedural | manual
+  title          String
+  dueAt          DateTime @db.Date
+  ruleId         String?  @db.Uuid
+  rule           DeadlineRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  ruleVersion    String?
+  source         String   // chart | trigger | manual | limitation
+  assumptions    String?
+  calculation    Json?    // steps + holidaysSkipped, as computed by the engine
+  status         String   @default("suggested") // suggested | pending-confirmation | confirmed | completed
+  clientVisible  Boolean  @default(false)
+  critical       Boolean  @default(false)
+  confirmedById  String?  @db.Uuid
+  confirmedBy    User?    @relation("DocketConfirmedBy", fields: [confirmedById], references: [id], onDelete: SetNull)
+  confirmedAt    DateTime?
+  discoveryDate  DateTime? @db.Date
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  courtEvents CourtEvent[]
+
+  @@index([matterId])
+  @@index([dueAt])
+  @@index([status])
+  @@map("docket_entries")
+}
+
+model CourtEvent {
+  id            String   @id @default(uuid()) @db.Uuid
+  matterId      String   @db.Uuid
+  matter        Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  docketEntryId String?  @db.Uuid
+  docketEntry   DocketEntry? @relation(fields: [docketEntryId], references: [id], onDelete: SetNull)
+  eventType     String   // appearance | hearing | mediation | ...
+  title         String?
+  startsAt      DateTime
+  endsAt        DateTime?
+  location      String?
+  attendees     Json     @default("[]")
+  createdAt     DateTime @default(now())
+
+  @@index([matterId])
+  @@index([startsAt])
+  @@map("court_events")
+}
+
+model Task {
+  id            String   @id @default(uuid()) @db.Uuid
+  matterId      String?  @db.Uuid
+  matter        Matter?  @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  assigneeId    String?  @db.Uuid
+  title         String
+  dueAt         DateTime? @db.Date
+  priority      String   @default("Medium") // Low | Medium | High
+  status        String   @default("Open") // Open | Done
+  recurringRule String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([matterId])
+  @@index([assigneeId])
+  @@index([status])
+  @@map("tasks")
+}
+
+// ---------- Documents & evidence ----------
+
+model Document {
+  id               String   @id @default(uuid()) @db.Uuid
+  matterId         String   @db.Uuid
+  matter           Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  folder           String   @default("General")
+  classification   String?  // Pleading | Agreement | Disclosure | ...
+  name             String
+  currentVersionId String?  @db.Uuid
+  // Client-visible flag is per document. Internal notes / drafts /
+  // privileged strategy are never client-visible.
+  clientVisible    Boolean  @default(false)
+  uploadedById     String?  @db.Uuid
+  uploadedBy       User?    @relation("UploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  versions        DocumentVersion[]
+  evidenceRecords EvidenceRecord[]
+  aiRecords       AIProcessingRecord[]
+
+  @@index([matterId])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id         String   @id @default(uuid()) @db.Uuid
+  documentId String   @db.Uuid
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  version    Int
+  storageRef String?  // encrypted object-storage reference (4b+); null in 4a (metadata only)
+  hash       String?
+  uploadedById String? @db.Uuid
+  uploadedAt DateTime @default(now())
+
+  @@unique([documentId, version])
+  @@map("document_versions")
+}
+
+model EvidenceRecord {
+  id           String   @id @default(uuid()) @db.Uuid
+  matterId     String   @db.Uuid
+  matter       Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  documentId   String?  @db.Uuid
+  document     Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  exhibitRef   String?
+  indexedTerms Json     @default("[]")
+  createdAt    DateTime @default(now())
+
+  @@index([matterId])
+  @@map("evidence_records")
+}
+
+model AIProcessingRecord {
+  id           String   @id @default(uuid()) @db.Uuid
+  documentId   String?  @db.Uuid
+  document     Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  matterId     String?  @db.Uuid
+  matter       Matter?  @relation(fields: [matterId], references: [id], onDelete: SetNull)
+  model        String?
+  promptVersion String?
+  inputRef     String?
+  outputRef    String?
+  outcome      String?  // suggested | approved | rejected
+  reviewedById String?  @db.Uuid
+  reviewedBy   User?    @relation("AIReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt   DateTime?
+  createdAt    DateTime @default(now())
+
+  @@index([matterId])
+  @@index([documentId])
+  @@map("ai_processing_records")
+}
+
+// ---------- Communications & workflow ----------
+
+model Communication {
+  id          String   @id @default(uuid()) @db.Uuid
+  matterId    String   @db.Uuid
+  matter      Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  channel     String   // portal message | email | note
+  authorId    String?  @db.Uuid
+  author      User?    @relation("CommunicationAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  audience    String   // internal | client — internal notes are NEVER shown to clients
+  body        String
+  status      String   @default("draft") // draft | approved | sent
+  approvedById String? @db.Uuid
+  approvedBy  User?    @relation("CommunicationApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([matterId])
+  @@index([audience])
+  @@map("communications")
+}
+
+model Notification {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  matterId  String?  @db.Uuid
+  matter    Matter?  @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  type      String
+  priority  String   @default("Medium")
+  title     String
+  actionRef String?
+  readAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([matterId])
+  @@map("notifications")
+}
+
+model AuditEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actorId        String?  @db.Uuid
+  actor          User?    @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  action         String   // e.g. matter.create, trust.withdraw, role.assign
+  entityType     String
+  entityId       String?
+  before         Json?
+  after          Json?
+  at             DateTime @default(now())
+
+  @@index([organizationId])
+  @@index([entityType, entityId])
+  @@index([at])
+  @@map("audit_events")
+}
+
+model Integration {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider       String   // e.g. accounting export, court e-filing (future)
+  configRef      String?
+  status         String   @default("disabled")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([organizationId])
+  @@map("integrations")
+}
+
+// ---------- Time, billing, trust ----------
+
+model TimeEntry {
+  id          String   @id @default(uuid()) @db.Uuid
+  matterId    String   @db.Uuid
+  matter      Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  userId      String?  @db.Uuid
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  date        DateTime @db.Date
+  hours       Decimal  @db.Decimal(6, 2)
+  activity    String   // Research | Court prep | Client comm | Drafting | Admin | custom
+  rate        Int?     // cents? No — whole CAD dollars per hour, as in the engine
+  rateSource  String?  // Activity | Matter | Custom
+  billable    Boolean  @default(true)
+  status      String   @default("draft") // draft | reviewed | billed (workflow state)
+  billableStatus String @default("Billable") // Billable | Unbilled | Non-billable (finance-engine vocabulary)
+  billing     String   @default("Unbilled") // Paid | Invoiced | Unbilled | — (EasyLaw rule: Unbilled until billed)
+  description String
+  byArrangement String? // Fixed fee | Contingency — time recorded non-billable by arrangement
+  startMin    Int?
+  endMin      Int?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  invoiceItems InvoiceItem[]
+
+  @@index([matterId])
+  @@index([userId])
+  @@index([date])
+  @@map("time_entries")
+}
+
+model ExpenseEntry {
+  id         String   @id @default(uuid()) @db.Uuid
+  matterId   String   @db.Uuid
+  matter     Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  type       String   @default("disbursement")
+  item       String
+  amount     Int      // whole CAD dollars
+  receiptRef String?
+  status     String   @default("Unbilled") // Unbilled | Billed
+  date       DateTime @db.Date
+  createdAt  DateTime @default(now())
+
+  invoiceItems InvoiceItem[]
+
+  @@index([matterId])
+  @@map("expense_entries")
+}
+
+model Retainer {
+  id               String   @id @default(uuid()) @db.Uuid
+  matterId         String   @db.Uuid
+  matter           Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  clientId         String   @db.Uuid
+  client           Client   @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  amount           Int      // initial retainer amount, whole CAD dollars
+  thresholdAlertAt Int?     // alert when the DERIVED balance falls below this
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([matterId])
+  @@map("retainers")
+  // NOTE: no balance column. Balance is derived from TrustTransactions.
+}
+
+model TrustAccount {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  bankRef        String?
+  name           String   @default("Trust")
+  createdAt      DateTime @default(now())
+
+  transactions TrustTransaction[]
+
+  @@index([organizationId])
+  @@map("trust_accounts")
+  // NOTE: no balance column. Balance is derived from TrustTransactions.
+}
+
+model TrustTransaction {
+  id             String   @id @default(uuid()) @db.Uuid
+  trustAccountId String   @db.Uuid
+  trustAccount   TrustAccount @relation(fields: [trustAccountId], references: [id], onDelete: Restrict)
+  matterId       String?  @db.Uuid
+  matter         Matter?  @relation(fields: [matterId], references: [id], onDelete: SetNull)
+  clientId       String?  @db.Uuid
+  client         Client?  @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  type           String   // Received | Used | Replenished (deposit/withdrawal/transfer)
+  amount         Int      // whole CAD dollars, always positive; direction comes from type
+  reference      String?
+  note           String?
+  createdById    String?  @db.Uuid
+  createdBy      User?    @relation("TrustTxCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  at             DateTime @default(now())
+
+  payments Payment[]
+
+  @@index([trustAccountId])
+  @@index([matterId])
+  @@index([clientId])
+  @@map("trust_transactions")
+}
+
+model Invoice {
+  id         String   @id @default(uuid()) @db.Uuid
+  matterId   String   @db.Uuid
+  matter     Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  clientId   String   @db.Uuid
+  number     String   // e.g. INV-2026-001
+  issuedAt   DateTime? @db.Date
+  dueAt      DateTime? @db.Date
+  status     String   @default("draft") // draft | Sent | Paid — Sent = issued & outstanding, Paid = collected
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  items    InvoiceItem[]
+  payments Payment[]
+
+  @@unique([matterId, number])
+  @@index([matterId])
+  @@index([status])
+  @@map("invoices")
+  // NOTE: no stored total. Total is derived from InvoiceItems.
+}
+
+model InvoiceItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  invoiceId      String   @db.Uuid
+  invoice        Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  timeEntryId    String?  @db.Uuid
+  timeEntry      TimeEntry? @relation(fields: [timeEntryId], references: [id], onDelete: SetNull)
+  expenseEntryId String?  @db.Uuid
+  expenseEntry   ExpenseEntry? @relation(fields: [expenseEntryId], references: [id], onDelete: SetNull)
+  description    String
+  amount         Int      // whole CAD dollars
+  createdAt      DateTime @default(now())
+
+  @@index([invoiceId])
+  @@map("invoice_items")
+}
+
+model Payment {
+  id                 String   @id @default(uuid()) @db.Uuid
+  invoiceId          String   @db.Uuid
+  invoice            Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  amount             Int      // whole CAD dollars
+  method             String?  // E-transfer | Cheque | ...
+  receivedAt         DateTime @db.Date
+  trustTransactionId String?  @db.Uuid
+  trustTransaction   TrustTransaction? @relation(fields: [trustTransactionId], references: [id], onDelete: SetNull)
+  createdAt          DateTime @default(now())
+
+  @@index([invoiceId])
+  @@map("payments")
+}

@@ -1,0 +1,291 @@
+// OneDocket seed loader — loads the canonical seed (prisma/seed-data.ts)
+// into Postgres via Prisma, then RE-ASSERTS the reconciliation figures
+// from the database itself (not from the in-memory seed object).
+// Run: npm run db:seed   (DATABASE_URL must point at the target database)
+// Idempotent: wipes the seed organisation and reloads it.
+//
+// Demo sign-in: every seed user gets the password from SEED_USER_PASSWORD
+// (default "onedocket-demo-2026" — DEMO ONLY, change before any real use).
+// Seed users are created WITHOUT MFA enrolled: firm users are forced to
+// enrol MFA on first sign-in (see the app shell), which is the required
+// behaviour, not a gap.
+import { PrismaClient } from "@prisma/client";
+import { hashPassword } from "../src/lib/auth.js";
+import { ROLE_PERMISSION_MATRIX } from "../src/lib/permissions.js";
+import { buildCanonicalSeed, EXPECTED_SEED, SEED_ORG } from "./seed-data.js";
+import { RULE_SETS } from "../src/lib/engines/rules.js";
+import { matterFinance, firmTotals, retainerSummary } from "../src/lib/engines/finance.js";
+import { writeAuditEvent } from "../src/lib/audit.js";
+
+const db = new PrismaClient();
+const SEED_PASSWORD = process.env.SEED_USER_PASSWORD || "onedocket-demo-2026";
+
+function assertEq(name: string, got: number, want: number): void {
+  if (got !== want) throw new Error(`SEED RECONCILIATION FAILED: ${name}: got ${got}, want ${want}`);
+  console.log(`  ok ${name}: ${got}`);
+}
+
+async function main(): Promise<void> {
+  const seed = buildCanonicalSeed();
+  console.log(`Seeding ${SEED_ORG.name} (${SEED_ORG.id})...`);
+
+  await db.$transaction(async (tx) => {
+    // Wipe the seed org (cascade clears its matters, users, trust, ...).
+    await tx.organization.deleteMany({ where: { id: SEED_ORG.id } });
+    await tx.deadlineRule.deleteMany({ where: { organizationId: null } });
+
+    const org = await tx.organization.create({
+      data: { id: SEED_ORG.id, name: SEED_ORG.name, province: SEED_ORG.province, timezone: SEED_ORG.timezone },
+    });
+
+    // Roles + permissions from the matrix.
+    const roleIds: Record<string, string> = {};
+    for (const [roleName, perms] of Object.entries(ROLE_PERMISSION_MATRIX)) {
+      const role = await tx.role.create({
+        data: { organizationId: org.id, name: roleName, scope: "organization", builtIn: true },
+      });
+      roleIds[roleName] = role.id;
+      if (perms.length) {
+        await tx.permission.createMany({
+          data: perms.map((p) => ({ roleId: role.id, resource: p.resource, action: p.action, level: p.level })),
+        });
+      }
+    }
+
+    // Users + their roles.
+    const passwordHash = hashPassword(SEED_PASSWORD);
+    for (const u of seed.users) {
+      await tx.user.create({
+        data: {
+          id: u.id, organizationId: org.id, name: u.name, email: u.email,
+          passwordHash, status: "active", mfaEnabled: false,
+          userRoles: { create: [{ roleId: roleIds[u.role] }] },
+        },
+      });
+    }
+
+    // Deadline rules (global demo rule sets, version 2026.1 — DEMO, not
+    // lawyer-verified).
+    for (const rs of Object.values(RULE_SETS)) {
+      for (const line of rs.lines) {
+        await tx.deadlineRule.create({
+          data: {
+            organizationId: null, jurisdiction: rs.id, ruleSource: rs.citation,
+            version: rs.version, trigger: "trigger", countingMethod: "Rule 3.01",
+            lineId: line.id, lineName: line.name, days: line.days,
+            citation: `${rs.citation}, ${line.citation}`, serviceMethod: line.serviceMethod,
+            critical: line.critical, firmRule: line.firmRule ?? false,
+            effectiveFrom: new Date(rs.effectiveFrom), lastVerified: new Date(rs.lastVerified),
+            demo: true,
+          },
+        });
+      }
+      await tx.deadlineRule.create({
+        data: {
+          organizationId: null, jurisdiction: rs.id, ruleSource: rs.limitation.citation,
+          version: rs.version, trigger: "discovery", countingMethod: "Limitation",
+          lineId: `${rs.id}-limitation`, lineName: rs.limitation.name,
+          days: rs.limitation.days ?? null, years: rs.limitation.years || null,
+          citation: rs.limitation.citation, serviceMethod: "—",
+          critical: true, firmRule: false,
+          effectiveFrom: new Date(rs.effectiveFrom), lastVerified: new Date(rs.lastVerified),
+          demo: true,
+        },
+      });
+    }
+
+    // Clients + contacts.
+    for (const c of seed.clients) {
+      await tx.client.create({
+        data: { id: c.id, organizationId: org.id, type: c.type, name: c.name, email: c.email, phone: c.phone, conflictCheckStatus: c.conflictCheckStatus },
+      });
+    }
+    for (const ct of seed.contacts) {
+      await tx.contact.create({ data: { id: ct.id, clientId: ct.clientId, name: ct.name, role: ct.role, email: ct.email, phone: ct.phone } });
+    }
+
+    // Trust account (one per firm in the seed). Balances are derived.
+    const trustAccount = await tx.trustAccount.create({
+      data: { organizationId: org.id, name: "Trust", bankRef: "DEMO — no real bank account" },
+    });
+
+    // Matters + participants.
+    for (const m of seed.matters) {
+      await tx.matter.create({
+        data: {
+          id: m.id, organizationId: org.id, reference: m.reference, clientId: m.clientId,
+          title: m.title, classification: m.classification, jurisdiction: m.jurisdiction,
+          court: m.court, fileNumber: m.fileNumber, responsibleLawyerId: m.responsibleLawyerId,
+          stage: m.stage, status: m.status, feeArrangement: m.feeArrangement,
+          budget: m.budget, fixedFee: m.fixedFee, hourlyRate: m.hourlyRate,
+          triggerEvent: m.triggerEvent, triggerDate: new Date(m.triggerDate), triggerTime: m.triggerTime,
+          notes: m.notes,
+          participants: {
+            create: [
+              { userId: m.responsibleLawyerId, role: "responsible lawyer", permissions: ["matters.read", "matters.write", "documents.read", "documents.write", "financials.read", "tasks.write", "docket.write"] },
+            ],
+          },
+          retainers: {
+            create: (() => {
+              const received = seed.trustTx.filter((t) => t.matterId === m.id && t.type === "Received").reduce((a, t) => a + t.amount, 0);
+              if (!received) return [];
+              return [{ clientId: m.clientId, amount: received, thresholdAlertAt: Math.round(received * 0.25) }];
+            })(),
+          },
+        },
+      });
+    }
+
+    // Docket entries (charts + limitations + manual).
+    const ruleRows = await tx.deadlineRule.findMany();
+    const ruleByLine = new Map(ruleRows.map((r) => [`${r.jurisdiction}:${r.version}:${r.lineId}`, r.id]));
+    for (const dl of seed.deadlines) {
+      const matter = seed.matters.find((m) => m.id === dl.matterId) as { jurisdiction: string };
+      const ruleId = dl.lineId ? ruleByLine.get(`${matter.jurisdiction}:2026.1:${dl.lineId}`) ?? null : null;
+      await tx.docketEntry.create({
+        data: {
+          id: dl.id, matterId: dl.matterId, type: dl.source === "manual" ? "manual" : dl.source === "limitation" ? "limitation" : "procedural",
+          title: dl.title, dueAt: new Date(dl.date), ruleId, ruleVersion: dl.ruleVersion,
+          source: dl.source, calculation: dl.calculation as never, status: dl.status,
+          clientVisible: dl.clientVisible, critical: dl.critical,
+          discoveryDate: dl.discoveryDate ? new Date(dl.discoveryDate) : null,
+        },
+      });
+    }
+
+    // Time entries.
+    for (const e of seed.timeEntries) {
+      await tx.timeEntry.create({
+        data: {
+          id: e.id, matterId: e.matterId, userId: e.owner ?? null,
+          date: new Date(e.date), hours: e.hours, activity: e.category,
+          rate: e.rate ?? null, rateSource: e.rateSource ?? null,
+          billable: e.status !== "Non-billable",
+          status: e.status === "Billable" ? "billed" : "draft",
+          billableStatus: e.status, billing: e.billing ?? "Unbilled",
+          description: e.item ?? "", byArrangement: e.byArrangement ?? null,
+          startMin: e.startMin ?? null, endMin: e.endMin ?? null,
+        },
+      });
+    }
+
+    // Expense entries.
+    for (const ex of seed.expenseEntries) {
+      await tx.expenseEntry.create({
+        data: { id: ex.id, matterId: ex.matterId, date: new Date(ex.date), item: ex.item, amount: ex.amount, status: ex.status },
+      });
+    }
+
+    // Invoices + items (total is derived from items — verified below).
+    for (const inv of seed.invoices) {
+      await tx.invoice.create({
+        data: {
+          id: inv.id, matterId: inv.matterId, clientId: seed.matters.find((m) => m.id === inv.matterId)?.clientId as string,
+          number: inv.number, issuedAt: new Date(inv.date), dueAt: new Date(inv.dueDate), status: inv.status,
+          items: {
+            create: inv.lines.map((l) => ({
+              timeEntryId: l.timeEntryId ?? null, expenseEntryId: l.expenseEntryId ?? null,
+              description: l.description, amount: l.amount,
+            })),
+          },
+        },
+      });
+    }
+
+    // Payments.
+    for (const p of seed.payments) {
+      await tx.payment.create({
+        data: { id: p.id, invoiceId: p.invoiceId, amount: p.amount, method: p.method, receivedAt: new Date(p.date) },
+      });
+    }
+
+    // Trust transactions — the ledger. No balance is stored anywhere.
+    for (const t of seed.trustTx) {
+      await tx.trustTransaction.create({
+        data: {
+          id: t.id, trustAccountId: trustAccount.id, matterId: t.matterId, clientId: t.clientId,
+          type: t.type, amount: t.amount, note: t.note, createdById: t.createdById, at: new Date(t.date),
+        },
+      });
+    }
+
+    // Audit the seed load itself.
+    await writeAuditEvent(tx, {
+      organizationId: org.id, actorId: null, action: "seed.load",
+      entityType: "Organization", entityId: org.id,
+      after: { matters: seed.matters.length, users: seed.users.length, note: "Canonical seed loaded (demo data)" },
+    });
+  });
+
+  // ---- Re-assert from the DATABASE (not the in-memory seed object) ----
+  console.log("Reconciling from the database...");
+  const matters = await db.matter.findMany({ where: { organizationId: SEED_ORG.id } });
+  const entries = await db.timeEntry.findMany({ where: { matter: { organizationId: SEED_ORG.id } } });
+  const invoices = await db.invoice.findMany({ where: { matter: { organizationId: SEED_ORG.id } }, include: { items: true } });
+  const payments = await db.payment.findMany({ where: { invoice: { matter: { organizationId: SEED_ORG.id } } } });
+  const trustTx = await db.trustTransaction.findMany({ where: { trustAccount: { organizationId: SEED_ORG.id } } });
+
+  const engineEntries = entries.map((e) => ({
+    matterId: e.matterId, date: e.date.toISOString().slice(0, 10), category: e.activity,
+    hours: Number(e.hours), status: e.billableStatus as "Billable" | "Unbilled" | "Non-billable",
+    billing: e.billing, owner: e.userId ?? undefined,
+    rate: e.rate ?? undefined, rateSource: e.rateSource ?? undefined,
+  }));
+  const engineInvoices = invoices.map((i) => ({
+    matterId: i.matterId, total: i.items.reduce((a, it) => a + it.amount, 0), status: i.status,
+  }));
+  const enginePayments = payments.map((p) => ({ amount: p.amount }));
+  const engineTrust = trustTx.map((t) => ({ matterId: t.matterId as string, type: t.type, amount: t.amount }));
+
+  // Invoice totals must equal their items (derived, never stored).
+  for (const inv of invoices) {
+    const sum = inv.items.reduce((a, it) => a + it.amount, 0);
+    const seedInv = seed.invoices.find((s) => s.id === inv.id);
+    assertEq(`invoice ${inv.number} items sum to its total`, sum, seedInv?.total ?? -1);
+  }
+
+  const totals = firmTotals(
+    matters.map((m) => ({ id: m.id, budget: m.budget, feeArrangement: m.feeArrangement })),
+    engineEntries, engineInvoices, enginePayments, engineTrust,
+  );
+  assertEq("matters", matters.length, EXPECTED_SEED.matters);
+  assertEq("billed", totals.billed, EXPECTED_SEED.billed);
+  assertEq("unbilled", totals.unbilled, EXPECTED_SEED.unbilled);
+  assertEq("total work value (billed + unbilled)", totals.totalWorkValue, EXPECTED_SEED.totalWorkValue);
+  assertEq("collected", totals.collected, EXPECTED_SEED.collected);
+  assertEq("outstanding", totals.outstanding, EXPECTED_SEED.outstanding);
+  assertEq("invoiced (collected + outstanding)", totals.invoiced, EXPECTED_SEED.invoiced);
+  assertEq("invoiced = billed", totals.invoiced, totals.billed);
+  assertEq("trust received", totals.trust.received, EXPECTED_SEED.trustReceived);
+  assertEq("trust used", totals.trust.used, EXPECTED_SEED.trustUsed);
+  assertEq("trust balance (received − used)", totals.trust.balance, EXPECTED_SEED.trustBalance);
+  assertEq("recorded hours", totals.recordedHours, EXPECTED_SEED.recordedHours);
+  assertEq("non-billable hours", totals.nonBillHours, EXPECTED_SEED.nonBillHours);
+  assertEq("utilisation %", totals.utilization, EXPECTED_SEED.utilization);
+
+  for (const [matterId, want] of Object.entries(EXPECTED_SEED.perMatter)) {
+    const m = matters.find((x) => x.id === matterId) as { budget: number; feeArrangement: string };
+    const f = matterFinance(
+      { id: matterId, budget: m.budget, feeArrangement: m.feeArrangement },
+      engineEntries, engineInvoices, engineTrust,
+    );
+    assertEq(`${matterId} billed`, f.billed, want.billed);
+    assertEq(`${matterId} unbilled`, f.unbilled, want.unbilled);
+    assertEq(`${matterId} trust balance`, f.trust.balance, want.trust);
+    assertEq(`${matterId} recorded hours`, f.hours, want.hours);
+    void retainerSummary;
+  }
+
+  console.log("Seed reconciles. Demo sign-in: any seed user @harbourlaw.example");
+  console.log(`Demo password: ${SEED_PASSWORD === "onedocket-demo-2026" ? "onedocket-demo-2026 (default — DEMO ONLY)" : "(from SEED_USER_PASSWORD)"}`);
+  console.log("Firm users must enrol MFA on first sign-in.");
+}
+
+main()
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  })
+  .finally(async () => {
+    await db.$disconnect();
+  });

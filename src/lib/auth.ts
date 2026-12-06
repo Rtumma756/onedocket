@@ -1,0 +1,237 @@
+// OneDocket auth — real credentials auth, not a demo persona switcher.
+//   - Passwords hashed with bcrypt (never stored, never logged).
+//   - Server sessions in the database (Session rows, sha256-hashed token
+//     in the cookie, 12-hour expiry, MFA step-up).
+//   - TOTP MFA (otplib): enrolment (secret encrypted at rest with
+//     AES-256-GCM), verification, and hashed one-time backup codes.
+//   - MFA is REQUIRED for firm users: a firm user who has not enrolled is
+//     sent to /auth/mfa/setup after sign-in and cannot reach the app
+//     until enrolment completes. External clients are exempt (portal).
+import bcrypt from "bcryptjs";
+import { authenticator } from "otplib";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import type { PrismaClient, User } from "@prisma/client";
+import { getDb } from "./db";
+
+export const SESSION_COOKIE = "onedocket-session";
+export const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const BCRYPT_ROUNDS = 12;
+
+export function hashPassword(plain: string): string {
+  return bcrypt.hashSync(plain, BCRYPT_ROUNDS);
+}
+
+export function verifyPassword(plain: string, hash: string): boolean {
+  return bcrypt.compareSync(plain, hash);
+}
+
+// ---------- TOTP secret encryption at rest ----------
+// AES-256-GCM; the key comes from MFA_ENCRYPTION_KEY (a passphrase —
+// hashed to 32 bytes). Without the env var the app uses a dev-only key
+// and logs a warning; production without the key refuses to enrol MFA.
+function mfaKey(): Buffer {
+  const pass = process.env.MFA_ENCRYPTION_KEY;
+  if (!pass) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("MFA_ENCRYPTION_KEY is required in production.");
+    }
+    console.warn("[auth] MFA_ENCRYPTION_KEY not set — using a dev-only key. Do not use in production.");
+    return createHash("sha256").update("onedocket-dev-only-mfa-key").digest();
+  }
+  return createHash("sha256").update(pass).digest();
+}
+
+export function encryptSecret(plain: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", mfaKey(), iv);
+  const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, enc]).toString("base64");
+}
+
+export function decryptSecret(stored: string): string {
+  const buf = Buffer.from(stored, "base64");
+  const iv = buf.subarray(0, 12);
+  const tag = buf.subarray(12, 28);
+  const enc = buf.subarray(28);
+  const decipher = createDecipheriv("aes-256-gcm", mfaKey(), iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+}
+
+// ---------- Sessions ----------
+
+function hashToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+export interface SessionContext {
+  user: User & { roles: string[] };
+  mfaPending: boolean;
+}
+
+export async function createSession(
+  db: PrismaClient,
+  userId: string,
+  opts: { userAgent?: string; ipAddress?: string } = {},
+): Promise<{ token: string; sessionId: string }> {
+  const token = randomBytes(32).toString("hex");
+  const session = await db.session.create({
+    data: {
+      userId,
+      tokenHash: hashToken(token),
+      expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+      userAgent: opts.userAgent ?? null,
+      ipAddress: opts.ipAddress ?? null,
+    },
+  });
+  return { token, sessionId: session.id };
+}
+
+export async function getSessionContext(db: PrismaClient, token: string): Promise<SessionContext | null> {
+  const session = await db.session.findUnique({
+    where: { tokenHash: hashToken(token) },
+    include: { user: { include: { userRoles: { include: { role: true } } } } },
+  });
+  if (!session) return null;
+  if (session.expiresAt.getTime() < Date.now()) {
+    await db.session.delete({ where: { id: session.id } }).catch(() => undefined);
+    return null;
+  }
+  await db.session.update({ where: { id: session.id }, data: { lastSeenAt: new Date() } }).catch(() => undefined);
+  const { userRoles, ...user } = session.user as typeof session.user & {
+    userRoles: { role: { name: string } }[];
+  };
+  return {
+    user: { ...user, roles: userRoles.map((ur) => ur.role.name) },
+    mfaPending: session.mfaVerifiedAt == null,
+  };
+}
+
+export async function destroySession(db: PrismaClient, token: string): Promise<void> {
+  await db.session.delete({ where: { tokenHash: hashToken(token) } }).catch(() => undefined);
+}
+
+// ---------- Sign-in ----------
+
+export type SignInResult =
+  | { ok: false; error: string }
+  | { ok: true; needsMfa: true; token: string }
+  | { ok: true; needsMfa: false; token: string };
+
+export async function signIn(
+  db: PrismaClient,
+  email: string,
+  password: string,
+  opts: { userAgent?: string; ipAddress?: string } = {},
+): Promise<SignInResult> {
+  const user = await db.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+  if (!user || user.status !== "active") return { ok: false, error: "Invalid email or password." };
+  if (!verifyPassword(password, user.passwordHash)) return { ok: false, error: "Invalid email or password." };
+  const { token } = await createSession(db, user.id, opts);
+  if (user.mfaEnabled) {
+    // Session exists but is NOT fully authenticated until MFA passes.
+    return { ok: true, needsMfa: true, token };
+  }
+  // No MFA enrolled yet: the session is verified immediately, but a firm
+  // user is forced to enrol MFA before reaching the app (see
+  // requireFirmMfa in the app shell).
+  await db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date() } });
+  return { ok: true, needsMfa: false, token };
+}
+
+// ---------- MFA enrolment & verification ----------
+
+export function generateMfaSecret(email: string): { secret: string; otpauthUrl: string } {
+  const secret = authenticator.generateSecret();
+  const otpauthUrl = authenticator.keyuri(email, "OneDocket", secret);
+  return { secret, otpauthUrl };
+}
+
+export function verifyTotp(secret: string, code: string): boolean {
+  return authenticator.verify({ token: code.replace(/\s+/g, ""), secret });
+}
+
+export async function enrolMfa(
+  db: PrismaClient,
+  userId: string,
+  secret: string,
+  code: string,
+): Promise<{ ok: boolean; backupCodes?: string[]; error?: string }> {
+  if (!verifyTotp(secret, code)) return { ok: false, error: "That code did not match. Check your authenticator app and try again." };
+  const backupCodes = Array.from({ length: 10 }, () => {
+    const n = randomBytes(5).toString("hex").toUpperCase();
+    return `${n.slice(0, 5)}-${n.slice(5)}`;
+  });
+  await db.$transaction([
+    db.user.update({ where: { id: userId }, data: { mfaEnabled: true, mfaSecret: encryptSecret(secret) } }),
+    db.mfaBackupCode.deleteMany({ where: { userId } }),
+    ...backupCodes.map((code) =>
+      db.mfaBackupCode.create({ data: { userId, codeHash: bcrypt.hashSync(code, BCRYPT_ROUNDS) } }),
+    ),
+  ]);
+  return { ok: true, backupCodes };
+}
+
+export async function verifyMfa(
+  db: PrismaClient,
+  token: string,
+  code: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const ctx = await getSessionContext(db, token);
+  if (!ctx) return { ok: false, error: "Your session expired. Sign in again." };
+  const user = ctx.user;
+  const clean = code.replace(/[\s-]/g, "");
+  // Backup codes are single-use: try them after TOTP.
+  if (user.mfaSecret) {
+    try {
+      if (verifyTotp(decryptSecret(user.mfaSecret), code)) {
+        await db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date() } });
+        return { ok: true };
+      }
+    } catch {
+      // Decryption failure (e.g. key rotated) — fall through to backup codes.
+    }
+  }
+  const codes = await db.mfaBackupCode.findMany({ where: { userId: user.id, usedAt: null } });
+  for (const row of codes) {
+    if (bcrypt.compareSync(code, row.codeHash)) {
+      await db.$transaction([
+        db.mfaBackupCode.update({ where: { id: row.id }, data: { usedAt: new Date() } }),
+        db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date() } }),
+      ]);
+      return { ok: true };
+    }
+  }
+  void clean;
+  return { ok: false, error: "That code did not match. Try again, or use a backup code." };
+}
+
+// A firm user is anyone holding a firm role (not External Client /
+// External Participant). Firm users MUST have MFA enrolled.
+export const FIRM_ROLES = [
+  "Firm Owner",
+  "Managing Partner",
+  "Lawyer",
+  "Paralegal",
+  "Legal Assistant",
+  "Accounting Staff",
+  "Law Clerk",
+];
+
+export function isFirmUser(roles: string[]): boolean {
+  return roles.some((r) => FIRM_ROLES.includes(r));
+}
+
+export function sessionCookie(token: string): string {
+  const expires = new Date(Date.now() + SESSION_TTL_MS);
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Expires=${expires.toUTCString()}${
+    process.env.NODE_ENV === "production" ? "; Secure" : ""
+  }`;
+}
+
+export function clearSessionCookie(): string {
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+}
+
+export { getDb };
