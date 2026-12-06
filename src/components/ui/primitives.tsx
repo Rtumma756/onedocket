@@ -4,7 +4,7 @@
 // exists in default / hover / focus / disabled / loading / error / empty
 // states; focus is always visible; status is never colour alone.
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from "react";
-import { cn } from "../lib/utils";
+import { cn } from "../../lib/utils";
 
 type ButtonVariant = "primary" | "secondary" | "danger" | "ghost";
 

@@ -13,7 +13,9 @@
 //  - Invoice totals are derived from InvoiceItems — no stored total.
 //  - AuditEvent rows are append-only: a database trigger (see migration)
 //    rejects UPDATE and DELETE on audit_events, so application code can
-//    never rewrite history even by accident.
+//    never rewrite history even by accident. The organisation FK is
+//    Restrict, not Cascade, so an org delete can never destroy its audit
+//    trail either.
 
 generator client {
   provider = "prisma-client-js"
@@ -499,9 +501,19 @@ model Notification {
 model AuditEvent {
   id             String   @id @default(uuid()) @db.Uuid
   organizationId String   @db.Uuid
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // Restrict (not Cascade): the audit trail is append-only and must
+  // survive — deleting an organisation that has audit history is blocked,
+  // so history can never be destroyed by an org delete. The seed wipe
+  // deletes the org's children and upserts the org; it never deletes the
+  // org row, so this does not block re-seeding.
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   actorId        String?  @db.Uuid
-  actor          User?    @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  // Restrict (not SetNull): deleting a user would UPDATE their audit
+  // rows to null the actor, which the append-only trigger blocks — and
+  // erasing who did what would defeat the audit log. Users are never
+  // hard-deleted; they are deactivated (status = suspended). The seed
+  // upserts its users for the same reason.
+  actor          User?    @relation("AuditActor", fields: [actorId], references: [id], onDelete: Restrict)
   action         String   // e.g. matter.create, trust.withdraw, role.assign
   entityType     String
   entityId       String?

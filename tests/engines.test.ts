@@ -119,8 +119,10 @@ describe("rules — deadline counting (ported from DocketCA §1–10)", () => {
   it("FR holiday names are localised", () => {
     expect(isHoliday(parseISO("2026-12-25"), "ON", "fr").name).toBe("Jour de Noël");
     expect(isHoliday(parseISO("2026-12-19"), "ON", "fr").name).toBe("samedi");
+    // Dec 21 + 5d: 22, 23, 24, then Christmas (25), weekend, Boxing Day
+    // observed (Mon 28) are skipped, then 29, 30 -> Dec 30.
     const fr = computeDeadline(parseISO("2026-12-21"), 5, "ON", null, "fr");
-    expect(iso(fr.date)).toBe("2026-12-29");
+    expect(iso(fr.date)).toBe("2026-12-30");
     expect(fr.holidaysSkipped.some((h) => /Noël/.test(h.name))).toBe(true);
   });
 });
@@ -241,8 +243,8 @@ describe("finance — DocketCA seed under the merged engine (ported from DocketC
   });
 
   it("entryDollars: non-billable is $0; Research 2 h = $600", () => {
-    expect(entryDollars({ category: "Admin", hours: 1, status: "Non-billable" })).toBe(0);
-    expect(entryDollars({ category: "Research", hours: 2, status: "Billable" })).toBe(600);
+    expect(entryDollars({ date: "2026-12-06", category: "Admin", hours: 1, status: "Non-billable" })).toBe(0);
+    expect(entryDollars({ date: "2026-12-06", category: "Research", hours: 2, status: "Billable" })).toBe(600);
   });
 
   it("retainer ledger reconciles with the trust figure on every matter", () => {
@@ -281,7 +283,7 @@ describe("finance — DocketCA seed under the merged engine (ported from DocketC
   });
 
   it("Billable-but-uninvoiced counts as unbilled, not billed", () => {
-    const split = summarizeFinance([{ category: "Research", hours: 1, status: "Billable", billing: "Unbilled" }], 10000, 0);
+    const split = summarizeFinance([{ date: "2026-12-06", category: "Research", hours: 1, status: "Billable", billing: "Unbilled" }], 10000, 0);
     expect(split.billed).toBe(0);
     expect(split.unbilled).toBe(300);
   });
@@ -432,12 +434,12 @@ describe("finance — DocketCA seed under the merged engine (ported from DocketC
     expect(f.ok && entryDollars(f.entry)).toBe(0);
     expect(f.ok && f.entry.rate).toBeUndefined();
     expect(f.ok && f.entry.rateSource).toBeUndefined();
-    expect(entryDollars({ category: "Research", hours: 2, status: "Billable", rate: 275, rateSource: "Custom" })).toBe(550);
-    expect(entryDollars({ category: "Research", hours: 2, status: "Billable", rate: 350, rateSource: "Matter" })).toBe(700);
-    expect(entryDollars({ category: "Drafting", hours: 1.5, status: "Billable" })).toBe(600);
+    expect(entryDollars({ date: "2026-12-06", category: "Research", hours: 2, status: "Billable", rate: 275, rateSource: "Custom" })).toBe(550);
+    expect(entryDollars({ date: "2026-12-06", category: "Research", hours: 2, status: "Billable", rate: 350, rateSource: "Matter" })).toBe(700);
+    expect(entryDollars({ date: "2026-12-06", category: "Drafting", hours: 1.5, status: "Billable" })).toBe(600);
     // CHANGED (merged rule): entryRateSource falls back to capitalised "Activity".
-    expect(entryRate({ category: "Court prep", hours: 1, status: "Billable" })).toBe(400);
-    expect(entryRateSource({ category: "Court prep", hours: 1, status: "Billable" })).toBe("Activity");
+    expect(entryRate({ date: "2026-12-06", category: "Court prep", hours: 1, status: "Billable" })).toBe(400);
+    expect(entryRateSource({ date: "2026-12-06", category: "Court prep", hours: 1, status: "Billable" })).toBe("Activity");
     const chenSum = summarizeFinance(chenFin.entries, 15000, 0);
     expect(chenSum.billed).toBe(11500);
     expect(chenSum.unbilled).toBe(2350);
@@ -463,14 +465,14 @@ describe("finance — DocketCA seed under the merged engine (ported from DocketC
   });
 
   it("entryBilling / entryStatusKey: one vocabulary in every view", () => {
-    expect(entryBilling({ category: "Research", hours: 1, status: "Billable" })).toBe("Unbilled");
-    expect(entryBilling({ category: "Research", hours: 1, status: "Billable", billing: "Invoiced" })).toBe("Invoiced");
-    expect(entryBilling({ category: "Research", hours: 1, status: "Non-billable" })).toBe("—");
-    expect(entryStatusKey({ category: "Research", hours: 1, status: "Non-billable" })).toBe("nonBillable");
-    expect(entryStatusKey({ category: "Research", hours: 1, status: "Unbilled" })).toBe("unbilled");
-    expect(entryStatusKey({ category: "Research", hours: 1, status: "Billable", billing: "Invoiced" })).toBe("invoiced");
-    expect(entryStatusKey({ category: "Research", hours: 1, status: "Billable", billing: "Paid" })).toBe("paid");
-    expect(entryStatusKey({ category: "Research", hours: 1, status: "Billable" })).toBe("unbilled");
+    expect(entryBilling({ date: "2026-12-06", category: "Research", hours: 1, status: "Billable" })).toBe("Unbilled");
+    expect(entryBilling({ date: "2026-12-06", category: "Research", hours: 1, status: "Billable", billing: "Invoiced" })).toBe("Invoiced");
+    expect(entryBilling({ date: "2026-12-06", category: "Research", hours: 1, status: "Non-billable" })).toBe("—");
+    expect(entryStatusKey({ date: "2026-12-06", category: "Research", hours: 1, status: "Non-billable" })).toBe("nonBillable");
+    expect(entryStatusKey({ date: "2026-12-06", category: "Research", hours: 1, status: "Unbilled" })).toBe("unbilled");
+    expect(entryStatusKey({ date: "2026-12-06", category: "Research", hours: 1, status: "Billable", billing: "Invoiced" })).toBe("invoiced");
+    expect(entryStatusKey({ date: "2026-12-06", category: "Research", hours: 1, status: "Billable", billing: "Paid" })).toBe("paid");
+    expect(entryStatusKey({ date: "2026-12-06", category: "Research", hours: 1, status: "Billable" })).toBe("unbilled");
   });
 
   it("custom categories: built-ins + customs, legacy plain strings accepted", () => {
@@ -498,12 +500,15 @@ describe("finance — canonical seed reconciliation (EXPECTED_SEED)", () => {
   const seed = buildCanonicalSeed();
   const byId = (id: string) => seed.matters.find((m) => m.id === id)!;
   const entriesFor = (id: string) => seed.timeEntries.filter((e) => e.matterId === id);
+  // Canonical seed ids are UUIDs (see seedUuid in prisma/seed-data.ts);
+  // look matters up by their human reference, which is the stable handle.
+  const matterIdByRef = (ref: string) => seed.matters.find((m) => m.reference === ref)!.id;
 
-  it("seed shape: 6 matters, 5 users, 6 clients, 36 time entries, 9 invoices, 10 trust transactions", () => {
+  it("seed shape: 6 matters, 5 users, 6 clients, 35 time entries, 9 invoices, 10 trust transactions", () => {
     expect(seed.matters.length).toBe(6);
     expect(seed.users.length).toBe(5);
     expect(seed.clients.length).toBe(6);
-    expect(seed.timeEntries.length).toBe(36);
+    expect(seed.timeEntries.length).toBe(35);
     expect(seed.invoices.length).toBe(9);
     expect(seed.payments.length).toBe(5);
     expect(seed.trustTx.length).toBe(10);
@@ -549,13 +554,13 @@ describe("finance — canonical seed reconciliation (EXPECTED_SEED)", () => {
       expect(fin.hours).toBe(exp.hours);
     }
     // Adeyemi: fixed fee — billed comes from the invoice, time is $0.
-    const ade = matterFinance(byId("m-adeyemi"), seed.timeEntries, seed.invoices, seed.trustTx);
+    const ade = matterFinance(byId(matterIdByRef("OD-2026-0158")), seed.timeEntries, seed.invoices, seed.trustTx);
     expect(ade.fixedFeeInvoiced).toBe(3500);
     expect(ade.billed).toBe(3500);
   });
 
   it("Chen under the merged engine (Tremblay $150, Patel $90): internal cost $5,085, profit -$585", () => {
-    const full = summarizeFinanceFull(entriesFor("m-chen"), 15000, 4800, SEED_USERS);
+    const full = summarizeFinanceFull(entriesFor(matterIdByRef("OD-2026-0147")), 15000, 4800, SEED_USERS);
     expect(full.collected).toBe(4500);
     expect(full.invoiced).toBe(7000);
     expect(full.internalCost).toBe(5085);
@@ -573,34 +578,36 @@ describe("finance — canonical seed reconciliation (EXPECTED_SEED)", () => {
     expect(bi.billableHours).toBe(79);
     expect(bi.recordedHours).toBe(99.5);
     expect(bi.totalHours).toBe(107.5);
-    expect(Object.values(bi.byArea).reduce((a, c) => a + c.dollars, 0)).toBe(35850);
+    // byArea sums time-entry dollars only: Adeyemi's $3,500 fixed fee is
+    // invoice revenue, not time, so it is not in any area bucket.
+    expect(Object.values(bi.byArea).reduce((a, c) => a + c.dollars, 0)).toBe(35850 - 3500);
     expect(bi.profit).toBe(bi.collected - bi.internalCost);
   });
 
   it("billable work awaiting bills (EasyLaw bill-generation figures, via merged primitives)", () => {
     // Singh: 2 lines — $1,000 unbilled time + $250 unbilled expense = $1,250.
-    const singh = summarizeFinance(entriesFor("m-singh"), 20000, 3000);
-    const singhExp = seed.expenseEntries.filter((e) => e.matterId === "m-singh" && e.status === "Unbilled").reduce((a, e) => a + e.amount, 0);
+    const singh = summarizeFinance(entriesFor(matterIdByRef("OD-2026-0152")), 20000, 3000);
+    const singhExp = seed.expenseEntries.filter((e) => e.matterId === matterIdByRef("OD-2026-0152") && e.status === "Unbilled").reduce((a, e) => a + e.amount, 0);
     expect(singh.unbilled).toBe(1000);
     expect(singhExp).toBe(250);
     expect(singh.unbilled + singhExp).toBe(1250);
     // Rossi: $600 unbilled time + $45 courier = $645.
-    const rossi = summarizeFinance(entriesFor("m-rossi"), 8000, 2500);
-    const rossiExp = seed.expenseEntries.filter((e) => e.matterId === "m-rossi" && e.status === "Unbilled").reduce((a, e) => a + e.amount, 0);
+    const rossi = summarizeFinance(entriesFor(matterIdByRef("OD-2026-0155")), 8000, 2500);
+    const rossiExp = seed.expenseEntries.filter((e) => e.matterId === matterIdByRef("OD-2026-0155") && e.status === "Unbilled").reduce((a, e) => a + e.amount, 0);
     expect(rossi.unbilled + rossiExp).toBe(645);
     // Adeyemi (fixed fee): no billable lines — time is $0 by arrangement.
-    expect(summarizeFinance(entriesFor("m-adeyemi"), 3500, 1500).unbilled).toBe(0);
+    expect(summarizeFinance(entriesFor(matterIdByRef("OD-2026-0158")), 3500, 1500).unbilled).toBe(0);
     // Nguyen (contingency): 2 lines, $2,000.
-    expect(summarizeFinance(entriesFor("m-nguyen"), 0, 0).unbilled).toBe(2000);
+    expect(summarizeFinance(entriesFor(matterIdByRef("OD-2026-0161")), 0, 0).unbilled).toBe(2000);
     // Firm-wide billable lines: 1,250 + 645 + 2,000 = 3,895.
     const firmUnbilled =
-      singh.unbilled + rossi.unbilled + summarizeFinance(entriesFor("m-nguyen"), 0, 0).unbilled;
+      singh.unbilled + rossi.unbilled + summarizeFinance(entriesFor(matterIdByRef("OD-2026-0161")), 0, 0).unbilled;
     const firmExp = seed.expenseEntries.filter((e) => e.status === "Unbilled").reduce((a, e) => a + e.amount, 0);
     expect(firmUnbilled + firmExp).toBe(3895);
   });
 
   it("EasyLaw-source firm figures are unchanged under the merged engine", () => {
-    const easyMatters = seed.matters.filter((m) => ["m-singh", "m-adeyemi", "m-rossi", "m-nguyen"].includes(m.id));
+    const easyMatters = seed.matters.filter((m) => [matterIdByRef("OD-2026-0152"), matterIdByRef("OD-2026-0158"), matterIdByRef("OD-2026-0155"), matterIdByRef("OD-2026-0161")].includes(m.id));
     const easyInvoices = seed.invoices.filter((i) => easyMatters.some((m) => m.id === i.matterId));
     const easyPayments = seed.payments.filter((p) => easyMatters.some((m) => m.id === p.matterId));
     const easyTrust = seed.trustTx.filter((t) => easyMatters.some((m) => m.id === t.matterId));
@@ -617,9 +624,9 @@ describe("finance — canonical seed reconciliation (EXPECTED_SEED)", () => {
   });
 
   it("EasyLaw rate options on the canonical seed (Singh hourlyRate $350)", () => {
-    const singh = byId("m-singh");
-    const adeyemi = byId("m-adeyemi");
-    const nguyen = byId("m-nguyen");
+    const singh = byId(matterIdByRef("OD-2026-0152"));
+    const adeyemi = byId(matterIdByRef("OD-2026-0158"));
+    const nguyen = byId(matterIdByRef("OD-2026-0161"));
     const today = todayISO;
     const base = { matter: singh, category: "Research", item: "Test research", date: today, durationMin: 120, owner: "u-tremblay", today };
     const act = buildTimeEntry({ ...base });
@@ -635,7 +642,15 @@ describe("finance — canonical seed reconciliation (EXPECTED_SEED)", () => {
     expect(cus.ok && entryDollars(cus.entry)).toBe(550);
     expect((buildTimeEntry({ ...base, rateOption: "custom", customRate: 0 }) as { ok: false; error: string }).error).toBe("twErrRate");
     expect((buildTimeEntry({ ...base, rateOption: "custom", customRate: -50 }) as { ok: false; error: string }).error).toBe("twErrRate");
-    expect((buildTimeEntry({ matter: adeyemi, category: "Research", item: "x", date: today, durationMin: 60, owner: "u-patel", today, rateOption: "matter" }) as { ok: false; error: string }).error).toBe("twErrNoMatterRate");
+    // CHANGED (merged rule — fee-arrangement check comes first, DocketCA
+    // ordering): a fixed-fee matter never needs a rate, so asking for its
+    // matter rate is not an error — the entry is Non-billable by
+    // arrangement, $0. The twErrNoMatterRate case is an HOURLY matter
+    // with no hourlyRate.
+    expect((buildTimeEntry({ matter: { ...singh, hourlyRate: null }, category: "Research", item: "x", date: today, durationMin: 60, owner: "u-patel", today, rateOption: "matter" }) as { ok: false; error: string }).error).toBe("twErrNoMatterRate");
+    const ffMatterRate = buildTimeEntry({ matter: adeyemi, category: "Research", item: "x", date: today, durationMin: 60, owner: "u-patel", today, rateOption: "matter" });
+    expect(ffMatterRate.ok && ffMatterRate.entry.status).toBe("Non-billable");
+    expect(ffMatterRate.ok && entryDollars(ffMatterRate.entry)).toBe(0);
     const ff = buildTimeEntry({ matter: adeyemi, category: "Research", item: "Title review", date: today, durationMin: 120, owner: "u-patel", today, rateOption: "custom", customRate: 400 });
     expect(ff.ok && ff.entry.status).toBe("Non-billable");
     expect(ff.ok && ff.entry.byArrangement).toBe("Fixed fee");
@@ -663,6 +678,6 @@ describe("finance — canonical seed reconciliation (EXPECTED_SEED)", () => {
     expect(consistent).toBe(true);
     if (!consistent) throw new Error(`seed chart mismatch: ${bad}`);
     expect(seed.deadlines.some((d) => d.critical && d.source === "limitation" && d.status === "suggested")).toBe(true);
-    expect(seed.deadlines.some((d) => d.matterId === "m-chen" && d.source === "manual" && d.status !== "Done" && d.date < todayISO)).toBe(true);
+    expect(seed.deadlines.some((d) => d.matterId === matterIdByRef("OD-2026-0147") && d.source === "manual" && d.status !== "Done" && d.date < todayISO)).toBe(true);
   });
 });

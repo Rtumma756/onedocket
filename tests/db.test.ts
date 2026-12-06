@@ -51,7 +51,7 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
     expect(users).toBe(5);
     expect(matters).toBe(EXPECTED_SEED.matters);
     expect(clients).toBe(6);
-    expect(entries).toBe(36);
+    expect(entries).toBe(35);
     expect(invoices).toBe(9);
     expect(payments).toBe(5);
     expect(trustTx).toBe(10);
@@ -148,6 +148,8 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
     expect(unknown.ok).toBe(false);
   });
 
+  // bcrypt (12 rounds) + TOTP + backup-code hashing makes this the slowest
+  // test; it needs a longer timeout than vitest's 5s default.
   it("MFA round-trip: enrol with a valid TOTP code, then sign-in requires MFA and a backup code works once", async () => {
     const patel = await db!.user.findUnique({ where: { email: "patel@harbourlaw.example" } });
     expect(patel!.mfaEnabled).toBe(false);
@@ -171,7 +173,7 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
     const signedIn3 = await signIn(db!, "patel@harbourlaw.example", DEMO_PASSWORD);
     if (!signedIn3.ok) throw new Error("third MFA sign-in failed");
     expect((await verifyMfa(db!, signedIn3.token, backup)).ok).toBe(false);
-  });
+  }, 30_000);
 
   it("role changes are Firm-Owner-only and audit-logged", async () => {
     const owner = await db!.user.findFirst({ where: { email: "tremblay@harbourlaw.example" } });

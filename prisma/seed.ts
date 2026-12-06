@@ -30,12 +30,35 @@ async function main(): Promise<void> {
   console.log(`Seeding ${SEED_ORG.name} (${SEED_ORG.id})...`);
 
   await db.$transaction(async (tx) => {
-    // Wipe the seed org (cascade clears its matters, users, trust, ...).
-    await tx.organization.deleteMany({ where: { id: SEED_ORG.id } });
+    // Wipe the seed org's data WITHOUT deleting the org row and WITHOUT
+    // touching audit_events: the audit log is append-only (a DB trigger
+    // rejects UPDATE/DELETE on audit_events, and the org FK is Restrict),
+    // so the org can never be cascade-deleted and old seed.load events
+    // simply accumulate — each re-seed adds one more, which is correct
+    // history. Order respects Restrict FKs: matters first (their cascade
+    // clears docket/time/invoices/documents/tasks/retainers), then the
+    // trust ledger (Restrict on the trust account), then clients
+    // (Restrict on matters/retainers — both already gone), users, roles.
+    await tx.matter.deleteMany({ where: { organizationId: SEED_ORG.id } });
+    await tx.trustTransaction.deleteMany({ where: { trustAccount: { organizationId: SEED_ORG.id } } });
+    await tx.trustAccount.deleteMany({ where: { organizationId: SEED_ORG.id } });
+    await tx.client.deleteMany({ where: { organizationId: SEED_ORG.id } });
+    // Users are never hard-deleted (their audit rows reference them and
+    // the audit log is append-only — a delete would UPDATE audit_events
+    // to null the actor, which the trigger blocks). Clear their sessions
+    // and backup codes, drop the roles (their userRoles cascade), and
+    // upsert the users below with fresh roles.
+    const seedUserIds = seed.users.map((u) => u.id);
+    await tx.session.deleteMany({ where: { userId: { in: seedUserIds } } });
+    await tx.mfaBackupCode.deleteMany({ where: { userId: { in: seedUserIds } } });
+    await tx.role.deleteMany({ where: { organizationId: SEED_ORG.id } });
+    await tx.integration.deleteMany({ where: { organizationId: SEED_ORG.id } });
     await tx.deadlineRule.deleteMany({ where: { organizationId: null } });
 
-    const org = await tx.organization.create({
-      data: { id: SEED_ORG.id, name: SEED_ORG.name, province: SEED_ORG.province, timezone: SEED_ORG.timezone },
+    const org = await tx.organization.upsert({
+      where: { id: SEED_ORG.id },
+      create: { id: SEED_ORG.id, name: SEED_ORG.name, province: SEED_ORG.province, timezone: SEED_ORG.timezone },
+      update: { name: SEED_ORG.name, province: SEED_ORG.province, timezone: SEED_ORG.timezone },
     });
 
     // Roles + permissions from the matrix.
@@ -52,13 +75,22 @@ async function main(): Promise<void> {
       }
     }
 
-    // Users + their roles.
+    // Users + their roles. Upsert, never delete: the audit log references
+    // these users and is append-only. Re-enrolment state is reset
+    // (mfaEnabled false, secret cleared) so the demo sign-in flow is
+    // identical on every re-seed.
     const passwordHash = hashPassword(SEED_PASSWORD);
     for (const u of seed.users) {
-      await tx.user.create({
-        data: {
+      await tx.user.upsert({
+        where: { id: u.id },
+        create: {
           id: u.id, organizationId: org.id, name: u.name, email: u.email,
           passwordHash, status: "active", mfaEnabled: false,
+          userRoles: { create: [{ roleId: roleIds[u.role] }] },
+        },
+        update: {
+          organizationId: org.id, name: u.name, email: u.email,
+          passwordHash, status: "active", mfaEnabled: false, mfaSecret: null,
           userRoles: { create: [{ roleId: roleIds[u.role] }] },
         },
       });

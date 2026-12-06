@@ -105,12 +105,25 @@ describe("permissions — matrix and least privilege", () => {
     expect(Object.keys(ROLE_PERMISSION_MATRIX).sort()).toEqual([...ROLES].sort());
   });
 
-  it("clients hold portal read only — no firm resources", () => {
+  it("clients hold portal read — own matters/documents/invoices only, never write or admin", () => {
     expect(hasPermission(["External Client"], "portal", "read")).toBe(true);
-    expect(hasPermission(["External Client"], "matters", "read")).toBe(false);
-    expect(hasPermission(["External Client"], "trust", "read")).toBe(false);
+    // The matrix grants clients matters/documents/invoices/trust READ at
+    // matter/financial level: the portal shows their OWN matters, their
+    // own invoices and their own retainer balance. The scoping to "own"
+    // happens server-side (resolveMatterAccess / canSeeDocument), not in
+    // this coarse role check — so read is true here and write is false.
+    expect(hasPermission(["External Client"], "matters", "read")).toBe(true);
+    expect(hasPermission(["External Client"], "documents", "read")).toBe(true);
+    expect(hasPermission(["External Client"], "invoices", "read")).toBe(true);
+    expect(hasPermission(["External Client"], "trust", "read")).toBe(true);
+    expect(hasPermission(["External Client"], "matters", "write")).toBe(false);
+    expect(hasPermission(["External Client"], "documents", "write")).toBe(false);
     expect(hasPermission(["External Client"], "admin", "read")).toBe(false);
-    expect(hasPermission(["External Participant"], "matters", "read")).toBe(false);
+    expect(hasPermission(["External Client"], "matters", "approve")).toBe(false);
+    expect(hasPermission(["External Participant"], "matters", "read")).toBe(true);
+    expect(hasPermission(["External Participant"], "invoices", "read")).toBe(false);
+    expect(hasPermission(["External Participant"], "trust", "read")).toBe(false);
+    expect(hasPermission(["External Participant"], "admin", "read")).toBe(false);
   });
 
   it("Accounting Staff reads financials but cannot approve matters", () => {

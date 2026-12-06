@@ -5,7 +5,7 @@
 // merged engine. Dates are relative to "today", exactly as in the source
 // seed (d(offset)). This fixture is test data only; the canonical seed
 // the app actually loads lives in prisma/seed-data.ts.
-import type { TimeEntryLike } from "../src/lib/engines/finance";
+import type { TimeEntryLike } from "../../src/lib/engines/finance";
 
 const d = (offset: number): string => {
   const t = new Date();

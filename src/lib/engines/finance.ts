@@ -483,7 +483,7 @@ export interface PaymentLike {
   amount: number;
 }
 
-export interface MatterFinance extends FinanceSummary {
+export interface MatterFinance extends Omit<FinanceSummary, "trust"> {
   billed: number;
   remaining: number;
   pct: number;

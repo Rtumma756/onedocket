@@ -31,7 +31,10 @@ describe("audit — CSV export (pure)", () => {
         entityType: "Matter", entityId: "m-1", before: null, after: { note: 'He said "hello", then left' },
       },
     ]);
-    expect(csv).toContain('""hello""');
+    // The note is JSON first (\"hello\"), then CSV-doubled (""hello"").
+    // Verified against the real output: He said \""hello\"", then left.
+    expect(csv).toContain('He said \\""hello\\""');
+    expect(csv.split("\n").length).toBe(2); // the comma inside the note did not split the row
     expect(csv.split("\n").length).toBe(2); // the comma inside the note did not split the row
   });
 

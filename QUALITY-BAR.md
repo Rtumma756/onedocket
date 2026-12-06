@@ -1,0 +1,69 @@
+# OneDocket — QUALITY BAR (Phase 4a)
+
+Standing rules, the proven-good list, and the regression gate for the
+OneDocket app. Nothing ships unless the gate is green. A regression
+suite runs after each fix or update.
+
+## Standing rules (user-stated, all products)
+
+- **ALWAYS FREE** — free tiers only, no paid keys, no spending, no paywall (user, Dec 4, 2026).
+- **Always do a UAT as a user** — every build and fix round gets a user-perspective acceptance test (live browser tap-through + phone test) before it is called done. An automated suite alone is never the proof (user, Dec 4, 2026).
+- **Regression suite runs after each fix; nothing ships unless green** (user, Dec 3, 2026).
+- **Never claim a pass without testing it. Never present simulated functionality as production-ready.**
+- **Dedicated independent QA** before any handover (user, Dec 6, 2026) — the builder never certifies its own work.
+- **3-step UI rule** where it fits (user, Dec 1, 2026); template library `~/workspace/design-templates/TEMPLATES.md` is the reference for every screen.
+- **Design system**: navy #1b2a4a, accent #1d4ed8, neutrals, semantic status colours ALWAYS paired with text labels, 15px body, H1 24px, 4px base unit / layout in multiples of 8, phone <600dp / tablet 600–840dp / desktop ≥840dp. No gradients, glass effects, neon or decorative shadows. Every screen must pass the 3-second test.
+- **Ontario legal-accounting validation is a human/lawyer step** — implement the ledger, never claim it production-validated. Trust-ledger gate G1 open; deadline rules are DEMO, not lawyer-verified.
+
+## Phase 4a scope (what is built — and what is NOT)
+
+Built: Next.js 16 App Router scaffold; design-system tokens + Button/Input/Card/Table/Drawer/Modal/Toast primitives; Prisma data model (all 30 DATA-MODEL.md entities + Session + MfaBackupCode); credentials auth (bcrypt) + server sessions + TOTP MFA (enrolment, verify, backup codes), MFA required for firm users; permissions (8 user types + Law Clerk, 4 levels, lawyer-only actions incl. writeOff, server-side enforcement, role changes audit-logged); append-only audit log (DB trigger rejects UPDATE/DELETE) + CSV export; merged deadline & finance engines ported from DocketCA/EasyLaw; canonical seed (Harbour Law LLP); public homepage with figures computed from the seed ledger; sign-in / MFA / MFA-setup pages; app shell with permission-filtered navigation; "Not built yet — Phase 4b" placeholders for Matters/Clients/Calendar/Docket/Documents/Tasks/Time & Billing/Trust & Retainers/Reports/AI Assistant/Administration and the client-portal sections.
+
+NOT built (Phase 4b and later): Matters, Docketing, Documents, Tasks, Time & Billing, Trust & Retainers, Reports, AI Assistant, Administration, client portal. Each is labelled "Not built yet" in the app — never presented as working.
+
+## Proven-good list (Phase 4a)
+
+- Deadline engine: Rule 3.01 counting (20d/7d/5d), deemed service after 4 p.m. and on holidays, Family Day skipped, 2-year limitations, ON/BC/AB/FC charts, cascade (one row per line, superseded duplicates), drag preview, duplicate matcher, local (never UTC) stamps, FR holiday names.
+- Finance engine: per-matter reconciliation (billed + unbilled = total; budget − billed = remaining; category dollars/hours sum), retainer ledger = trust balance, forecast runway, profitability, BI slices, billable-but-Unbilled bucket, buildTimeEntry validations + rate options, overlap checks, todayTime, custom categories.
+- Canonical seed reconciliation (Harbour Law LLP): billed $29,200 · unbilled $6,650 · total work value $35,850 · collected $13,400 · outstanding $15,800 · invoiced $29,200 · trust received $18,500 − used $4,600 = balance $13,900 · recorded 99.5 h · non-billable 8 h · total 107.5 h · utilisation 93%.
+- Permissions: least-privilege defaults (a new user sees nothing until assigned); lawyer-only actions blocked for Law Clerk / Paralegal / Legal Assistant / Accounting Staff; clients portal-only; matter/document/financial gates; trust-withdrawal dual control.
+- Auth: bcrypt passwords, server sessions (12 h TTL), TOTP MFA enrolment + verify + single-use backup codes, firm users forced to enrol MFA on first sign-in.
+- Audit: every mutation writes an event; the database itself rejects UPDATE/DELETE on audit_events; CSV export for Firm Owner / Managing Partner only.
+- Data model hard rules: organisation_id on every tenant record; Matter reference unique per organisation; NO stored balance on TrustAccount or Retainer; NO stored total on Invoice (derived from items).
+
+## Deliberate behaviour changes vs the source apps (merged engine)
+
+1. buildTimeEntry: a Billable entry lands as billing "Unbilled", never "Invoiced" (EasyLaw rule; DocketCA asserted "Invoiced").
+2. Rate-error codes are EasyLaw's: `twErrRate` / `twErrNoMatterRate` (DocketCA used `twErrCustomRate` / `twErrMatterRate`).
+3. Stored rateSource is capitalised: "Activity" / "Matter" / "Custom" (DocketCA stored lowercase).
+4. Utilisation = recorded hours / total hours (EasyLaw). DocketCA-seed BI utilisation is 99% under the merged engine (was 86%).
+5. Chen internal cost under the canonical seed is $5,085 (Tremblay costRate $150, Patel $90) — not DocketCA's $5,460 ($180/$80). Profit (collected basis) −$585.
+6. M-2026-0147 collision resolved by re-issuing firm-namespaced numbers (Chen OD-2026-0147, Singh OD-2026-0152, Rossi OD-2026-0155, Adeyemi OD-2026-0158, Nguyen OD-2026-0161, Patel OD-2026-0163). DocketCA's Adeyemi (FC judicial review, T. Adeyemi) excluded — ambiguous identity vs EasyLaw's Tolu Adeyemi.
+
+## Regression gate
+
+Run before any ship:
+
+```sh
+npm run build        # Next.js production build, clean
+npx tsc --noEmit     # typecheck, clean
+npm test             # vitest: engines + permissions + audit + db (needs TEST_DATABASE_URL)
+```
+
+Current status (Phase 4a, Dec 6, 2026 — first green run, ~6:55 p.m. EST):
+- `npm run build` (Next.js 16.4.6 Turbopack): clean — compiled + TypeScript pass. One cosmetic Turbopack warning ("Unknown at rule: @theme" in globals.css); the tokens ARE emitted into the built CSS (verified: `--color-navy`, `--color-accent`, status colours all present).
+- `npx tsc --noEmit`: clean, 0 errors (fixed 19 errors Dec 6: wrong import paths, MatterFinance trust-type conflict, missing `date` on test literals, fixture import path).
+- Full test suite: **80 passed / 0 failed** — engines 46, permissions 22, audit 4, db 8 (integration vs real local Postgres, incl. seed round-trip, auth + MFA round-trips, append-only trigger). The MFA test carries a 30s timeout (bcrypt 12 rounds is slow on this VM).
+- Seed re-run proven idempotent (two consecutive `npm run db:seed` runs reconcile; audit events accumulate, never deleted).
+- Known build-environment quirk: the `@next/swc-linux-x64-gnu` binary shipped truncated (78.6 MB) by the slow npm install and bus-errored on load; reinstalled from the npm cache at its full 100.9 MB. Vercel builds on its own network and is unaffected.
+- Audit-log hardening landed after the first green run: AuditEvent org FK is Restrict (not Cascade) and actor FK is Restrict (not SetNull) — deleting an org or a user can never destroy or rewrite audit history. Users are never hard-deleted; they are deactivated (status = suspended).
+
+Local database: PostgreSQL 16 (local, `onedocket_dev` / `onedocket_test`, user `onedocket`). Hosted database: NOT created — the decision (Supabase free tier is the known path) is the user's; flag it in every handover until he decides. The Vercel deploy has no database: DB pages show "database not connected", never fake data.
+
+## Known limitations (Phase 4a)
+
+- Deadline rules are DEMO — not lawyer-verified; rule content must be reviewed by an Ontario lawyer before production use.
+- Trust ledger is implemented, not production-validated for Ontario legal accounting (gate G1 open).
+- No hosted database yet (user decision pending); the Vercel deployment cannot sign in or show firm data until one is connected.
+- MFA enrolment requires an authenticator app; there is no self-service MFA reset (Firm Owner resets it).
+- Seed users have no MFA enrolled by design (forced enrolment on first sign-in); demo password is `onedocket-demo-2026` — DEMO ONLY.
