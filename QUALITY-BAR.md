@@ -68,6 +68,15 @@ npx tsc --noEmit     # typecheck, clean
 npm test             # vitest: engines + permissions + audit + db (needs TEST_DATABASE_URL)
 ```
 
+Current status (Dec 7, 2026 fix round — home figures scoped to viewer + area-aware deadlines):
+- `npx tsc --noEmit`: clean, 0 errors.
+- Full test suite: **117 passed / 0 failed** — engines 47, permissions 22, audit 4, db 9, homepage-proof 2, matter-detail-access 6, avatar-toolbar 12, avatar-fallback 5, phase4b 10 (db/phase4b/matter-detail-access vs real local Postgres, TEST_DATABASE_URL).
+- `npm run build` (Next.js 16.4.6): clean.
+- Seed still reconciles (billed $29,200 + unbilled $6,650 = $35,850; trust $18,500 − $4,600 = $13,900) — verified by the db suite against a freshly re-seeded local test DB and by a direct trust-ledger read of the hosted DB.
+- Hosted data corrected in place (`scripts/fix-nonlitigation-deadlines.ts --apply`): 12 wrong deadline rows deleted (Nguyen/Rossi/Adeyemi, 4 each), litigation matters untouched; verified after-state — Chen 6, Singh 5, Patel 3 deadlines; Rossi/Adeyemi/Nguyen 1 each (firm-rule review only). Re-run dry-run is a no-op (idempotent).
+- Deployment **dpl_DqrU83Y8je3mCYroNE9CGBnitx9Q** READY, https://onedocket-rtumma756.vercel.app (HTTP 200 on the public homepage). Commit bea0885.
+- Live signed-in UAT (Patel home figures, Nguyen deadline list) still owed — needs a live browser + phone test; not claimed verified here.
+
 Current status (Declutter fix round, Dec 7, 2026 — Azure DevOps backlog pattern):
 - **Matters list:** single toolbar row (search + Status / Area / Responsible-lawyer dropdowns + count inline + "+ New matter"), chip rows removed; existing `q`/`status`/`classification` params still work, new `lawyer` param filters by responsible lawyer server-side. New **Added** column (date + who, from the `matter.create` audit event; seeded matters have no such event, so they fall back to `createdAt` with no actor).
 - **Matter detail:** right-side Details rail (xl+; stacks below on smaller screens) — responsible lawyer with profile photo, "Open N days" since `openedAt`, modified date (`updatedAt`), reference, client, area, court, file number, fee arrangement. Activity feed opens with "Added on … by …" from the creation event (fallback `createdAt`).
