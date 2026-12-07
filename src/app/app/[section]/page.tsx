@@ -9,17 +9,16 @@ import { Button, Card } from "@/components/ui/primitives";
 export const dynamic = "force-dynamic";
 
 const SECTIONS: Record<string, { title: string; phase: string; blurb: string }> = {
-  trust: { title: "Trust & Retainers", phase: "Phase 4c", blurb: "Trust ledger, retainers, reconciliation and replenishment." },
-  reports: { title: "Reports", phase: "Phase 4c", blurb: "Clio's 12 reports with the shared slice state and drill-down." },
+  // Trust, Reports and Retainer are real pages in Phase 4c
+  // (/app/trust, /app/reports, /app/retainer) — they no longer route here.
   "ai-assistant": { title: "AI Assistant", phase: "Phase 4d", blurb: "Document reading, drafting and date suggestions — lawyer confirms everything." },
-  admin: { title: "Administration", phase: "Phase 4c", blurb: "Staff, roles and permissions, financial controls and compliance." },
+  admin: { title: "Administration", phase: "a later phase", blurb: "Staff, roles and permissions, financial controls and compliance." },
   "my-cases": { title: "My Cases", phase: "Phase 4e", blurb: "The client portal — your cases in plain language." },
   "my-documents": { title: "My Documents", phase: "Phase 4e", blurb: "Documents your lawyer has shared with you." },
   messages: { title: "Messages", phase: "Phase 4e", blurb: "Messages with your lawyer." },
   "my-tasks": { title: "Tasks & Requests", phase: "Phase 4e", blurb: "Things your lawyer needs from you." },
   appointments: { title: "Appointments", phase: "Phase 4e", blurb: "Your court dates and meetings." },
   billing: { title: "Billing & Payments", phase: "Phase 4e", blurb: "Your invoices and payments." },
-  retainer: { title: "Retainer Balance", phase: "Phase 4e", blurb: "Your retainer balance, derived from the trust ledger." },
   profile: { title: "Profile", phase: "Phase 4e", blurb: "Your contact details and notification preferences." },
 };
 

@@ -24,14 +24,25 @@ export default async function MattersPage({ searchParams }: { searchParams: Prom
   const sp = await searchParams;
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   const db = getDb();
-  const [matters, lawyers] = await Promise.all([
+  const [matters, lawyers, taskCounts] = await Promise.all([
     listMatters(db, actor, { q: sp.q, status: sp.status, classification: sp.classification, responsibleLawyerId: sp.lawyer }),
     db.user.findMany({
       where: { organizationId: ctx.user.organizationId, status: "active" },
       orderBy: { name: "asc" },
       select: { id: true, name: true },
     }),
+    // Case-outline progress (Phase 4c): tasks done / total per matter.
+    db.task.groupBy({ by: ["matterId", "status"], where: { organizationId: ctx.user.organizationId, matterId: { not: null } }, _count: { _all: true } }),
   ]);
+  // groupBy returns one row per (matterId, status); fold into done/total.
+  const progressByMatter = new Map<string, { done: number; total: number }>();
+  for (const row of taskCounts) {
+    if (!row.matterId) continue;
+    const cur = progressByMatter.get(row.matterId) ?? { done: 0, total: 0 };
+    cur.total += row._count._all;
+    if (row.status === "Done") cur.done += row._count._all;
+    progressByMatter.set(row.matterId, cur);
+  }
   const canWrite = hasPermission(ctx.user.roles, "matters", "write");
   const status = sp.status ?? "all";
   const classification = sp.classification ?? "all";
@@ -96,6 +107,7 @@ export default async function MattersPage({ searchParams }: { searchParams: Prom
                 <th className="py-2 pr-2 font-medium">Client</th>
                 <th className="py-2 pr-2 font-medium">Reference</th>
                 <th className="py-2 pr-2 font-medium">Responsible lawyer</th>
+                <th className="py-2 pr-2 font-medium">Progress</th>
                 <th className="py-2 pr-2 font-medium">Opened</th>
                 <th className="py-2 font-medium">Added</th>
               </tr>
@@ -111,6 +123,13 @@ export default async function MattersPage({ searchParams }: { searchParams: Prom
                   <td data-label="Client" className="py-3 pr-2">{m.client.name}</td>
                   <td data-label="Reference" className="py-3 pr-2 font-mono text-[13px]">{m.reference}</td>
                   <td data-label="Responsible lawyer" className="py-3 pr-2">{m.responsibleLawyer?.name ?? "—"}</td>
+                  <td data-label="Progress" className="py-3 pr-2">
+                    {(() => {
+                      const p = progressByMatter.get(m.id);
+                      if (!p || p.total === 0) return <span className="text-[#5b6577]">No tasks</span>;
+                      return `${p.done}/${p.total} · ${Math.round((p.done / p.total) * 100)}%`;
+                    })()}
+                  </td>
                   <td data-label="Opened" className="py-3 pr-2">{fmtDateLong(m.openedAt)}</td>
                   <td data-label="Added" className="py-3">
                     {fmtDateLong(m.addedAt)}

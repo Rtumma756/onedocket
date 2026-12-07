@@ -89,11 +89,7 @@ export default async function AppHome() {
           <StatCard
             figure={fmtMoneyWhole(proof.trust.balance)}
             caption="Trust balance on your matters — separate, never fees"
-            action={
-              <span>
-                <Pill tone="teal">Trust — separate</Pill>
-              </span>
-            }
+            action={<Link href="/app/trust">Trust & retainers →</Link>}
           />
           <StatCard
             figure={`${proof.utilization}%`}
@@ -149,13 +145,13 @@ export default async function AppHome() {
 
       <div className="mt-6">
         <Callout>
-          <strong>What&apos;s built in Phase 4b:</strong> Matters, Clients (with the conflict-check gate), Docketing
-          &amp; calendar, Documents (stored in the database), Tasks, and Time &amp; Billing — on top of the Phase 4a
-          foundation (design-system components, the data model, the deadline and finance engines, real auth with MFA,
-          permissions, and the append-only audit log).{" "}
-          <strong>Not built yet:</strong> Trust &amp; Retainers, Reports and Administration (Phase 4c), the AI
-          Assistant (Phase 4d) and the client portal (Phase 4e). They are listed in the navigation so you can see
-          where they will live, and each one says plainly that it is not built yet.
+          <strong>What&apos;s built in Phase 4c:</strong> Trust &amp; Retainers (derived ledger, receipts, dual-control
+          withdrawals, retainer thresholds), Reports (matters/financial summary, time &amp; utilisation, AR ageing),
+          and the case-outline view on each matter (Matter → Stage → Tasks, with progress on the matters list) — on
+          top of Phase 4b (Matters, Clients, Docketing &amp; calendar, Documents, Tasks, Time &amp; Billing) and the
+          Phase 4a foundation. <strong>Not built yet:</strong> Administration (a later phase), the AI Assistant
+          (Phase 4d) and the client portal (Phase 4e). They are listed in the navigation so you can see where they
+          will live, and each one says plainly that it is not built yet.
         </Callout>
       </div>
     </div>

@@ -9,6 +9,7 @@ import { hasPermission } from "@/lib/permissions";
 import { matterFinance } from "@/lib/engines/finance";
 import { fmtDateLong, matterAccessOrNull, visibleMattersWhere } from "@/lib/access";
 import { filterApplicableDocketEntries } from "@/lib/services/docket";
+import { buildCaseOutline } from "@/lib/services/outline";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Avatar, Callout, Card, EmptyState, Field, Pill, StatCard, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
@@ -74,6 +75,29 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
     orderBy: { dueAt: "asc" },
   });
   const docketEntries = filterApplicableDocketEntries(allDocketEntries, matter.classification).slice(0, 6);
+  const outlineEntries = filterApplicableDocketEntries(allDocketEntries, matter.classification);
+
+  // Case outline (Phase 4c): Matter = Epic → Stage = Feature → Task.
+  // Stage is the matter's existing stage text — no new model. Tasks are
+  // the matter's own Task rows; docket entries stay date-driven and are
+  // listed under the stage with their due dates, never forced into the
+  // task tree.
+  const allTasks = await db.task.findMany({
+    where: { matterId: matter.id },
+    orderBy: [{ status: "asc" }, { dueAt: "asc" }],
+  });
+  // Task has no assignee relation in the schema — resolve names in one query.
+  const assigneeNames = new Map(
+    (await db.user.findMany({
+      where: { id: { in: allTasks.map((t) => t.assigneeId).filter((x): x is string => Boolean(x)) } },
+      select: { id: true, name: true },
+    })).map((u) => [u.id, u.name]),
+  );
+  const outline = buildCaseOutline(
+    { stage: matter.stage },
+    allTasks.map((t) => ({ id: t.id, title: t.title, status: t.status, dueAt: t.dueAt, assigneeName: t.assigneeId ? (assigneeNames.get(t.assigneeId) ?? null) : null, priority: t.priority })),
+    outlineEntries.map((d) => ({ id: d.id, title: d.title, dueAt: d.dueAt, status: d.status })),
+  );
 
   // Finance from the one ledger (engine, never stored figures).
   const [entries, invoices, trustTx] = await Promise.all([
@@ -146,6 +170,63 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
         <StatCard figure={fmtMoneyWhole(fin.unbilled)} caption="Unbilled work (WIP)" action={<Link href="/app/time-billing">Review unbilled →</Link>} />
         <StatCard figure={fmtMoneyWhole(fin.trust.balance)} caption="Trust balance — separate, never fees" action={<span><Pill tone="teal">Trust — separate</Pill></span>} />
       </div>
+
+      {/* Case outline (Phase 4c): Matter = Epic → Stage = Feature → Task. */}
+      <Card className="mb-6" >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <h2>Case outline</h2>
+          <Pill tone={outline.pct === 100 ? "green" : "info"}>
+            {outline.total === 0 ? "No tasks yet" : `${outline.done} of ${outline.total} tasks done · ${outline.pct}%`}
+          </Pill>
+        </div>
+        {outline.pct != null && (
+          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[#eef1f6]" role="progressbar" aria-valuenow={outline.pct} aria-valuemin={0} aria-valuemax={100} aria-label="Task progress">
+            <div className="h-full rounded-full bg-[#1d4ed8]" style={{ width: `${outline.pct}%` }} />
+          </div>
+        )}
+        <div className="mt-4">
+          <div className="font-semibold">{matter.title} <span className="font-mono text-[13px] font-normal text-[#5b6577]">· {matter.reference}</span></div>
+          <div className="ml-4 mt-2 border-l-2 border-[#d9dee6] pl-4">
+            <div className="font-semibold">Stage: {outline.stageLabel}</div>
+            {outline.tasks.length === 0 ? (
+              <p className="mt-2 text-[15px] text-[#5b6577]">No tasks in this stage yet.</p>
+            ) : (
+              <ul className="mt-2 divide-y divide-[#d9dee6]">
+                {outline.tasks.map((t) => (
+                  <li key={t.id} className="flex items-start justify-between gap-2 py-2">
+                    <div>
+                      <span className="font-medium">{t.status === "Done" ? "✓ " : ""}{t.title}</span>
+                      <div className="text-[13px] text-[#5b6577]">
+                        {t.assigneeName ? `${t.assigneeName} · ` : ""}{t.priority ?? "Medium"} priority
+                        {t.dueAt ? ` · Due ${fmtDateLong(t.dueAt)}` : ""}
+                      </div>
+                    </div>
+                    <Pill tone={t.status === "Done" ? "green" : "info"}>{t.status === "Done" ? "Done" : "Open"}</Pill>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="mt-3">
+              <Link href={`/app/tasks?matterId=${matter.id}`}>All tasks for this matter →</Link>
+            </div>
+            {outline.deadlines.length > 0 && (
+              <div className="mt-4">
+                <div className="text-[13px] font-semibold text-[#5b6577]">
+                  Deadlines in this stage — date-driven, not part of the task tree
+                </div>
+                <ul className="mt-1 divide-y divide-[#d9dee6]">
+                  {outline.deadlines.map((d) => (
+                    <li key={d.id} className="py-2 text-[15px]">
+                      <Link href={`/app/docket/${d.id}`} className="font-medium">{d.title}</Link>
+                      <span className="text-[13px] text-[#5b6577]"> · Due {fmtDateLong(d.dueAt)} · {d.status}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      </Card>
 
       {/* Main content + right-side details rail (Azure DevOps work-item
           style). The rail stacks below the content under 1280px. */}
