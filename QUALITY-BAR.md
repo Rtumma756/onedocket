@@ -94,7 +94,7 @@ Current status (Dec 7, 2026 — Phase 4c: Trust & financials + case outline):
 - Seed still reconciles (billed $29,200 + unbilled $6,650 = $35,850; collected $13,400 + outstanding $15,800 = $29,200; trust $18,500 − $4,600 = $13,900; 107.5 h, 93%) — verified by the db suite against a freshly re-seeded local test DB and by the seed script's own check on the dev DB.
 - NO schema change, NO migration: the case outline uses the existing `Matter.stage` text and Task rows; dual-control withdrawals use audit events (no pending-status column). `hosted-avatar-migration.sql` still SUPERSEDED — not applied.
 - Gate G1 OPEN: the trust ledger is implemented but NOT validated by an Ontario lawyer for legal accounting. Every trust surface carries the plain-words label "Trust ledger — not yet validated for Ontario legal accounting". Trust handling must NOT be called production-ready or lawyer-validated anywhere.
-- Deployment: (filled in after deploy — see below).
+- Deployment: **dpl_U43i9MUpqUMmisiwfwsb6ihK34up** READY, https://onedocket-rtumma756.vercel.app (homepage 200, no "database not connected" text; /app/trust, /app/retainer, /app/reports all 307 to /auth/signin unauthenticated, as expected; /auth/signin 200). Commit ffd7f47.
 - Live signed-in UAT (user's phone + real Safari) still owed — needs a live browser + phone test; not claimed verified here. Independent QA re-run required before handover.
 
 Current status (Dec 7, 2026 follow-up fix round — read-time deadline filter + scoped audit count + count pluralisation):
