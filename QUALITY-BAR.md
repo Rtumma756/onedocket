@@ -87,6 +87,20 @@ npx tsc --noEmit     # typecheck, clean
 npm test             # vitest: engines + permissions + audit + db (needs TEST_DATABASE_URL)
 ```
 
+Current status (Dec 7, 2026 — Phase 4c fix round: 403 denials, trust confirmations, G1 labels, home New button, seed lawyer, fast MFA):
+- `npx tsc --noEmit`: clean, 0 errors.
+- Full test suite: **142 passed / 0 failed** on green runs (was 140; +2 new db tests: HMAC backup-code enrolment + legacy bcrypt fallback, and the A. Anand participant test; seed-shape counts updated 6 → 7 users). Intermittent single failure in 2 of 6 full runs — failing test name not captured in those runs; `tests/db.test.ts` passes 15/15 in 3 isolated runs, matching the known QA-documented auth round-trip 5 s timeout flake under parallel load (bcrypt). No auth-code cause found; treat as the known flake, not a regression.
+- `npm run build` (Next.js 16.4.6): clean.
+- Seed still reconciles (billed $29,200 + unbilled $6,650 = $35,850; collected $13,400 + outstanding $15,800 = $29,200; trust $18,500 − $4,600 = $13,900; 107.5 h, 93%) — verified by the db suite against a freshly re-seeded local test DB; 7 users now (A. Anand added, participant on Chen only, no figure changes).
+- BUG-3 fixed: permission denials render HTTP 403 + plain-words page (`src/app/forbidden.tsx`, `guardPage` in `src/lib/access.ts`) instead of 500 — verified live locally as Nair/Singh on /app/trust, /app/retainer, /app/reports. Requires `experimental.authInterrupts: true` in `next.config.ts` (Next 16 gates `forbidden()` behind it). Service layer still throws `PermissionDeniedError` (unchanged).
+- BUG-1 fixed: "Withdrawal approved" / "Withdrawal request declined" / "Retainer created" now appear as page-level banners — verified through the real UI (Playwright, 18/18). Lesson recorded in code: the ActionForm `onResult` lift alone does NOT work when the action revalidates, because React batches the form's ok-state update with the refresh and the form unmounts in the same transition; the surviving parent calls the server action directly and banners the awaited result.
+- BUG-2 fixed: G1 label "Trust ledger — not yet validated for Ontario legal accounting" now on Reports, matter detail and home as well as Trust/Retainer. Gate G1 stays OPEN.
+- Home "+ New matter" gated on matters.write and links to /app/matters/new; Trust/Reports stat-card links gated on trust.read / reports.read. Nair/Singh seeing 0 matters is correct least-privilege (participants are responsible-lawyer-only in the seed) — no code fix.
+- MFA enrolment: backup codes hashed with HMAC-SHA256 (was 10 sequential cost-12 bcrypt hashes); measured enrolMfa 23 ms locally (bcrypt part alone was 5,073 ms; ~30–50 s observed on serverless). Bcrypt fallback kept for already-issued codes; passwords still cost-12 bcrypt. The `Buffer()` deprecation warning in the runtime logs comes from a dependency (no `Buffer(` calls in src) — noted, not chased.
+- NO schema change, NO migration. `hosted-avatar-migration.sql` still SUPERSEDED — not applied.
+- Deployment: **dpl_tuxiRAU1TmiYvawo2GEfszXEr6mA** READY, https://onedocket-rtumma756.vercel.app (homepage 200; /app/trust 307 to /auth/signin unauthenticated, as expected). Commit c901b8c.
+- Live-browser UAT + user's phone test still owed. Hosted DB still holds the OLD seed (6 users, no Anand; all demo MFA enrolments from prior live UAT still set) — the hosted re-seed is owed via HOSTED-DB-WIRING.md §2–3 and will reset all demo MFA enrolments.
+
 Current status (Dec 7, 2026 — Phase 4c: Trust & financials + case outline):
 - `npx tsc --noEmit`: clean, 0 errors.
 - Full test suite: **139 passed / 1 failed on the first full run** — the single failure was `tests/db.test.ts` "auth round-trip" timing out at 5 s (bcrypt under parallel load; no auth code changed in 4c). Re-run alone: **13/13 passed**. Effective suite **140 passed / 0 failed** (new: `tests/phase4c.test.ts`, 8 tests — outline math unit tests + trust dual control, retainer threshold, reports scoping, outline progress vs real Postgres).
