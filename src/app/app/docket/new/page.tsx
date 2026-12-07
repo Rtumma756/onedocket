@@ -4,7 +4,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { RULE_SETS } from "@/lib/engines/rules";
+import { RULE_SETS, isLitigationClassification } from "@/lib/engines/rules";
 import { Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
@@ -32,6 +32,13 @@ export default async function NewDocketPage({ searchParams }: { searchParams: Pr
   const matter = sp.matterId ? matters.find((m) => m.id === sp.matterId) ?? null : null;
   const jur = matter?.jurisdiction ?? "ON";
   const ruleSet = RULE_SETS[jur];
+  // Civil-procedure rules apply to litigation matters only. A
+  // non-litigation matter (incorporation, conveyance, family) is offered
+  // only the firm-rule lines — the engine knows no corporate or
+  // conveyancing deadlines, so it offers none rather than wrong ones.
+  // The service enforces the same rule server-side.
+  const litigation = isLitigationClassification(matter?.classification ?? null);
+  const ruleLines = ruleSet ? (litigation ? ruleSet.lines : ruleSet.lines.filter((l) => l.firmRule)) : [];
 
   return (
     <div>
@@ -61,16 +68,19 @@ export default async function NewDocketPage({ searchParams }: { searchParams: Pr
             <h2>From a rule</h2>
             <p className="mb-3 text-[13px] text-[#5b6577]">
               {ruleSet ? `${ruleSet.citation} · version ${ruleSet.version} · DEMO — not lawyer-verified` : "No rule set for this jurisdiction."}
+              {!litigation && " This is a non-litigation matter, so only the firm's internal-review rule applies — the engine has no corporate, conveyancing or family deadlines."}
             </p>
             {ruleSet && (
               <ActionForm action={createRuleEntryAction} submitLabel="Calculate & add deadline">
                 <input type="hidden" name="matterId" value={matter.id} />
                 <Field label="Rule" htmlFor="ruleLineId">
                   <select id="ruleLineId" name="ruleLineId" required className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
-                    {ruleSet.lines.map((l) => (
+                    {ruleLines.map((l) => (
                       <option key={l.id} value={l.id}>{l.name} ({l.days} days{l.critical ? " · Critical" : ""})</option>
                     ))}
-                    <option value={`${jur.toLowerCase()}-limitation`}>{ruleSet.limitation.name} ({ruleSet.limitation.years} years)</option>
+                    {litigation && (
+                      <option value={`${jur.toLowerCase()}-limitation`}>{ruleSet.limitation.name} ({ruleSet.limitation.years} years)</option>
+                    )}
                   </select>
                   <FormFieldError name="ruleLineId" />
                 </Field>

@@ -40,7 +40,7 @@
 //
 // Dates are relative to the seed date (d(offset)), like both source
 // seeds, so the seed never goes stale.
-import { buildChart, buildLimitation, iso, addCalDays } from "../src/lib/engines/rules.js";
+import { buildChart, buildLimitation, isLitigationClassification, iso, addCalDays } from "../src/lib/engines/rules.js";
 import type { TimeEntryLike, TrustTransactionLike } from "../src/lib/engines/finance.js";
 
 // Deterministic UUID v5 (SHA-1) for a seed id. The Prisma schema stores
@@ -360,14 +360,17 @@ export function buildCanonicalSeed(): CanonicalSeed {
   ];
 
   // Deadlines: one full rule-computed chart per matter (from its trigger)
-  // + a limitation period for the ON matters (discovery 725 days ago, so
-  // the 2-year period lands ~5 days out) + one manual overdue deadline
-  // for Chen so Today has content. Chart dates come from the engine's
-  // own math — never typed.
+  // + a limitation period for the ON LITIGATION matters (discovery 725
+  // days ago, so the 2-year period lands ~5 days out) + one manual
+  // overdue deadline for Chen so Today has content. Chart dates come
+  // from the engine's own math — never typed. Non-litigation matters
+  // (Corporate / Real estate / Family) get only the firm-rule line from
+  // the chart — no civil-procedure deadlines and no limitation period:
+  // an incorporation has no statement of defence to serve.
   const deadlines: CanonicalSeed["deadlines"] = [];
   let n = 0;
   for (const m of matters) {
-    const chart = buildChart(m.jurisdiction, { date: m.triggerDate, time: m.triggerTime, event: m.triggerEvent }, new Set(), "en");
+    const chart = buildChart(m.jurisdiction, { date: m.triggerDate, time: m.triggerTime, event: m.triggerEvent }, new Set(), "en", m.classification);
     for (const item of chart) {
       n++;
       deadlines.push({
@@ -379,7 +382,7 @@ export function buildCanonicalSeed(): CanonicalSeed {
         discoveryDate: null,
       });
     }
-    if (m.jurisdiction === "ON") {
+    if (m.jurisdiction === "ON" && isLitigationClassification(m.classification)) {
       const discovery = d(-725);
       const lim = buildLimitation("ON", discovery);
       n++;

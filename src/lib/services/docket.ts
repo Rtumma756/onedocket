@@ -6,7 +6,7 @@
 // done. Every calculated deadline stores its source, rule version,
 // assumptions and calculation — the UI shows them as "Why this date?".
 // Deadline rules are DEMO (not lawyer-verified) — the UI says so.
-import { computeDeadline, computeLimitation, DEMO_NOTICE, iso, RULE_SETS } from "../engines/rules";
+import { computeDeadline, computeLimitation, DEMO_NOTICE, iso, isLitigationClassification, RULE_SETS } from "../engines/rules";
 import { writeAuditEvent } from "../audit";
 import {
   matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db,
@@ -46,10 +46,18 @@ export interface CreateRuleEntryInput {
 export async function createRuleDocketEntry(db: Db, actor: Actor, input: CreateRuleEntryInput) {
   requireOrgPermission(actor, "docket", "write");
   const access = await matterAccessFor(db, actor, input.matterId);
-  const matter = await db.matter.findUnique({ where: { id: access.matter.id }, select: { jurisdiction: true } });
+  const matter = await db.matter.findUnique({ where: { id: access.matter.id }, select: { jurisdiction: true, classification: true } });
   const jur = matter?.jurisdiction ?? "ON";
   const ruleSet = RULE_SETS[jur];
   if (!ruleSet) throw new ValidationError(`No deadline rules for jurisdiction ${jur}.`, { ruleLineId: `No deadline rules for jurisdiction ${jur}.` });
+  // Non-litigation matters (incorporation, conveyance, family) have no
+  // civil-procedure clock: only the firm-rule lines apply, and no
+  // limitation period. The picker filters these out too; this is the
+  // server-side guard so a crafted request cannot add one either.
+  const litigation = isLitigationClassification(matter?.classification ?? null);
+  if (input.ruleLineId === `${jur.toLowerCase()}-limitation` && !litigation) {
+    throw new ValidationError("Limitation periods apply to litigation matters only — this matter is not litigation.", { ruleLineId: "Limitation periods apply to litigation matters only." });
+  }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.triggerDate)) {
     throw new ValidationError("Enter a valid trigger date.", { triggerDate: "Enter a valid trigger date." });
   }
@@ -68,6 +76,9 @@ export async function createRuleDocketEntry(db: Db, actor: Actor, input: CreateR
   } else {
     const line = ruleSet.lines.find((l) => l.id === input.ruleLineId);
     if (!line) throw new ValidationError("Choose a deadline rule.", { ruleLineId: "Choose a deadline rule." });
+    if (!litigation && !line.firmRule) {
+      throw new ValidationError(`"${line.name}" is a civil-procedure deadline and does not apply to a ${matter?.classification ?? "non-litigation"} matter. Only the firm's internal-review rule applies here.`, { ruleLineId: "That rule does not apply to this matter's area." });
+    }
     result = computeDeadline(trigger, line.days, jur, input.serviceTime ?? "12:00");
     lineName = line.name;
     citation = `${ruleSet.citation}, ${line.citation}`;

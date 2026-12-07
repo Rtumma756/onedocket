@@ -425,21 +425,49 @@ export interface ChartItem {
   triggerEvent: string;
 }
 
+// ---------- matter-area awareness ----------
+// The rule sets above are CIVIL-PROCEDURE rules (statement of defence,
+// reply, affidavit of documents, limitation periods). They apply to
+// litigation matters only. A non-litigation matter — an incorporation, a
+// real-estate purchase, a separation agreement — has no civil-procedure
+// clock, and showing one its deadlines ("Serve statement of defence" on
+// an incorporation) reads as broken. The engine knows no corporate /
+// conveyancing / family deadlines, so for a non-litigation matter it
+// computes NONE of the procedure lines: only the firm-rule lines (the
+// internal file review, which is area-independent) survive. Inventing
+// corporate deadlines as DEMO rules would be worse than showing none.
+// Classifications not on the non-litigation list keep the full chart
+// (previous behaviour) — an unknown area must not silently lose its
+// deadlines. Rule content stays DEMO — not lawyer-verified.
+export const NON_LITIGATION_CLASSIFICATIONS = ["Corporate", "Real estate", "Family"] as const;
+
+export function isLitigationClassification(classification: string | null | undefined): boolean {
+  if (!classification) return true;
+  return !(NON_LITIGATION_CLASSIFICATIONS as readonly string[]).includes(classification);
+}
+
 // Build a full deadline chart for a matter trigger.
 // excludedLineIds: Set of line ids the user unticked.
+// classification: the matter's area — non-litigation matters get only
+// the firm-rule lines (see above); omitted means litigation (full chart).
 export function buildChart(
   jurId: string,
   trigger: Trigger,
   excludedLineIds: Set<string> = new Set(),
   lang: "en" | "fr" = "en",
+  classification?: string | null,
 ): ChartItem[] {
   const rs = RULE_SETS[jurId];
   if (!rs) throw new Error("Unknown jurisdiction " + jurId);
+  const litigation = isLitigationClassification(classification);
   const out: ChartItem[] = [];
   const byId: Record<string, ChartItem & { dateObj: Date }> = {};
   const triggerDate = parseISO(trigger.date);
   for (const line of rs.lines) {
     if (excludedLineIds.has(line.id)) continue;
+    // Non-litigation matter: only the firm-rule lines apply. A procedure
+    // line's dependents are skipped too — their base never exists.
+    if (!litigation && !line.firmRule) continue;
     const base = line.dependsOn === "trigger" ? triggerDate : byId[line.dependsOn]?.dateObj;
     if (!base) continue;
     const r = computeDeadline(base, line.days, jurId, line.dependsOn === "trigger" ? trigger.time : null, lang);

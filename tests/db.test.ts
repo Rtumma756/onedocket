@@ -14,8 +14,9 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execSync } from "node:child_process";
 import { PrismaClient } from "@prisma/client";
 import { authenticator } from "otplib";
-import { EXPECTED_SEED, SEED_ORG } from "../prisma/seed-data";
+import { EXPECTED_SEED, SEED_ORG, seedUuid } from "../prisma/seed-data";
 import { firmTotals } from "../src/lib/engines/finance";
+import { loadFirmProof } from "../src/lib/firm";
 import { writeAuditEvent } from "../src/lib/audit";
 import { signIn, getSessionContext, generateMfaSecret, verifyTotp, enrolMfa, verifyMfa } from "../src/lib/auth";
 import { assignRoleToUser, revokeRoleFromUser } from "../src/lib/admin";
@@ -90,6 +91,47 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
     // Invoice totals are derived from items, never stored.
     for (const inv of invoices) {
       expect(inv.items.reduce((a, x) => a + x.amount, 0)).toBeGreaterThan(0);
+    }
+  });
+
+  it("home proof is scoped to the viewing user — Patel sees 1 matter, the owner sees the firm", async () => {
+    // loadFirmProof reads the app's getDb(), which uses DATABASE_URL —
+    // point it at the test database for this test only (the .env file
+    // carries the hosted URL; the suite's own client uses TEST_DATABASE_URL).
+    const prevDbUrl = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = TEST_DB;
+    try {
+      const owner = { userId: seedUuid("u-whitfield"), organizationId: SEED_ORG.id, roles: ["Firm Owner"] };
+      const patel = { userId: seedUuid("u-patel"), organizationId: SEED_ORG.id, roles: ["Paralegal"] };
+      // Firm Owner: scoped figures ARE the firm figures — the seed
+      // reconciliation holds exactly (billed 29,200 + unbilled 6,650).
+      const firm = await loadFirmProof(SEED_ORG.id, owner);
+      expect(firm).not.toBeNull();
+      expect(firm!.matterCount).toBe(EXPECTED_SEED.matters);
+      expect(firm!.billed).toBe(EXPECTED_SEED.billed);
+      expect(firm!.unbilled).toBe(EXPECTED_SEED.unbilled);
+      expect(firm!.totalWorkValue).toBe(EXPECTED_SEED.totalWorkValue);
+      expect(firm!.trust.balance).toBe(EXPECTED_SEED.trustBalance);
+      // No actor passed: the old org-wide behaviour is preserved.
+      const unscoped = await loadFirmProof(SEED_ORG.id);
+      expect(unscoped!.matterCount).toBe(EXPECTED_SEED.matters);
+      // Patel (Paralegal) can see only the Nguyen incorporation: 1 matter,
+      // billed 0 / unbilled 2,000, no trust, no invoices — never the
+      // firm's 6 matters or $35,850 of work value.
+      const scoped = await loadFirmProof(SEED_ORG.id, patel);
+      expect(scoped).not.toBeNull();
+      expect(scoped!.matterCount).toBe(1);
+      expect(scoped!.billed).toBe(0);
+      expect(scoped!.unbilled).toBe(2000);
+      expect(scoped!.totalWorkValue).toBe(2000);
+      expect(scoped!.invoiced).toBe(0);
+      expect(scoped!.collected).toBe(0);
+      expect(scoped!.outstanding).toBe(0);
+      expect(scoped!.trust.balance).toBe(0);
+      expect(scoped!.recordedHours).toBe(6);
+    } finally {
+      if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDbUrl;
     }
   });
 

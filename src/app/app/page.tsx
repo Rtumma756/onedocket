@@ -32,17 +32,16 @@ export default async function AppHome() {
   }
 
   const db = getDb();
-  // BUG 8 (4b rerun, audit extra): the recent-matters table was loaded
-  // org-wide — it showed matter titles and client names to any firm
-  // user, while the Matters list correctly filters. Only matters the
-  // viewer may see are listed or counted here. The firm-proof aggregates
-  // above (total work value, trust balance, utilisation) are firm-level
-  // figures, labelled as such, and are unchanged.
+  // The home figures are scoped to the viewing user (loadFirmProof):
+  // a user who can open 1 matter sees that matter's figures, never the
+  // firm's totals. The Matters table below was already viewer-scoped
+  // (BUG 8); the StatCards above it were org-wide, which is the
+  // inconsistency this round fixes.
   const actor = { userId: user.id, organizationId: user.organizationId, roles: user.roles };
   const [matterCount, auditCount, proof] = await Promise.all([
     db.matter.count({ where: visibleMattersWhere(actor) }),
     db.auditEvent.count({ where: { organizationId: user.organizationId } }),
-    loadFirmProof(user.organizationId),
+    loadFirmProof(user.organizationId, actor),
   ]);
   const matters = await db.matter.findMany({
     where: visibleMattersWhere(actor),
@@ -70,17 +69,17 @@ export default async function AppHome() {
         <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
             figure={String(proof.matterCount)}
-            caption="Open matters in the firm"
+            caption="Open matters you can see"
             action={<Link href="/app/matters">See matters →</Link>}
           />
           <StatCard
             figure={fmtMoneyWhole(proof.totalWorkValue)}
-            caption={`Total work value · billed ${fmtMoneyWhole(proof.billed)} + unbilled ${fmtMoneyWhole(proof.unbilled)}`}
+            caption={`Total work value on your matters · billed ${fmtMoneyWhole(proof.billed)} + unbilled ${fmtMoneyWhole(proof.unbilled)}`}
             action={<Link href="/app/time-billing">Time & billing →</Link>}
           />
           <StatCard
             figure={fmtMoneyWhole(proof.trust.balance)}
-            caption="Trust balance — separate, never fees"
+            caption="Trust balance on your matters — separate, never fees"
             action={
               <span>
                 <Pill tone="teal">Trust — separate</Pill>
@@ -89,7 +88,7 @@ export default async function AppHome() {
           />
           <StatCard
             figure={`${proof.utilization}%`}
-            caption="Billable utilisation"
+            caption="Billable utilisation on your matters"
             action={<Link href="/app/reports">Reports →</Link>}
           />
         </div>

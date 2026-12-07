@@ -8,11 +8,22 @@
 // round); that pattern would publish a real firm's figures. The public
 // page must never query live firm aggregates.
 //
-// SIGNED-IN APP HOME (loadFirmProof): the live, organisation-scoped
-// figures for the signed-in user's own firm, computed from that org's
-// ledger. Only ever called behind authentication.
+// SIGNED-IN APP HOME (loadFirmProof): the live figures for the
+// signed-in user's own firm, computed from that org's ledger — SCOPED
+// TO THE VIEWING USER. The home page must never show a figure the
+// viewer cannot reconcile with what they can see: a paralegal who can
+// open 1 matter must not be shown the firm's 6 matters, its full work
+// value, or its whole trust balance (least privilege — the same rule
+// that scopes the Matters list via visibleMattersWhere). Firm Owner /
+// Managing Partner see every matter in the org, so for them the scoped
+// figures ARE the firm figures and the seed reconciliation still holds
+// exactly. Only ever called behind authentication.
+//
+// The optional actor parameter is what scopes it: callers that pass no
+// actor (none remain in the app) get the old org-wide figures.
 import { getDb, isDatabaseConfigured } from "./db";
 import { firmTotals, type FirmTotals } from "./engines/finance";
+import { visibleMattersWhere, type Actor } from "./access";
 
 export interface HomepageProof extends FirmTotals {
   matterCount: number;
@@ -49,19 +60,29 @@ export async function loadHomepageProof(): Promise<HomepageProof> {
 }
 
 // Signed-in app home proof: live figures for one organisation, computed
-// from that org's own ledger. Returns null when no database is
-// connected or the org has no data.
-export async function loadFirmProof(organizationId: string): Promise<HomepageProof | null> {
+// from that org's own ledger — restricted to the matters the actor may
+// see (visibleMattersWhere). Returns null when no database is connected
+// or the org has no data. Every input to firmTotals is filtered to the
+// visible matter ids first, so no firm-wide total can leak to a user
+// who cannot see those matters; trust transactions with no matter
+// cannot be attributed to anything the viewer may see and are excluded.
+export async function loadFirmProof(organizationId: string, actor?: Actor): Promise<HomepageProof | null> {
   if (!isDatabaseConfigured()) return null;
   try {
     const db = getDb();
     const org = await db.organization.findUnique({ where: { id: organizationId } });
     if (!org) return null;
+    // Visible matters for this viewer. Firm Owner / Managing Partner see
+    // all of them (visibleMattersWhere returns the org-wide where).
+    const visible = actor
+      ? await db.matter.findMany({ where: visibleMattersWhere(actor), select: { id: true } })
+      : await db.matter.findMany({ where: { organizationId: org.id }, select: { id: true } });
+    const visibleIds = new Set(visible.map((m) => m.id));
     const [matters, entries, invoices, payments, trustTx] = await Promise.all([
-      db.matter.findMany({ where: { organizationId: org.id } }),
-      db.timeEntry.findMany({ where: { matter: { organizationId: org.id } } }),
-      db.invoice.findMany({ where: { matter: { organizationId: org.id } }, include: { items: true } }),
-      db.payment.findMany({ where: { invoice: { matter: { organizationId: org.id } } } }),
+      db.matter.findMany({ where: { organizationId: org.id, id: { in: [...visibleIds] } } }),
+      db.timeEntry.findMany({ where: { matter: { organizationId: org.id }, matterId: { in: [...visibleIds] } } }),
+      db.invoice.findMany({ where: { matter: { organizationId: org.id }, matterId: { in: [...visibleIds] } }, include: { items: true } }),
+      db.payment.findMany({ where: { invoice: { matter: { organizationId: org.id }, matterId: { in: [...visibleIds] } } } }),
       db.trustTransaction.findMany({ where: { trustAccount: { organizationId: org.id } } }),
     ]);
     const totals = firmTotals(
@@ -77,7 +98,7 @@ export async function loadFirmProof(organizationId: string): Promise<HomepagePro
       })),
       invoices.map((i) => ({ matterId: i.matterId, total: i.items.reduce((a, it) => a + it.amount, 0), status: i.status })),
       payments.map((p) => ({ amount: p.amount })),
-      trustTx.map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
+      trustTx.filter((t) => t.matterId && visibleIds.has(t.matterId)).map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
     );
     return { ...totals, matterCount: matters.length, organizationName: org.name };
   } catch {

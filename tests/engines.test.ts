@@ -89,6 +89,23 @@ describe("rules — deadline counting (ported from DocketCA §1–10)", () => {
     expect(byId["on-review"].firmRule).toBe(true);
   });
 
+  it("non-litigation matters get only the firm-rule line — no civil-procedure deadlines", () => {
+    const trigger = { date: "2026-01-05", time: "12:00", event: "Engagement letter signed" };
+    // Incorporation (Corporate): the ON chart collapses to the internal
+    // file review. No statement of defence, no reply, no affidavit.
+    const corp = buildChart("ON", trigger, new Set(), "en", "Corporate");
+    expect(corp.map((c) => c.lineId)).toEqual(["on-review"]);
+    expect(corp[0].firmRule).toBe(true);
+    // Same for the other non-litigation areas.
+    expect(buildChart("ON", trigger, new Set(), "en", "Real estate").map((c) => c.lineId)).toEqual(["on-review"]);
+    expect(buildChart("ON", trigger, new Set(), "en", "Family").map((c) => c.lineId)).toEqual(["on-review"]);
+    // Litigation keeps the full chart; Maritime is litigation too.
+    expect(buildChart("ON", trigger, new Set(), "en", "Civil litigation").length).toBe(4);
+    expect(buildChart("BC", trigger, new Set(), "en", "Maritime").length).toBe(3);
+    // No classification given preserves the old behaviour (full chart).
+    expect(buildChart("ON", trigger).length).toBe(4);
+  });
+
   it("counting backwards: 7d before Tue Jan 20 2026 -> Fri Jan 9", () => {
     const r = computeDaysBefore(parseISO("2026-01-20"), 7, "ON");
     expect(iso(r.date)).toBe("2026-01-09");
@@ -669,7 +686,7 @@ describe("finance — canonical seed reconciliation (EXPECTED_SEED)", () => {
     let consistent = true;
     let bad = "";
     for (const m of seed.matters) {
-      const chart = buildChart(m.jurisdiction, { date: m.triggerDate, time: m.triggerTime, event: m.triggerEvent });
+      const chart = buildChart(m.jurisdiction, { date: m.triggerDate, time: m.triggerTime, event: m.triggerEvent }, new Set(), "en", m.classification);
       for (const c of chart) {
         const dl = seed.deadlines.find((d) => d.matterId === m.id && d.lineId === c.lineId);
         if (!dl || dl.date !== c.dateISO) { consistent = false; bad = `${m.id}/${c.lineId}`; }
@@ -678,6 +695,15 @@ describe("finance — canonical seed reconciliation (EXPECTED_SEED)", () => {
     expect(consistent).toBe(true);
     if (!consistent) throw new Error(`seed chart mismatch: ${bad}`);
     expect(seed.deadlines.some((d) => d.critical && d.source === "limitation" && d.status === "suggested")).toBe(true);
+    // Non-litigation seed matters (Nguyen Corporate, Rossi Family,
+    // Adeyemi Real estate) carry no litigation deadlines and no
+    // limitation period — only the firm-rule internal review.
+    for (const m of seed.matters.filter((x) => ["Corporate", "Real estate", "Family"].includes(x.classification))) {
+      const dls = seed.deadlines.filter((d) => d.matterId === m.id);
+      expect(dls.length).toBe(1);
+      expect(dls[0].lineId).toMatch(/-review$/);
+      expect(dls.some((d) => d.source === "limitation")).toBe(false);
+    }
     expect(seed.deadlines.some((d) => d.matterId === matterIdByRef("OD-2026-0147") && d.source === "manual" && d.status !== "Done" && d.date < todayISO)).toBe(true);
   });
 });
