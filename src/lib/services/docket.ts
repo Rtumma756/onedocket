@@ -210,8 +210,20 @@ export async function createManualDocketEntry(db: Db, actor: Actor, input: Creat
 function loadEntryForAction(db: Db, actor: Actor, entryId: string) {
   return db.docketEntry.findFirst({
     where: { id: entryId, matter: { organizationId: actor.organizationId } },
-    include: { matter: true },
+    include: { matter: true, rule: { select: { firmRule: true } } },
   });
+}
+
+/** A stored engine row that does not apply to its matter's area is kept
+ *  only as a record (Dec 7 follow-up round 2): it must never be
+ *  submitted, confirmed or completed — those actions would activate a
+ *  deadline that is not real. Delete stays allowed: removing a stale
+ *  row is legitimate cleanup. The detail page hides the actions too;
+ *  this is the server-side guard so a crafted request cannot bypass it. */
+function assertApplicableForAction(entry: { source: string; ruleId: string | null; rule?: { firmRule: boolean } | null }, classification: string | null) {
+  if (!isApplicableDocketEntry(entry, classification)) {
+    throw new ValidationError("This deadline does not apply to this matter's area — it is kept only as a record and cannot be submitted, confirmed or completed.");
+  }
 }
 
 /** suggested → pending-confirmation. Any docket writer may submit. */
@@ -220,6 +232,7 @@ export async function submitDocketEntry(db: Db, actor: Actor, entryId: string) {
   const entry = await loadEntryForAction(db, actor, entryId);
   if (!entry) throw new ValidationError("That deadline does not exist in your firm.");
   await matterAccessFor(db, actor, entry.matterId);
+  assertApplicableForAction(entry, entry.matter.classification);
   if (entry.status !== "suggested") throw new ValidationError(`Only a suggested deadline can be submitted (this one is ${entry.status}).`);
   const updated = await db.docketEntry.update({ where: { id: entry.id }, data: { status: "pending-confirmation" } });
   await writeAuditEvent(db, {
@@ -240,6 +253,7 @@ export async function confirmDocketEntry(db: Db, actor: Actor, entryId: string) 
   const entry = await loadEntryForAction(db, actor, entryId);
   if (!entry) throw new ValidationError("That deadline does not exist in your firm.");
   await matterAccessFor(db, actor, entry.matterId);
+  assertApplicableForAction(entry, entry.matter.classification);
   if (entry.status === "confirmed") throw new ValidationError("This deadline is already confirmed.");
   if (entry.status === "completed") throw new ValidationError("A completed deadline cannot be confirmed again.");
   const updated = await db.docketEntry.update({
@@ -260,6 +274,7 @@ export async function completeDocketEntry(db: Db, actor: Actor, entryId: string)
   const entry = await loadEntryForAction(db, actor, entryId);
   if (!entry) throw new ValidationError("That deadline does not exist in your firm.");
   await matterAccessFor(db, actor, entry.matterId);
+  assertApplicableForAction(entry, entry.matter.classification);
   if (entry.status !== "confirmed") {
     throw new ValidationError(`Only a confirmed deadline can be completed (this one is ${entry.status}). Confirm it first.`);
   }

@@ -67,6 +67,46 @@ describe("filterApplicableDocketEntries — the live Nguyen scenario", () => {
   });
 });
 
+describe("calendar — per-matter filter (Dec 7 follow-up round 2, BUG-1)", () => {
+  it("stale rows are dropped per entry, and the filtered count matches what is shown", () => {
+    // The calendar spans matters of many areas, so each row is checked
+    // against its OWN matter's classification — unlike the single-matter
+    // pages, which pass one classification for the whole list.
+    const rows = [
+      { title: "Serve statement of defence", source: "chart", ruleId: "on-defence", rule: civilRule, matter: { classification: "Corporate" }, dueAt: new Date("2026-12-22") },
+      { title: "Limitation period — basic 2 years from discovery", source: "limitation", ruleId: "on-limitation", rule: civilRule, matter: { classification: "Corporate" }, dueAt: new Date("2026-12-14") },
+      { title: "Firm rule: internal file review", source: "chart", ruleId: "on-review", rule: firmRule, matter: { classification: "Corporate" }, dueAt: new Date("2026-12-10") },
+      { title: "Serve statement of defence", source: "chart", ruleId: "on-defence", rule: civilRule, matter: { classification: "Civil litigation" }, dueAt: new Date("2026-12-22") },
+      { title: "File motion record", source: "manual", ruleId: null, rule: null, matter: { classification: "Family" }, dueAt: new Date("2026-12-18") },
+    ];
+    const shown = rows.filter((e) => isApplicableDocketEntry(e, e.matter.classification));
+    expect(shown.map((e) => `${e.matter.classification}: ${e.title}`)).toEqual([
+      "Corporate: Firm rule: internal file review",
+      "Civil litigation: Serve statement of defence",
+      "Family: File motion record",
+    ]);
+    // The header count is computed from the filtered list, so it can
+    // never count a row the calendar does not show.
+    expect(shown.length).toBe(3);
+  });
+});
+
+describe("docket detail — non-applicable notice predicate (Dec 7 follow-up round 2, BUG-2)", () => {
+  it("a stale engine row on a non-litigation matter is flagged, applicable rows are not", () => {
+    const stale = [
+      { source: "limitation", ruleId: "on-limitation", rule: civilRule },
+      { source: "chart", ruleId: "on-defence", rule: civilRule },
+    ];
+    for (const e of stale) expect(!isApplicableDocketEntry(e, "Corporate")).toBe(true);
+    const ok = [
+      { source: "chart", ruleId: "on-review", rule: firmRule },
+      { source: "manual", ruleId: null, rule: null },
+    ];
+    for (const e of ok) expect(!isApplicableDocketEntry(e, "Corporate")).toBe(false);
+    expect(!isApplicableDocketEntry({ source: "chart", ruleId: "on-defence", rule: civilRule }, "Civil litigation")).toBe(false);
+  });
+});
+
 describe("plural — standard English count labels", () => {
   it("1 is singular, 0 and N are plural", () => {
     expect(plural(1, "matter")).toBe("1 matter");

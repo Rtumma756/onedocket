@@ -11,7 +11,7 @@ import { fmtDateLong, matterAccessOrNull } from "@/lib/access";
 import { Button, Callout, Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { remindersFor } from "@/lib/services/docket";
+import { isApplicableDocketEntry, remindersFor } from "@/lib/services/docket";
 import { completeEntryAction, confirmEntryAction, createCourtEventAction, deleteCourtEventAction, deleteEntryAction, submitEntryAction } from "../actions";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +24,7 @@ export default async function DocketDetailPage({ params }: { params: Promise<{ i
   const entry = await db.docketEntry.findFirst({
     where: { id, matter: { organizationId: ctx.user.organizationId } },
     include: {
-      matter: { select: { id: true, reference: true, title: true } },
+      matter: { select: { id: true, reference: true, title: true, classification: true } },
       rule: true,
       confirmedBy: { select: { name: true } },
       courtEvents: { orderBy: { startsAt: "asc" } },
@@ -41,6 +41,12 @@ export default async function DocketDetailPage({ params }: { params: Promise<{ i
   const isLawyer = ctx.user.roles.some((r) => ["Lawyer", "Firm Owner", "Managing Partner"].includes(r));
   const calc = (entry.calculation ?? {}) as { steps?: string[]; holidaysSkipped?: { date: string; name: string }[]; deemed?: string | null; citation?: string | null; ruleVersion?: string | null; demo?: boolean };
   const reminders = remindersFor(entry.dueAt);
+  // Non-applicable engine row (Dec 7 follow-up round 2): a stored
+  // civil-procedure / limitation row on a non-litigation matter. The
+  // record stays visible for audit, but it is not a real deadline for
+  // this matter — no submit / confirm / complete from this page, and
+  // the server actions refuse those transitions too.
+  const nonApplicable = !isApplicableDocketEntry(entry, entry.matter.classification);
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const isOverdue = entry.status !== "completed" && entry.dueAt < today;
 
@@ -64,10 +70,41 @@ export default async function DocketDetailPage({ params }: { params: Promise<{ i
         </div>
       </div>
 
+      {/* Non-applicable engine row: plain-words notice, kept as a record. */}
+      {nonApplicable && (
+        <div className="mb-6">
+          <Callout>
+            <strong>This deadline does not apply to this matter&apos;s area.</strong> It is a civil-procedure
+            deadline that was stored before the deadline rules were corrected, and this matter
+            ({entry.matter.classification}) has no civil-procedure clock. It is kept here only as a
+            record — it is not a real deadline, it will not escalate, and it cannot be submitted,
+            confirmed or completed. A lawyer can delete it if it was created in error.
+          </Callout>
+        </div>
+      )}
+
       {/* The confirm flow (G3). */}
       {canWrite && entry.status !== "completed" && (
         <Card className="mb-6">
           <h2>What happens next</h2>
+          {nonApplicable ? (
+            <>
+              <p className="mb-3 text-[15px]">
+                No action is available for this deadline — it does not apply to this matter&apos;s area
+                and is kept only as a record.
+              </p>
+              {/* Deleting a stale row is legitimate cleanup, so Delete stays
+                  available for suggested / pending-confirmation rows. */}
+              {(entry.status === "suggested" || entry.status === "pending-confirmation") && (
+                <div className="flex flex-wrap gap-2">
+                  <ActionForm action={deleteEntryAction} submitLabel="Delete">
+                    <input type="hidden" name="entryId" value={entry.id} />
+                  </ActionForm>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
           {entry.status === "suggested" && (
             <p className="mb-3 text-[15px]">
               This deadline is <strong>suggested</strong> — it is not consequential yet. Submit it, then a lawyer
@@ -109,6 +146,8 @@ export default async function DocketDetailPage({ params }: { params: Promise<{ i
               </ActionForm>
             )}
           </div>
+            </>
+          )}
         </Card>
       )}
 
@@ -146,9 +185,11 @@ export default async function DocketDetailPage({ params }: { params: Promise<{ i
           ))}
         </ul>
         <p className="text-[15px]">
-          {entry.status === "confirmed" && isOverdue
-            ? "This confirmed deadline is overdue — the responsible lawyer has been notified (escalation)."
-            : "If a confirmed deadline passes uncompleted, the responsible lawyer is notified automatically."}
+          {nonApplicable
+            ? "This deadline does not apply to this matter's area, so it will not escalate — it is kept only as a record."
+            : entry.status === "confirmed" && isOverdue
+              ? "This confirmed deadline is overdue — the responsible lawyer has been notified (escalation)."
+              : "If a confirmed deadline passes uncompleted, the responsible lawyer is notified automatically."}
         </p>
       </Card>
 

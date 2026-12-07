@@ -7,6 +7,7 @@ import { fmtDateLong } from "@/lib/access";
 import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { visibleMattersWhere } from "@/lib/access";
+import { isApplicableDocketEntry } from "@/lib/services/docket";
 
 export const dynamic = "force-dynamic";
 
@@ -49,10 +50,13 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
     end = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 1);
   }
 
-  const [entries, events] = await Promise.all([
+  const [allEntries, events] = await Promise.all([
     db.docketEntry.findMany({
       where: { matter: visibleMattersWhere(actor), dueAt: { gte: start, lt: end }, status: { not: "completed" } },
-      include: { matter: { select: { id: true, reference: true, title: true } } },
+      include: {
+        matter: { select: { id: true, reference: true, title: true, classification: true } },
+        rule: { select: { firmRule: true } },
+      },
       orderBy: { dueAt: "asc" },
     }),
     db.courtEvent.findMany({
@@ -61,6 +65,16 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
       orderBy: { startsAt: "asc" },
     }),
   ]);
+
+  // Read-time applicability filter (Dec 7 follow-up round 2): the hosted
+  // database still holds stale civil-procedure + limitation rows the old
+  // seed wrote for non-litigation matters — hide them here, exactly as
+  // the matter-detail and docket-list pages do, BEFORE the header count
+  // and before any day is rendered, so the count matches what is shown.
+  // Per-entry classification: the calendar spans matters of many areas,
+  // so each row is checked against its own matter (unlike the
+  // single-matter pages, which pass one classification for the list).
+  const entries = allEntries.filter((e) => isApplicableDocketEntry(e, e.matter.classification));
 
   const byDay = new Map<string, { entries: typeof entries; events: typeof events }>();
   const put = (day: string, kind: "entries" | "events", item: never) => {

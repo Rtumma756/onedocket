@@ -20,7 +20,7 @@ import { firmTotals } from "../src/lib/engines/finance";
 import { loadFirmProof } from "../src/lib/firm";
 import { countMatterAuditEvents, writeAuditEvent } from "../src/lib/audit";
 import { visibleMattersWhere } from "../src/lib/access";
-import { filterApplicableDocketEntries } from "../src/lib/services/docket";
+import { completeDocketEntry, confirmDocketEntry, filterApplicableDocketEntries, isApplicableDocketEntry, submitDocketEntry } from "../src/lib/services/docket";
 import { signIn, getSessionContext, generateMfaSecret, verifyTotp, enrolMfa, verifyMfa } from "../src/lib/auth";
 import { assignRoleToUser, revokeRoleFromUser } from "../src/lib/admin";
 
@@ -249,6 +249,70 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
       expect(rows).toHaveLength(5);
       const visible = filterApplicableDocketEntries(rows, "Corporate").slice(0, 6);
       expect(visible.map((e) => e.title)).toEqual(["Firm rule: internal file review"]);
+    } finally {
+      await db!.docketEntry.deleteMany({ where: { id: { in: staleIds } } });
+    }
+  });
+
+  it("calendar replay: the per-entry filter hides the stale Dec/Jan rows and the count matches what is shown", async () => {
+    // BUG-1 (QA round 2): the calendar queried docketEntry with no
+    // applicability filter, so the stale Nguyen rows (due Dec/Jan, inside
+    // the default month view) rendered there. Replay the calendar
+    // page's exact query shape — matter classification + rule firmRule,
+    // filtered per entry against its own matter — and assert the header
+    // count (filtered length) is 1, not the unfiltered 5.
+    const nguyenId = seedUuid("m-nguyen");
+    const civilRule = await db!.deadlineRule.findFirst({ where: { jurisdiction: "ON", lineId: "on-defence" } });
+    expect(civilRule).not.toBeNull();
+    const staleIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    try {
+      await db!.docketEntry.createMany({
+        data: [
+          { id: staleIds[0], matterId: nguyenId, title: "Limitation period — basic 2 years from discovery", type: "limitation", dueAt: new Date("2026-12-14"), source: "limitation", ruleId: null, status: "suggested", critical: true, clientVisible: false },
+          { id: staleIds[1], matterId: nguyenId, title: "Serve statement of defence", type: "procedural", dueAt: new Date("2026-12-22"), source: "chart", ruleId: civilRule!.id, status: "confirmed", critical: false, clientVisible: false },
+          { id: staleIds[2], matterId: nguyenId, title: "Serve reply", type: "procedural", dueAt: new Date("2027-01-04"), source: "chart", ruleId: civilRule!.id, status: "confirmed", critical: false, clientVisible: false },
+          { id: staleIds[3], matterId: nguyenId, title: "Serve affidavit of documents", type: "procedural", dueAt: new Date("2027-01-14"), source: "chart", ruleId: civilRule!.id, status: "confirmed", critical: false, clientVisible: false },
+        ],
+      });
+      const rows = await db!.docketEntry.findMany({
+        where: { matterId: nguyenId },
+        include: {
+          matter: { select: { id: true, reference: true, title: true, classification: true } },
+          rule: { select: { firmRule: true } },
+        },
+        orderBy: { dueAt: "asc" },
+      });
+      expect(rows).toHaveLength(5);
+      const shown = rows.filter((e) => isApplicableDocketEntry(e, e.matter.classification));
+      expect(shown.map((e) => e.title)).toEqual(["Firm rule: internal file review"]);
+      expect(shown.length).toBe(1);
+    } finally {
+      await db!.docketEntry.deleteMany({ where: { id: { in: staleIds } } });
+    }
+  });
+
+  it("stale rows cannot be submitted, confirmed or completed — the server guard refuses them (BUG-2)", async () => {
+    // The detail page hides the actions, but a crafted form post must
+    // not be able to activate a stale row either. Delete stays allowed
+    // (removing a stale row is legitimate cleanup) — not asserted here.
+    const nguyenId = seedUuid("m-nguyen");
+    const owner = { userId: seedUuid("u-whitfield"), organizationId: SEED_ORG.id, roles: ["Firm Owner"] };
+    const civilRule = await db!.deadlineRule.findFirst({ where: { jurisdiction: "ON", lineId: "on-defence" } });
+    expect(civilRule).not.toBeNull();
+    const staleIds = [randomUUID(), randomUUID()];
+    try {
+      await db!.docketEntry.createMany({
+        data: [
+          { id: staleIds[0], matterId: nguyenId, title: "Limitation period — basic 2 years from discovery", type: "limitation", dueAt: new Date("2026-12-14"), source: "limitation", ruleId: null, status: "suggested", critical: true, clientVisible: false },
+          { id: staleIds[1], matterId: nguyenId, title: "Serve statement of defence", type: "procedural", dueAt: new Date("2026-12-22"), source: "chart", ruleId: civilRule!.id, status: "confirmed", critical: false, clientVisible: false },
+        ],
+      });
+      await expect(submitDocketEntry(db!, owner, staleIds[0])).rejects.toThrow(/does not apply to this matter's area/);
+      await expect(confirmDocketEntry(db!, owner, staleIds[0])).rejects.toThrow(/does not apply to this matter's area/);
+      await expect(completeDocketEntry(db!, owner, staleIds[1])).rejects.toThrow(/does not apply to this matter's area/);
+      // The rows are untouched by the refused transitions.
+      const after = await db!.docketEntry.findMany({ where: { id: { in: staleIds } }, select: { status: true } });
+      expect(after.map((r) => r.status).sort()).toEqual(["confirmed", "suggested"]);
     } finally {
       await db!.docketEntry.deleteMany({ where: { id: { in: staleIds } } });
     }
