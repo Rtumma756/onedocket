@@ -29,6 +29,15 @@
 // Usage (DATABASE_URL must point at the hosted database; never print it):
 //   npx tsx scripts/fix-nonlitigation-deadlines.ts          # dry run
 //   npx tsx scripts/fix-nonlitigation-deadlines.ts --apply  # write
+// NOTE (Dec 7 follow-up round): the Dec 7 --apply run of this script
+// corrected only the LOCAL database. The hosted Supabase DATABASE_URL
+// is not stored anywhere in this environment, so this script could
+// never reach the hosted rows — the live UAT still showed the 5 stale
+// deadlines on Nguyen afterwards. The durable fix is the read-time
+// filter (isApplicableDocketEntry in src/lib/services/docket.ts),
+// which hides stale rows on every read path regardless of what the
+// database holds. This script remains valid for anyone WITH hosted
+// access who wants the rows actually deleted.
 import { PrismaClient } from "@prisma/client";
 import { buildChart, iso } from "../src/lib/engines/rules.js";
 

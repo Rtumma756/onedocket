@@ -26,6 +26,52 @@ export function remindersFor(dueAt: Date): { daysBefore: number; at: Date }[] {
   }));
 }
 
+// ---------- Read-time applicability filter (Dec 7 follow-up round) ----------
+// WHY THIS EXISTS: the hosted database was seeded by the OLD engine,
+// which gave every ON matter the full civil-procedure chart plus a
+// 2-year limitation period — including Corporate / Real estate /
+// Family matters, where no civil-procedure clock runs. The engine fix
+// (rules.ts) stops GENERATING those lines, and the data-correction
+// script (scripts/fix-nonlitigation-deadlines.ts) deletes the stored
+// rows — but it ran against the LOCAL database only (no hosted
+// DATABASE_URL exists in this environment), so the hosted rows stayed
+// live and the matter-detail page kept showing them: it renders STORED
+// DocketEntry rows, never a computed chart. Deleting rows is therefore
+// not a reliable fix from here; instead every read path hides stored
+// engine rows that do not apply to the matter's classification, so the
+// fix holds regardless of stale rows in the database.
+//
+// Predicate (mirrors the correction script exactly): for a
+// non-litigation matter, drop limitation rows and any chart/trigger
+// row whose linked rule is not a firm rule. Manual entries are always
+// kept — a lawyer deliberately added them. Entries with no linked
+// rule (ruleId null) are kept, as the script keeps them. Litigation
+// and unknown / unclassified matters keep everything (the engine
+// default: an unknown area never silently loses deadlines).
+// Callers MUST include the linked rule's firmRule flag.
+export interface ApplicableDocketEntryInput {
+  source: string;
+  ruleId: string | null;
+  rule?: { firmRule: boolean } | null;
+}
+
+export function isApplicableDocketEntry(
+  entry: ApplicableDocketEntryInput,
+  classification: string | null | undefined,
+): boolean {
+  if (isLitigationClassification(classification)) return true;
+  if (entry.source === "limitation") return false;
+  if (entry.ruleId !== null && entry.rule?.firmRule !== true) return false;
+  return true;
+}
+
+export function filterApplicableDocketEntries<T extends ApplicableDocketEntryInput>(
+  entries: readonly T[],
+  classification: string | null | undefined,
+): T[] {
+  return entries.filter((e) => isApplicableDocketEntry(e, classification));
+}
+
 function isLawyerRole(actor: Actor): boolean {
   return actor.roles.some((r) => ["Lawyer", "Firm Owner", "Managing Partner"].includes(r));
 }
@@ -310,10 +356,16 @@ export async function escalateOverdueEntries(db: Db, actor: Actor): Promise<numb
       dueAt: { lt: now },
       matter: visibleMattersWhere(actor),
     },
-    include: { matter: { select: { id: true, responsibleLawyerId: true, title: true, reference: true } } },
+    include: {
+      matter: { select: { id: true, responsibleLawyerId: true, title: true, reference: true, classification: true } },
+      rule: { select: { firmRule: true } },
+    },
   });
+  // Stale engine rows for non-litigation matters must never escalate:
+  // they are not real deadlines (see filterApplicableDocketEntries).
+  const applicable = overdue.filter((e) => isApplicableDocketEntry(e, e.matter.classification));
   let created = 0;
-  for (const entry of overdue) {
+  for (const entry of applicable) {
     const lawyerId = entry.matter.responsibleLawyerId;
     if (!lawyerId) continue;
     const actionRef = `docket:${entry.id}:overdue`;

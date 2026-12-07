@@ -32,6 +32,23 @@ export async function writeAuditEvent(db: Db, input: AuditInput): Promise<void> 
   });
 }
 
+// Scoped audit-event count for the signed-in home page (Dec 7 follow-up
+// round, QA NIT-1): the org-wide count let a scoped user infer firm-wide
+// activity. Only events on matters the viewer can see are counted —
+// events on other matters, and events with no matter at all (e.g. the
+// seed.load event on the Organisation), are excluded. The caller passes
+// the viewer's visible matter ids (visibleMattersWhere), so the count
+// can never drift from what the viewer may actually open.
+export async function countMatterAuditEvents(
+  db: Db,
+  organizationId: string,
+  visibleMatterIds: string[],
+): Promise<number> {
+  return db.auditEvent.count({
+    where: { organizationId, entityType: "Matter", entityId: { in: visibleMatterIds } },
+  });
+}
+
 // CSV export of audit rows (for insurers / LawPRO etc.). Values are
 // quoted; the export is a view over the log, never an edit.
 export interface AuditRow {

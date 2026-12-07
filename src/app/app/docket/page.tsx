@@ -10,7 +10,7 @@ import { fmtDateLong } from "@/lib/access";
 import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { visibleMattersWhere } from "@/lib/access";
-import { escalateOverdueEntries } from "@/lib/services/docket";
+import { escalateOverdueEntries, isApplicableDocketEntry } from "@/lib/services/docket";
 
 export const dynamic = "force-dynamic";
 
@@ -36,11 +36,19 @@ export default async function DocketPage({ searchParams }: { searchParams: Promi
   const where: Record<string, unknown> = { matter: visibleMattersWhere(actor) };
   if (sp.status && sp.status !== "all") where.status = sp.status;
   if (sp.matterId) where.matterId = sp.matterId;
-  const entries = await db.docketEntry.findMany({
+  const allEntries = await db.docketEntry.findMany({
     where,
-    include: { matter: { select: { id: true, reference: true, title: true } }, rule: { select: { ruleSource: true } } },
+    include: {
+      matter: { select: { id: true, reference: true, title: true, classification: true } },
+      rule: { select: { ruleSource: true, firmRule: true } },
+    },
     orderBy: { dueAt: "asc" },
   });
+  // Read-time applicability filter (Dec 7 follow-up round): the hosted
+  // database still holds stale civil-procedure + limitation rows the old
+  // seed wrote for non-litigation matters — hide them here, exactly as
+  // the matter-detail page does, before any count is computed.
+  const entries = allEntries.filter((e) => isApplicableDocketEntry(e, e.matter.classification));
   const canWrite = hasPermission(ctx.user.roles, "docket", "write");
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const overdue = entries.filter((e) => e.status !== "completed" && e.dueAt < today);

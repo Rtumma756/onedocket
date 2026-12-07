@@ -12,12 +12,15 @@
 // UPDATE/DELETE, and the auth + MFA round-trip works.
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { authenticator } from "otplib";
 import { EXPECTED_SEED, SEED_ORG, seedUuid } from "../prisma/seed-data";
 import { firmTotals } from "../src/lib/engines/finance";
 import { loadFirmProof } from "../src/lib/firm";
-import { writeAuditEvent } from "../src/lib/audit";
+import { countMatterAuditEvents, writeAuditEvent } from "../src/lib/audit";
+import { visibleMattersWhere } from "../src/lib/access";
+import { filterApplicableDocketEntries } from "../src/lib/services/docket";
 import { signIn, getSessionContext, generateMfaSecret, verifyTotp, enrolMfa, verifyMfa } from "../src/lib/auth";
 import { assignRoleToUser, revokeRoleFromUser } from "../src/lib/admin";
 
@@ -216,6 +219,61 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
     if (!signedIn3.ok) throw new Error("third MFA sign-in failed");
     expect((await verifyMfa(db!, signedIn3.token, backup)).ok).toBe(false);
   }, 30_000);
+
+  it("stale hosted deadline rows for a non-litigation matter are hidden at read time — Nguyen shows only the firm-rule line", async () => {
+    // Reproduces the HOSTED state the Dec 7 UAT saw: the old seed wrote
+    // the full ON chart + limitation for Nguyen (Corporate). The test
+    // database was seeded by the FIXED seed (1 row), so insert the 4
+    // stale rows the hosted database still holds, run the matter-detail
+    // page's exact query + filter, and assert only the firm-rule line
+    // survives. Rows are deleted afterwards so no other test sees them.
+    const nguyenId = seedUuid("m-nguyen");
+    const civilRule = await db!.deadlineRule.findFirst({ where: { jurisdiction: "ON", lineId: "on-defence" } });
+    expect(civilRule).not.toBeNull();
+    const staleIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const stale = [
+      { id: staleIds[0], title: "Limitation period — basic 2 years from discovery", type: "limitation", dueAt: new Date("2026-12-14"), source: "limitation", ruleId: null, status: "suggested", critical: true },
+      { id: staleIds[1], title: "Serve statement of defence", type: "procedural", dueAt: new Date("2026-12-22"), source: "chart", ruleId: civilRule!.id, status: "confirmed", critical: false },
+      { id: staleIds[2], title: "Serve reply", type: "procedural", dueAt: new Date("2027-01-04"), source: "chart", ruleId: civilRule!.id, status: "confirmed", critical: false },
+      { id: staleIds[3], title: "Serve affidavit of documents", type: "procedural", dueAt: new Date("2027-01-14"), source: "chart", ruleId: civilRule!.id, status: "confirmed", critical: false },
+    ];
+    try {
+      await db!.docketEntry.createMany({
+        data: stale.map((s) => ({ ...s, matterId: nguyenId, clientVisible: false })),
+      });
+      const rows = await db!.docketEntry.findMany({
+        where: { matterId: nguyenId },
+        include: { rule: { select: { firmRule: true } } },
+        orderBy: { dueAt: "asc" },
+      });
+      expect(rows).toHaveLength(5);
+      const visible = filterApplicableDocketEntries(rows, "Corporate").slice(0, 6);
+      expect(visible.map((e) => e.title)).toEqual(["Firm rule: internal file review"]);
+    } finally {
+      await db!.docketEntry.deleteMany({ where: { id: { in: staleIds } } });
+    }
+  });
+
+  it("home audit count is scoped to the viewer — Patel counts only events on her matters", async () => {
+    // Patel sees exactly one matter (Nguyen). Events on other matters
+    // and events with no matter must not leak into her count.
+    const patel = { userId: seedUuid("u-patel"), organizationId: SEED_ORG.id, roles: ["Paralegal"] };
+    const visible = await db!.matter.findMany({ where: visibleMattersWhere(patel), select: { id: true } });
+    expect(visible.map((m) => m.id)).toEqual([seedUuid("m-nguyen")]);
+    const other = await db!.matter.findFirst({
+      where: { organizationId: SEED_ORG.id, id: { not: seedUuid("m-nguyen") } },
+      select: { id: true },
+    });
+    expect(other).not.toBeNull();
+    const baseline = await countMatterAuditEvents(db!, SEED_ORG.id, visible.map((m) => m.id));
+    await writeAuditEvent(db!, { organizationId: SEED_ORG.id, actorId: patel.userId, action: "test.visible", entityType: "Matter", entityId: seedUuid("m-nguyen") });
+    await writeAuditEvent(db!, { organizationId: SEED_ORG.id, actorId: patel.userId, action: "test.hidden", entityType: "Matter", entityId: other!.id });
+    await writeAuditEvent(db!, { organizationId: SEED_ORG.id, actorId: patel.userId, action: "test.org", entityType: "Organization", entityId: SEED_ORG.id });
+    expect(await countMatterAuditEvents(db!, SEED_ORG.id, visible.map((m) => m.id))).toBe(baseline + 1);
+    // The org-wide count is strictly larger — the scoped count hides it.
+    const orgWide = await db!.auditEvent.count({ where: { organizationId: SEED_ORG.id } });
+    expect(orgWide).toBeGreaterThan(baseline + 1);
+  });
 
   it("role changes are Firm-Owner-only and audit-logged", async () => {
     const owner = await db!.user.findFirst({ where: { email: "tremblay@harbourlaw.example" } });

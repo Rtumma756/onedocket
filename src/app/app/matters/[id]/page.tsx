@@ -8,6 +8,7 @@ import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { matterFinance } from "@/lib/engines/finance";
 import { fmtDateLong, matterAccessOrNull, visibleMattersWhere } from "@/lib/access";
+import { filterApplicableDocketEntries } from "@/lib/services/docket";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Avatar, Callout, Card, EmptyState, Field, Pill, StatCard, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
@@ -50,7 +51,6 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
       client: true,
       responsibleLawyer: { select: { id: true, name: true, email: true } },
       participants: { include: { user: { select: { name: true } } } },
-      docketEntries: { orderBy: { dueAt: "asc" }, take: 6 },
       tasks: { where: { status: "Open" }, orderBy: { dueAt: "asc" }, take: 6 },
       documents: { orderBy: { updatedAt: "desc" }, take: 6 },
       timeEntries: { orderBy: { date: "desc" }, take: 6, include: { user: { select: { name: true } } } },
@@ -60,6 +60,20 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
   if (!matter) notFound();
   const canWrite = hasPermission(ctx.user.roles, "matters", "write");
   const isLawyer = ctx.user.roles.some((r) => ["Lawyer", "Firm Owner", "Managing Partner"].includes(r));
+
+  // Deadlines are fetched separately from the matter include and filtered
+  // at read time (filterApplicableDocketEntries): the hosted database
+  // still holds stale civil-procedure + limitation rows the old seed
+  // wrote for non-litigation matters, and the correction script could
+  // only reach the local database. The filter runs BEFORE the take-6
+  // slice — filtering an already-truncated include could drop the
+  // firm-rule line behind stale rows.
+  const allDocketEntries = await db.docketEntry.findMany({
+    where: { matterId: matter.id },
+    include: { rule: { select: { firmRule: true } } },
+    orderBy: { dueAt: "asc" },
+  });
+  const docketEntries = filterApplicableDocketEntries(allDocketEntries, matter.classification).slice(0, 6);
 
   // Finance from the one ledger (engine, never stored figures).
   const [entries, invoices, trustTx] = await Promise.all([
@@ -141,12 +155,12 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
         {/* Docket */}
         <Card>
           <h2>Deadlines</h2>
-          {matter.docketEntries.length === 0 ? (
+          {docketEntries.length === 0 ? (
             <EmptyState title="No deadlines yet" body="Add a deadline from a rule or by hand — it starts as suggested until a lawyer confirms it." action={<Link href={`/app/docket/new?matterId=${matter.id}`}><Button>Add a deadline</Button></Link>} />
           ) : (
             <>
               <ul className="divide-y divide-[#d9dee6]">
-                {matter.docketEntries.map((d) => (
+                {docketEntries.map((d) => (
                   <li key={d.id} className="flex items-start justify-between gap-2 py-2">
                     <div>
                       <Link href={`/app/docket/${d.id}`} className="font-semibold">{d.title}</Link>

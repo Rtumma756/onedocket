@@ -6,8 +6,9 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { loadFirmProof } from "@/lib/firm";
+import { countMatterAuditEvents } from "@/lib/audit";
 import { visibleMattersWhere } from "@/lib/access";
-import { fmtMoneyWhole } from "@/lib/utils";
+import { fmtMoneyWhole, plural } from "@/lib/utils";
 import { Button, Callout, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 
 export const dynamic = "force-dynamic";
@@ -38,11 +39,19 @@ export default async function AppHome() {
   // (BUG 8); the StatCards above it were org-wide, which is the
   // inconsistency this round fixes.
   const actor = { userId: user.id, organizationId: user.organizationId, roles: user.roles };
-  const [matterCount, auditCount, proof] = await Promise.all([
+  const [matterCount, proof, visibleMatters] = await Promise.all([
     db.matter.count({ where: visibleMattersWhere(actor) }),
-    db.auditEvent.count({ where: { organizationId: user.organizationId } }),
     loadFirmProof(user.organizationId, actor),
+    db.matter.findMany({ where: visibleMattersWhere(actor), select: { id: true } }),
   ]);
+  // NIT-1 (Dec 7 follow-up round): the audit count is scoped to the
+  // viewer — only events on matters they can see. The old org-wide
+  // count let a scoped user infer firm-wide activity.
+  const auditCount = await countMatterAuditEvents(
+    db,
+    user.organizationId,
+    visibleMatters.map((m) => m.id),
+  );
   const matters = await db.matter.findMany({
     where: visibleMattersWhere(actor),
     orderBy: { createdAt: "asc" },
@@ -102,7 +111,7 @@ export default async function AppHome() {
       <Card>
         <h2>Matters</h2>
         <p className="text-[13px] text-[#5b6577]">
-          {matterCount} matters · {auditCount} audit events recorded · Data from the database, just now.
+          {plural(matterCount, "matter")} · {plural(auditCount, "audit event")} on your matters · Data from the database, just now.
         </p>
         {matters.length === 0 ? (
           <EmptyState title="No matters yet" body="Open your first matter to get started." />
