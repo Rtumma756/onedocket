@@ -1,0 +1,86 @@
+/* OneDocket Phase 4d — react-big-calendar overrides, design-system
+   tokens only (navy #1b2a4a, accent #1d4ed8, neutrals). No gradients,
+   no decorative shadows. The library's own toolbar is off
+   (toolbar={false}) — the app renders the single toolbar row. */
+.rbc-calendar {
+  font-family: inherit;
+  font-size: 15px;
+  color: #1a2233;
+  background: #fff;
+  border: 1px solid #d9dee6;
+  border-radius: 8px;
+}
+
+.rbc-header {
+  font-size: 13px;
+  font-weight: 600;
+  color: #5b6577;
+  border-bottom: 1px solid #d9dee6;
+  padding: 8px 4px;
+}
+
+.rbc-month-view,
+.rbc-time-view {
+  border: none;
+}
+
+.rbc-month-row,
+.rbc-time-content,
+.rbc-time-header-content,
+.rbc-day-slot .rbc-time-slot,
+.rbc-timeslot-group {
+  border-color: #eef1f6;
+}
+
+.rbc-today {
+  background-color: #f6f8fd;
+}
+
+.rbc-off-range-bg {
+  background-color: #f2f4f7;
+}
+
+.rbc-date-cell {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 6px;
+}
+
+.rbc-date-cell.rbc-now {
+  color: #1d4ed8;
+}
+
+.rbc-event {
+  font-size: 12px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.rbc-event:focus {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 1px;
+}
+
+.rbc-selected {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 1px;
+}
+
+.rbc-current-time-indicator {
+  background-color: #1d4ed8;
+  height: 2px;
+}
+
+.rbc-time-gutter .rbc-timeslot-group {
+  font-size: 12px;
+  color: #5b6577;
+}
+
+.rbc-allday-cell {
+  border-bottom: 1px solid #d9dee6;
+}
+
+.rbc-slot-selection {
+  background-color: rgba(29, 78, 216, 0.15);
+  border: 1px solid #1d4ed8;
+}

@@ -41,6 +41,7 @@
 // Dates are relative to the seed date (d(offset)), like both source
 // seeds, so the seed never goes stale.
 import { buildChart, buildLimitation, isLitigationClassification, iso, addCalDays } from "../src/lib/engines/rules.js";
+import { wallTimeToUtc } from "../src/lib/timezone.js";
 import type { TimeEntryLike, TrustTransactionLike } from "../src/lib/engines/finance.js";
 
 // Deterministic UUID v5 (SHA-1) for a seed id. The Prisma schema stores
@@ -90,6 +91,21 @@ export const SEED_USERS = [
 
 function d(offset: number): string {
   return iso(addCalDays(new Date(), offset));
+}
+
+/** Wall time in the org zone, `offset` days from the seed date, as the
+ *  UTC instant to store (Phase 4d seed activities). */
+function w(offset: number, time: string): string {
+  return wallTimeToUtc(`${d(offset)}T${time}`, SEED_ORG.timezone).toISOString();
+}
+
+/** Weekday (SU/MO/…) of a seed date in the org zone — for the weekly
+ *  recurrence rule, which must name the weekday the series starts on. */
+function weekdayName(offset: number): string {
+  const days = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+  const wd = new Intl.DateTimeFormat("en-US", { timeZone: SEED_ORG.timezone, weekday: "short" })
+    .format(new Date(`${d(offset)}T12:00:00Z`));
+  return days[["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(wd)];
 }
 
 export interface SeedMatter {
@@ -168,6 +184,22 @@ export interface CanonicalSeed {
     clientVisible: boolean;
     calculation: unknown;
     discoveryDate: string | null;
+  }[];
+  // Phase 4d — seeded time blocks (one of each shape the acceptance
+  // list needs: 30-min call, 3-hour drafting, all-day prep, 3-day
+  // trial, court appearance, weekly recurring review). Dates are
+  // relative to the seed date, so they always land in the coming week.
+  calendarActivities: {
+    id: string;
+    matterId: string;
+    title: string;
+    startsAt: string;
+    endsAt: string;
+    allDay: boolean;
+    category: string;
+    description: string | null;
+    assigneeId: string | null;
+    recurrenceRule: string | null;
   }[];
 }
 
@@ -413,6 +445,46 @@ export function buildCanonicalSeed(): CanonicalSeed {
     discoveryDate: null,
   });
 
+  // Phase 4d — seeded calendar activities (see the interface comment).
+  const calendarActivities = [
+    {
+      id: seedUuid("ca-call-chen"), matterId: seedUuid("m-chen"),
+      title: "Client call — Mei Chen", startsAt: w(1, "10:00"), endsAt: w(1, "10:30"),
+      allDay: false, category: "meeting", description: "Update on the defence and affidavit timing.",
+      assigneeId: seedUuid("u-tremblay"), recurrenceRule: null,
+    },
+    {
+      id: seedUuid("ca-draft-chen"), matterId: seedUuid("m-chen"),
+      title: "Draft motion record", startsAt: w(2, "10:00"), endsAt: w(2, "13:00"),
+      allDay: false, category: "drafting", description: "Summary judgment motion record.",
+      assigneeId: seedUuid("u-tremblay"), recurrenceRule: null,
+    },
+    {
+      id: seedUuid("ca-court-chen"), matterId: seedUuid("m-chen"),
+      title: "Case conference — Ontario Superior Court", startsAt: w(4, "09:30"), endsAt: w(4, "11:00"),
+      allDay: false, category: "court", description: "Case conference, file CV-26-00147.",
+      assigneeId: seedUuid("u-tremblay"), recurrenceRule: null,
+    },
+    {
+      id: seedUuid("ca-prep-singh"), matterId: seedUuid("m-singh"),
+      title: "Trial preparation", startsAt: w(3, "00:00"), endsAt: w(4, "00:00"),
+      allDay: true, category: "internal", description: "Full day of trial prep — no calls.",
+      assigneeId: seedUuid("u-tremblay"), recurrenceRule: null,
+    },
+    {
+      id: seedUuid("ca-trial-patel"), matterId: seedUuid("m-patel"),
+      title: "Trial — Patel v. Meridian", startsAt: w(7, "09:00"), endsAt: w(9, "16:00"),
+      allDay: false, category: "court", description: "Three consecutive days in court.",
+      assigneeId: seedUuid("u-roy"), recurrenceRule: null,
+    },
+    {
+      id: seedUuid("ca-review-chen"), matterId: seedUuid("m-chen"),
+      title: "Weekly file review", startsAt: w(1, "15:00"), endsAt: w(1, "16:00"),
+      allDay: false, category: "meeting", description: "Weekly review of the Chen file.",
+      assigneeId: seedUuid("u-tremblay"), recurrenceRule: `FREQ=WEEKLY;BYDAY=${weekdayName(1)}`,
+    },
+  ];
+
   return {
     organization: SEED_ORG,
     users: SEED_USERS,
@@ -425,6 +497,7 @@ export function buildCanonicalSeed(): CanonicalSeed {
     payments,
     trustTx,
     deadlines,
+    calendarActivities,
   };
 }
 
@@ -433,6 +506,7 @@ export function buildCanonicalSeed(): CanonicalSeed {
 export const EXPECTED_SEED = {
   matters: 6,
   users: 7,
+  calendarActivities: 6,
   billed: 29200,
   unbilled: 6650,
   totalWorkValue: 35850,

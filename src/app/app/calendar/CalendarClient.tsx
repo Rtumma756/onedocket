@@ -1,0 +1,832 @@
+// OneDocket Phase 4d — Advanced Docketing Calendar (client).
+// react-big-calendar (MIT) time grid: Day / Work week / Week / Month,
+// click-to-schedule + drag-to-select, drag-to-move + resize (desktop
+// only), category-coloured blocks, deadlines shown read-only in amber.
+// Below 600px the time grid is hidden and an agenda list takes over
+// (tap-to-schedule, no drag — touch drag is poor and the grid is
+// unusable at 390px). Times render in the browser's local zone, which
+// for the demo firm is the org zone (America/Toronto); the server
+// stores UTC instants and interprets every submitted wall time in the
+// org zone, never the browser's.
+//
+// The scheduling panel calls the server actions directly (not through
+// ActionForm): it needs the returned ActionState — including conflict
+// warnings — to show them and offer "Save anyway".
+"use client";
+
+import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Calendar, dateFnsLocalizer, type View } from "react-big-calendar";
+import withDragAndDrop, { type EventInteractionArgs } from "react-big-calendar/lib/addons/dragAndDrop";
+import { format, parse, startOfWeek, getDay } from "date-fns";
+import { enCA } from "date-fns/locale";
+import { DndProvider } from "react-dnd";
+import { HTML5Backend } from "react-dnd-html5-backend";
+import { Button, Callout, Field, Input, Pill, Textarea } from "@/components/ui/primitives";
+import { CATEGORY_META, formatDuration, type ActivityCategory } from "@/lib/services/calendar";
+import { utcToWallDate, utcToWallTime } from "@/lib/timezone";
+import type { ActionState } from "@/lib/action-helpers";
+// NOTE: action-helpers is imported as a TYPE only. A runtime import
+// would bundle src/lib/session.ts (next/headers) into this client
+// component and break the build — the initial action state below is
+// an inline literal, not the module's INITIAL_STATE, for that reason.
+const INITIAL_ACTION_STATE: ActionState = { ok: false };
+import {
+  cancelActivityAction, completeActivityAction, createActivityAction, deleteActivityAction,
+  duplicateActivityAction, moveActivityAction, updateActivityAction,
+} from "./actions";
+import "react-big-calendar/lib/css/react-big-calendar.css";
+import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
+import "./calendar.css";
+
+const locales = { "en-CA": enCA };
+const localizer = dateFnsLocalizer({ format, parse, startOfWeek, getDay, locales });
+const DnDCalendar = withDragAndDrop<CalEvent, object>(Calendar);
+
+export interface CalendarEventInput {
+  id: string; // occurrence id (base id for a plain activity, base@date for a recurrence)
+  baseId: string;
+  title: string;
+  start: string; // ISO instant
+  end: string; // ISO instant
+  allDay: boolean;
+  category: string;
+  status: string;
+  matterId: string | null;
+  matterReference: string | null;
+  matterTitle: string | null;
+  assigneeId: string | null;
+  assigneeName: string | null;
+  description: string | null;
+  recurrenceRule: string | null;
+  isDeadline?: boolean;
+  docketId?: string;
+  /** Read-only block (deadline, court event): shown on the grid, never
+   *  draggable, never editable here — it belongs to another flow. */
+  readOnly?: boolean;
+}
+
+export interface CalendarMatterOption {
+  id: string;
+  reference: string;
+  title: string;
+}
+
+export interface CalendarUserOption {
+  id: string;
+  name: string;
+}
+
+interface CalEvent {
+  id: string;
+  title: string;
+  start: Date;
+  end: Date;
+  allDay: boolean;
+  resource: CalendarEventInput;
+}
+
+type PanelState =
+  | { mode: "create"; start: Date; end: Date; allDay: boolean }
+  | { mode: "edit"; activity: CalendarEventInput }
+  | null;
+
+const VIEW_LABELS: { view: View; label: string }[] = [
+  { view: "day", label: "Day" },
+  { view: "work_week", label: "Work week" },
+  { view: "week", label: "Week" },
+  { view: "month", label: "Month" },
+];
+
+function isoDay(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function toDateInput(d: Date): string {
+  return isoDay(d);
+}
+
+function toTimeInput(d: Date): string {
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function fmtTime(d: Date): string {
+  return d.toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit" });
+}
+
+function fmtDay(d: Date): string {
+  return d.toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric" });
+}
+
+/** Event block: title + time + matter ref + assignee, with the
+ *  category label — never colour alone. */
+function EventBlock({ event }: { event: CalEvent }) {
+  const r = event.resource;
+  if (r.isDeadline) {
+    return (
+      <div className="px-1 py-0.5 text-[12px] leading-tight">
+        <div className="truncate font-semibold">Deadline: {event.title}</div>
+        <div className="truncate">{r.matterReference ?? ""}</div>
+      </div>
+    );
+  }
+  const meta = CATEGORY_META[(r.category as ActivityCategory) ?? "other"] ?? CATEGORY_META.other;
+  return (
+    <div className="px-1 py-0.5 text-[12px] leading-tight">
+      <div className="truncate font-semibold">{event.title}</div>
+      <div className="truncate">
+        {event.allDay ? "All day" : `${fmtTime(event.start)}–${fmtTime(event.end)}`}
+        {r.matterReference ? ` · ${r.matterReference}` : ""}
+      </div>
+      <div className="truncate">
+        {meta.label}
+        {r.assigneeName ? ` · ${r.assigneeName}` : ""}
+      </div>
+    </div>
+  );
+}
+
+export default function CalendarClient({
+  events: eventInputs,
+  matters,
+  users,
+  canWrite,
+  timezone,
+  view,
+  anchor,
+  matterFilter,
+}: {
+  events: CalendarEventInput[];
+  matters: CalendarMatterOption[];
+  users: CalendarUserOption[];
+  canWrite: boolean;
+  timezone: string;
+  view: View;
+  anchor: string; // YYYY-MM-DD
+  matterFilter: string;
+}) {
+  const router = useRouter();
+  const [panel, setPanel] = useState<PanelState>(null);
+  const [notice, setNotice] = useState<{ tone: "green" | "amber"; text: string } | null>(null);
+
+  const events = useMemo<CalEvent[]>(
+    () =>
+      eventInputs.map((e) => ({
+        id: e.id,
+        title: e.title,
+        start: new Date(e.start),
+        end: new Date(e.end),
+        allDay: e.allDay,
+        resource: e,
+      })),
+    [eventInputs],
+  );
+
+  const anchorDate = useMemo(() => new Date(`${anchor}T12:00:00`), [anchor]);
+
+  const go = (date: Date, v: View, matterId: string) => {
+    const params = new URLSearchParams({ view: v, date: isoDay(date) });
+    if (matterId) params.set("matterId", matterId);
+    router.push(`/app/calendar?${params.toString()}`);
+  };
+
+  const onSelectSlot = (slot: { start: Date; end: Date; slots: Date[]; action: "select" | "click" | "doubleClick" }) => {
+    if (!canWrite) return;
+    const { start, end } = slot;
+    // A midnight-to-midnight selection (month view, or a dragged
+    // all-day range) is an all-day block: the end date the user picked
+    // is the day before `end`.
+    const allDay = start.getHours() === 0 && start.getMinutes() === 0 && end.getHours() === 0 && end.getMinutes() === 0;
+    setPanel({ mode: "create", start, end, allDay });
+    setNotice(null);
+  };
+
+  const onSelectEvent = (event: CalEvent) => {
+    const r = event.resource;
+    if (r.isDeadline && r.docketId) {
+      router.push(`/app/docket/${r.docketId}`);
+      return;
+    }
+    if (r.readOnly) {
+      setNotice({
+        tone: "amber",
+        text: `“${r.title}” is a court event — it is created from the docket flow, not edited on the calendar.${r.description ? ` ${r.description}.` : ""}`,
+      });
+      return;
+    }
+    setPanel({ mode: "edit", activity: r });
+    setNotice(null);
+  };
+
+  const onEventDrop = async (args: EventInteractionArgs<CalEvent>) => {
+    if (!canWrite) return;
+    const r = args.event.resource;
+    if (r.isDeadline || r.readOnly || r.status !== "scheduled") return;
+    const res = await moveActivityAction(r.baseId, new Date(args.start).toISOString(), new Date(args.end).toISOString());
+    if (!res.ok) {
+      setNotice({ tone: "amber", text: res.error ?? "That move did not save — nothing was changed." });
+      return;
+    }
+    if (res.conflicts?.length) {
+      setNotice({ tone: "amber", text: `Moved — but ${res.conflicts.map((c) => c.message).join(" ")}` });
+    } else {
+      setNotice({ tone: "green", text: "Moved." });
+    }
+    router.refresh();
+  };
+
+  const onEventResize = async (args: EventInteractionArgs<CalEvent>) => {
+    if (!canWrite) return;
+    const r = args.event.resource;
+    if (r.isDeadline || r.readOnly || r.status !== "scheduled") return;
+    const res = await moveActivityAction(r.baseId, new Date(args.start).toISOString(), new Date(args.end).toISOString());
+    if (!res.ok) {
+      setNotice({ tone: "amber", text: res.error ?? "That resize did not save — nothing was changed." });
+      return;
+    }
+    if (res.conflicts?.length) {
+      setNotice({ tone: "amber", text: `Resized — but ${res.conflicts.map((c) => c.message).join(" ")}` });
+    } else {
+      setNotice({ tone: "green", text: "Resized." });
+    }
+    router.refresh();
+  };
+
+  const eventPropGetter = (event: CalEvent) => {
+    const r = event.resource;
+    if (r.isDeadline) {
+      return {
+        style: {
+          backgroundColor: "#fdf3d7",
+          color: "#8a5a00",
+          border: "1px dashed #e8cf8a",
+          borderRadius: 6,
+        },
+      };
+    }
+    const meta = CATEGORY_META[(r.category as ActivityCategory) ?? "other"] ?? CATEGORY_META.other;
+    return {
+      style: {
+        backgroundColor: meta.bg,
+        color: meta.text,
+        border: `1px solid ${meta.border}`,
+        borderRadius: 6,
+        opacity: r.status === "completed" ? 0.6 : 1,
+      },
+    };
+  };
+
+  const shift = (days: number) => {
+    const d = new Date(anchorDate);
+    d.setDate(d.getDate() + days);
+    go(d, view, matterFilter);
+  };
+  const stepDays = view === "month" ? 30 : view === "day" ? 1 : 7;
+
+  // Agenda (mobile): activities on the anchor day only. Read-only
+  // blocks (court events) are listed separately, never opened in the
+  // edit panel.
+  const dayEvents = useMemo(
+    () =>
+      events
+        .filter((e) => !e.resource.isDeadline && !e.resource.readOnly && isoDay(e.start) === anchor)
+        .sort((a, b) => a.start.getTime() - b.start.getTime()),
+    [events, anchor],
+  );
+  const dayDeadlines = useMemo(
+    () => events.filter((e) => e.resource.isDeadline && isoDay(e.start) === anchor),
+    [events, anchor],
+  );
+  const dayCourt = useMemo(
+    () => events.filter((e) => e.resource.readOnly && !e.resource.isDeadline && isoDay(e.start) === anchor),
+    [events, anchor],
+  );
+
+  return (
+    <div>
+      {/* Single toolbar row (declutter standard): nav + view switcher +
+          matter filter + schedule. Wraps on narrow screens. */}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <Button variant="secondary" type="button" onClick={() => shift(-stepDays)}>← Prev</Button>
+        <Button variant="secondary" type="button" onClick={() => go(new Date(), view, matterFilter)}>Today</Button>
+        <Button variant="secondary" type="button" onClick={() => shift(stepDays)}>Next →</Button>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Calendar view">
+          {VIEW_LABELS.map(({ view: v, label }) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => go(anchorDate, v, matterFilter)}
+              className={`rounded-full border px-3 py-1 text-[13px] font-medium ${view === v ? "border-[#1d4ed8] bg-[#1d4ed8] text-white" : "border-[#d9dee6] bg-white text-[#1a2233]"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <select
+          aria-label="Filter by matter"
+          value={matterFilter}
+          onChange={(e) => go(anchorDate, view, e.target.value)}
+          className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]"
+        >
+          <option value="">All matters</option>
+          {matters.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.reference} — {m.title}
+            </option>
+          ))}
+        </select>
+        {canWrite && (
+          <Button
+            type="button"
+            onClick={() => {
+              const start = new Date(anchorDate);
+              start.setHours(9, 0, 0, 0);
+              const end = new Date(start);
+              end.setHours(10, 0, 0, 0);
+              setPanel({ mode: "create", start, end, allDay: false });
+              setNotice(null);
+            }}
+          >
+            + Schedule
+          </Button>
+        )}
+      </div>
+
+      {notice && (
+        <div className="mb-4">
+          <Callout tone={notice.tone === "green" ? "green" : "amber"}>{notice.text}</Callout>
+        </div>
+      )}
+
+      <p className="mb-3 text-[13px] text-[#5b6577]">
+        Times shown in {timezone}. Deadlines appear in amber (read-only — a deadline's legal date never moves by drag).
+        {canWrite ? " Click an empty slot to schedule; drag an activity to move it, drag its bottom edge to resize." : ""}
+      </p>
+
+      {/* Desktop / tablet time grid. */}
+      <div className="hidden min-[600px]:block">
+        <DndProvider backend={HTML5Backend}>
+          <DnDCalendar
+            localizer={localizer}
+            culture="en-CA"
+            events={events}
+            view={view}
+            date={anchorDate}
+            onView={(v) => go(anchorDate, v, matterFilter)}
+            onNavigate={(d) => go(d, view, matterFilter)}
+            toolbar={false}
+            selectable={canWrite}
+            onSelectSlot={onSelectSlot}
+            onSelectEvent={onSelectEvent}
+            onEventDrop={onEventDrop}
+            onEventResize={onEventResize}
+            resizable={canWrite}
+            draggableAccessor={(event: CalEvent) =>
+              canWrite && !event.resource.isDeadline && !event.resource.readOnly && event.resource.status === "scheduled"
+            }
+            resizableAccessor={(event: CalEvent) =>
+              canWrite && !event.resource.isDeadline && !event.resource.readOnly && event.resource.status === "scheduled"
+            }
+            eventPropGetter={eventPropGetter}
+            components={{ event: EventBlock }}
+            views={["day", "work_week", "week", "month"]}
+            step={30}
+            timeslots={2}
+            min={new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate(), 0, 0, 0)}
+            max={new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate(), 23, 0, 0)}
+            scrollToTime={new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate(), 9, 0, 0)}
+            style={{ height: 720 }}
+          />
+        </DndProvider>
+      </div>
+
+      {/* Mobile agenda fallback (<600px): tap-to-schedule, no drag. */}
+      <div className="min-[600px]:hidden">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <Button variant="secondary" type="button" onClick={() => shift(-1)}>← Prev day</Button>
+          <span className="font-semibold">{fmtDay(anchorDate)}</span>
+          <Button variant="secondary" type="button" onClick={() => shift(1)}>Next day →</Button>
+        </div>
+        {dayEvents.length === 0 && dayDeadlines.length === 0 && dayCourt.length === 0 ? (
+          <p className="rounded-[8px] border border-dashed border-[#d9dee6] bg-white px-4 py-6 text-center text-[15px] text-[#5b6577]">
+            Nothing scheduled on {fmtDay(anchorDate)}.
+          </p>
+        ) : (
+          <ul className="divide-y divide-[#d9dee6] rounded-[8px] border border-[#d9dee6] bg-white">
+            {dayDeadlines.map((e) => (
+              <li key={e.id} className="px-3 py-3">
+                <button type="button" className="w-full text-left" onClick={() => e.resource.docketId && router.push(`/app/docket/${e.resource.docketId}`)}>
+                  <span className="font-semibold">Deadline: {e.title}</span>
+                  <span className="block text-[13px] text-[#5b6577]">{e.resource.matterReference ?? ""} · due today</span>
+                </button>
+              </li>
+            ))}
+            {dayCourt.map((e) => (
+              <li key={e.id} className="px-3 py-3">
+                <span className="font-semibold">Court: {e.title}</span>
+                <span className="block text-[13px] text-[#5b6577]">
+                  {e.allDay ? "All day" : `${fmtTime(e.start)}–${fmtTime(e.end)}`}
+                  {e.resource.matterReference ? ` · ${e.resource.matterReference}` : ""}
+                  {e.resource.description ? ` · ${e.resource.description}` : ""}
+                </span>
+              </li>
+            ))}
+            {dayEvents.map((e) => {
+              const r = e.resource;
+              const meta = CATEGORY_META[(r.category as ActivityCategory) ?? "other"] ?? CATEGORY_META.other;
+              return (
+                <li key={e.id} className="px-3 py-3">
+                  <button type="button" className="w-full text-left" onClick={() => setPanel({ mode: "edit", activity: r })}>
+                    <span className="font-semibold">{e.title}</span>{" "}
+                    <Pill tone={r.status === "completed" ? "green" : "info"}>{r.status}</Pill>
+                    <span className="block text-[13px] text-[#5b6577]">
+                      {e.allDay ? "All day" : `${fmtTime(e.start)}–${fmtTime(e.end)} · ${formatDuration(e.start, e.end)}`}
+                      {r.matterReference ? ` · ${r.matterReference}` : ""}
+                    </span>
+                    <span className="block text-[13px] text-[#5b6577]">
+                      {meta.label}
+                      {r.assigneeName ? ` · ${r.assigneeName}` : ""}
+                      {r.recurrenceRule ? " · Repeats" : ""}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {canWrite && (
+          <div className="mt-3">
+            <Button
+              type="button"
+              onClick={() => {
+                const start = new Date(anchorDate);
+                start.setHours(9, 0, 0, 0);
+                const end = new Date(start);
+                end.setHours(10, 0, 0, 0);
+                setPanel({ mode: "create", start, end, allDay: false });
+                setNotice(null);
+              }}
+            >
+              + Schedule on {fmtDay(anchorDate)}
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {panel && (
+        <SchedulePanel
+          panel={panel}
+          matters={matters}
+          users={users}
+          timezone={timezone}
+          onClose={() => setPanel(null)}
+          onSaved={(message, warnings) => {
+            setPanel(null);
+            if (warnings?.length) {
+              setNotice({ tone: "amber", text: `${message} ${warnings.map((w) => w.message).join(" ")}` });
+            } else {
+              setNotice({ tone: "green", text: message });
+            }
+            router.refresh();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ---------- Scheduling panel (create / edit) ----------
+
+function SchedulePanel({
+  panel,
+  matters,
+  users,
+  timezone,
+  onClose,
+  onSaved,
+}: {
+  panel: Exclude<PanelState, null>;
+  matters: CalendarMatterOption[];
+  users: CalendarUserOption[];
+  timezone: string;
+  onClose: () => void;
+  onSaved: (message: string, warnings?: { kind: string; message: string }[]) => void;
+}) {
+  const isEdit = panel.mode === "edit";
+  const initial = isEdit
+    ? panel.activity
+    : null;
+
+  // Prefill. The panel's date/time inputs are WALL times in the ORG
+  // zone — that is the contract with the server (it interprets every
+  // submitted wall time in the org zone). So an EXISTING activity is
+  // prefilled by converting its stored instant into org-zone wall time
+  // (utcToWallDate/utcToWallTime) — NOT by the browser's local getters:
+  // a browser in another zone would otherwise shift the activity by
+  // the zone difference on every edit (probe-found Dec 7: a UTC browser
+  // moved a 2 p.m. Toronto block to midnight). A CREATED activity is
+  // prefilled from the clicked slot in browser-local time — that is the
+  // wall time the user saw and clicked on the grid.
+  const [title, setTitle] = useState(initial?.title ?? "");
+  const [category, setCategory] = useState(initial?.category ?? "meeting");
+  const [matterId, setMatterId] = useState(initial?.matterId ?? "");
+  const [assigneeId, setAssigneeId] = useState(initial?.assigneeId ?? "");
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [allDay, setAllDay] = useState(initial?.allDay ?? (panel.mode === "create" ? panel.allDay : false));
+  const [startDate, setStartDate] = useState(() => {
+    if (initial) return utcToWallDate(new Date(initial.start), timezone);
+    return isoDay((panel as { start: Date }).start);
+  });
+  const [startTime, setStartTime] = useState(() => {
+    if (initial) return utcToWallTime(new Date(initial.start), timezone);
+    return toTimeInput((panel as { start: Date }).start);
+  });
+  const [endDate, setEndDate] = useState(() => {
+    if (initial) {
+      const end = new Date(initial.end);
+      // All-day blocks store [start 00:00, day-after-end 00:00): the
+      // last day the user sees is the day before the stored end.
+      if (initial.allDay) end.setDate(end.getDate() - 1);
+      return utcToWallDate(end, timezone);
+    }
+    const end = (panel as { end: Date }).end;
+    return isoDay(end);
+  });
+  const [endTime, setEndTime] = useState(() => {
+    if (initial) return utcToWallTime(new Date(initial.end), timezone);
+    return toTimeInput((panel as { end: Date }).end);
+  });
+  const [recurrence, setRecurrence] = useState(() => {
+    const rule = initial?.recurrenceRule ?? "";
+    if (rule.startsWith("FREQ=DAILY")) return "daily";
+    if (rule.startsWith("FREQ=WEEKLY")) return "weekly";
+    if (rule.startsWith("FREQ=MONTHLY")) return "monthly";
+    return "";
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [conflicts, setConflicts] = useState<{ kind: string; message: string }[] | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  // Live duration: the user sees "1 h 30 min" (or "3 days") as they type.
+  const durationLabel = useMemo(() => {
+    try {
+      const s = new Date(`${startDate}T${allDay ? "00:00" : startTime || "09:00"}`);
+      const e = new Date(`${endDate}T${allDay ? "00:00" : endTime || "10:00"}`);
+      if (allDay) e.setDate(e.getDate() + 1);
+      if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e <= s) return "—";
+      return formatDuration(s, e);
+    } catch {
+      return "—";
+    }
+  }, [startDate, startTime, endDate, endTime, allDay]);
+
+  const submit = async (override: boolean) => {
+    setSaving(true);
+    setError(null);
+    setFieldErrors({});
+    const fd = new FormData();
+    fd.set("title", title);
+    fd.set("startDate", startDate);
+    fd.set("startTime", startTime);
+    fd.set("endDate", endDate);
+    fd.set("endTime", endTime);
+    if (allDay) fd.set("allDay", "on");
+    fd.set("category", category);
+    if (matterId) fd.set("matterId", matterId);
+    if (assigneeId) fd.set("assigneeId", assigneeId);
+    if (description.trim()) fd.set("description", description.trim());
+    fd.set("recurrence", recurrence);
+    if (override) fd.set("overrideConflicts", "on");
+    let res: ActionState;
+    if (isEdit && initial) {
+      fd.set("activityId", initial.baseId);
+      res = await updateActivityAction(INITIAL_ACTION_STATE, fd);
+    } else {
+      res = await createActivityAction(INITIAL_ACTION_STATE, fd);
+    }
+    setSaving(false);
+    if (res.conflicts?.length && !override) {
+      setConflicts(res.conflicts);
+      setError(res.error ?? "This clashes with something already scheduled.");
+      return;
+    }
+    if (!res.ok) {
+      setConflicts(null);
+      setError(res.error ?? "Something went wrong saving that. Nothing was changed — try again.");
+      if (res.fieldErrors) setFieldErrors(res.fieldErrors);
+      return;
+    }
+    onSaved(res.message ?? "Saved.", res.conflicts);
+  };
+
+  const act = async (fn: (id: string) => Promise<ActionState>, confirmText?: string) => {
+    if (!initial) return;
+    if (confirmText && !window.confirm(confirmText)) return;
+    setSaving(true);
+    const res = await fn(initial.baseId);
+    setSaving(false);
+    if (!res.ok) {
+      setError(res.error ?? "That did not save — nothing was changed.");
+      return;
+    }
+    onSaved(res.message ?? "Saved.");
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label={isEdit ? "Edit activity" : "Schedule an activity"}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-[8px] bg-white p-6 shadow-lg">
+        <div className="mb-4 flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-[20px]">{isEdit ? "Edit activity" : "Schedule an activity"}</h2>
+            {isEdit && initial?.recurrenceRule && (
+              <p className="mt-1 text-[13px] text-[#5b6577]">
+                This activity repeats — edits apply to the whole series, not one occurrence.
+              </p>
+            )}
+            {isEdit && initial?.matterReference && (
+              <p className="mt-1 text-[13px]">
+                Matter:{" "}
+                <a href={`/app/matters/${initial.matterId}`}>{initial.matterReference} — {initial.matterTitle ?? ""}</a>
+              </p>
+            )}
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-[6px] border border-[#d9dee6] px-2 py-1 text-[15px]">
+            ✕
+          </button>
+        </div>
+
+        {error && (
+          <div className="mb-4">
+            <Callout tone="amber">{error}</Callout>
+          </div>
+        )}
+        {conflicts && (
+          <div className="mb-4 rounded-[8px] border border-[#f0dfae] bg-[#fdf3d7] px-4 py-3 text-[15px] text-[#8a5a00]">
+            <strong>Clashes with the schedule:</strong>
+            <ul className="mt-1 list-disc pl-5">
+              {conflicts.map((c, i) => (
+                <li key={i}>{c.message}</li>
+              ))}
+            </ul>
+            <div className="mt-3">
+              <Button type="button" disabled={saving} onClick={() => submit(true)}>
+                Save anyway
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <Field label="Title" htmlFor="cal-title" error={fieldErrors.title}>
+          <Input id="cal-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Client call, drafting, court appearance…" />
+        </Field>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Category" htmlFor="cal-category" error={fieldErrors.category}>
+            <select
+              id="cal-category"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]"
+            >
+              {(Object.keys(CATEGORY_META) as ActivityCategory[]).map((c) => (
+                <option key={c} value={c}>
+                  {CATEGORY_META[c].label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Matter (optional)" htmlFor="cal-matter">
+            <select
+              id="cal-matter"
+              value={matterId}
+              onChange={(e) => setMatterId(e.target.value)}
+              className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]"
+            >
+              <option value="">No matter</option>
+              {matters.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.reference} — {m.title}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+
+        <Field label="Assigned to (optional)" htmlFor="cal-assignee">
+          <select
+            id="cal-assignee"
+            value={assigneeId}
+            onChange={(e) => setAssigneeId(e.target.value)}
+            className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]"
+          >
+            <option value="">Unassigned</option>
+            {users.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <label className="mb-4 flex items-center gap-2 text-[15px]">
+          <input type="checkbox" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} /> All day
+        </label>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Start date" htmlFor="cal-start-date" error={fieldErrors.startDate}>
+            <Input id="cal-start-date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+          </Field>
+          <Field label={allDay ? "Last day" : "End date"} htmlFor="cal-end-date" error={fieldErrors.endDate}>
+            <Input id="cal-end-date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+          </Field>
+          {!allDay && (
+            <>
+              <Field label="Start time" htmlFor="cal-start-time" error={fieldErrors.startTime}>
+                <Input id="cal-start-time" type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
+              </Field>
+              <Field label="End time" htmlFor="cal-end-time" error={fieldErrors.endTime}>
+                <Input id="cal-end-time" type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
+              </Field>
+            </>
+          )}
+        </div>
+
+        <p className="mb-4 text-[15px]">
+          Duration: <strong>{durationLabel}</strong>
+        </p>
+
+        <Field label="Recurrence" htmlFor="cal-recurrence">
+          <select
+            id="cal-recurrence"
+            value={recurrence}
+            onChange={(e) => setRecurrence(e.target.value)}
+            className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]"
+          >
+            <option value="">Does not repeat</option>
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
+            <option value="monthly">Monthly</option>
+          </select>
+        </Field>
+
+        <Field label="Description / notes (optional)" htmlFor="cal-description">
+          <Textarea id="cal-description" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What is this block for?" />
+        </Field>
+
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" disabled={saving || !title.trim()} onClick={() => submit(false)}>
+            {saving ? "Saving…" : isEdit ? "Save changes" : "Schedule"}
+          </Button>
+          <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>
+            Cancel
+          </Button>
+        </div>
+
+        {isEdit && initial && (
+          <div className="mt-6 border-t border-[#d9dee6] pt-4">
+            <p className="mb-2 text-[13px] font-semibold text-[#5b6577]">More actions</p>
+            <div className="flex flex-wrap gap-2">
+              {initial.status === "scheduled" && (
+                <Button type="button" variant="secondary" disabled={saving} onClick={() => act(completeActivityAction)}>
+                  Mark complete
+                </Button>
+              )}
+              <Button type="button" variant="secondary" disabled={saving} onClick={() => act(duplicateActivityAction)}>
+                Duplicate
+              </Button>
+              {initial.status === "scheduled" && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={saving}
+                  onClick={() => act(cancelActivityAction, "Cancel this activity? It will no longer show on the calendar.")}
+                >
+                  Cancel activity
+                </Button>
+              )}
+              {initial.status !== "completed" && (
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={saving}
+                  onClick={() => act(deleteActivityAction, "Delete this activity? This cannot be undone.")}
+                >
+                  Delete
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

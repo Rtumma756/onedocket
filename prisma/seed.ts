@@ -42,6 +42,7 @@ async function main(): Promise<void> {
     // clears docket/time/invoices/documents/tasks/retainers), then the
     // trust ledger (Restrict on the trust account), then clients
     // (Restrict on matters/retainers — both already gone), users, roles.
+    await tx.calendarActivity.deleteMany({ where: { organizationId: SEED_ORG.id } });
     await tx.matter.deleteMany({ where: { organizationId: SEED_ORG.id } });
     await tx.trustTransaction.deleteMany({ where: { trustAccount: { organizationId: SEED_ORG.id } } });
     await tx.trustAccount.deleteMany({ where: { organizationId: SEED_ORG.id } });
@@ -193,6 +194,20 @@ async function main(): Promise<void> {
           source: dl.source, calculation: dl.calculation as never, status: dl.status,
           clientVisible: dl.clientVisible, critical: dl.critical,
           discoveryDate: dl.discoveryDate ? new Date(dl.discoveryDate) : null,
+        },
+      });
+    }
+
+    // Phase 4d — seeded calendar activities (time blocks; no figure
+    // impact — they never touch the finance or trust engines).
+    for (const a of seed.calendarActivities) {
+      await tx.calendarActivity.create({
+        data: {
+          id: a.id, organizationId: org.id, matterId: a.matterId,
+          title: a.title, startsAt: new Date(a.startsAt), endsAt: new Date(a.endsAt),
+          timezone: SEED_ORG.timezone, allDay: a.allDay, category: a.category,
+          description: a.description, status: "scheduled",
+          assigneeId: a.assigneeId, recurrenceRule: a.recurrenceRule,
         },
       });
     }

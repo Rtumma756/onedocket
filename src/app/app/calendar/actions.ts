@@ -1,0 +1,125 @@
+// OneDocket Phase 4d — Calendar: server actions.
+// The scheduling panel is a client component and calls these actions
+// directly (not through ActionForm): it needs the returned
+// ActionState — including conflict warnings — in order to show them
+// and offer "Save anyway". Create/update take FormData (the panel's
+// fields); move/complete/cancel/delete/duplicate take plain ids.
+// Every mutation revalidates /app/calendar; drag/resize also returns
+// the warnings the move now creates, so the grid can show them.
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { getActor, toActionState, db, formStr, formOpt, type ActionState } from "@/lib/action-helpers";
+import {
+  cancelActivity, completeActivity, createActivity, deleteActivity, duplicateActivity,
+  moveActivity, updateActivity, type ActivityInput,
+} from "@/lib/services/calendar";
+
+function readActivityInput(fd: FormData): ActivityInput {
+  return {
+    title: formStr(fd, "title"),
+    startDate: formStr(fd, "startDate"),
+    startTime: formOpt(fd, "startTime"),
+    endDate: formOpt(fd, "endDate"),
+    endTime: formOpt(fd, "endTime"),
+    allDay: fd.get("allDay") === "on",
+    category: formOpt(fd, "category") ?? "other",
+    matterId: formOpt(fd, "matterId"),
+    docketEntryId: formOpt(fd, "docketEntryId"),
+    assigneeId: formOpt(fd, "assigneeId"),
+    description: formOpt(fd, "description"),
+    recurrence: formOpt(fd, "recurrence") ?? "",
+    overrideConflicts: fd.get("overrideConflicts") === "on",
+  };
+}
+
+export async function createActivityAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    const { activity, warnings } = await createActivity(db(), actor, readActivityInput(fd));
+    revalidatePath("/app/calendar");
+    return {
+      ok: true,
+      message: `Scheduled “${activity.title}”.`,
+      conflicts: warnings.length > 0 ? warnings : undefined,
+    };
+  } catch (e) {
+    return toActionState(e);
+  }
+}
+
+export async function updateActivityAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    const { activity, warnings } = await updateActivity(db(), actor, formStr(fd, "activityId"), readActivityInput(fd));
+    revalidatePath("/app/calendar");
+    return {
+      ok: true,
+      message: `Updated “${activity.title}”.`,
+      conflicts: warnings.length > 0 ? warnings : undefined,
+    };
+  } catch (e) {
+    return toActionState(e);
+  }
+}
+
+/** Drag-to-move / resize. Applies the move and returns any warnings
+ *  the new slot creates (the grid shows them; the move is not undone). */
+export async function moveActivityAction(activityId: string, startsAtISO: string, endsAtISO: string): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    const { warnings } = await moveActivity(db(), actor, activityId, startsAtISO, endsAtISO);
+    revalidatePath("/app/calendar");
+    return {
+      ok: true,
+      message: "Moved.",
+      conflicts: warnings.length > 0 ? warnings : undefined,
+    };
+  } catch (e) {
+    return toActionState(e);
+  }
+}
+
+export async function completeActivityAction(activityId: string): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await completeActivity(db(), actor, activityId);
+    revalidatePath("/app/calendar");
+    return { ok: true, message: "Marked complete." };
+  } catch (e) {
+    return toActionState(e);
+  }
+}
+
+export async function cancelActivityAction(activityId: string): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await cancelActivity(db(), actor, activityId);
+    revalidatePath("/app/calendar");
+    return { ok: true, message: "Cancelled. It no longer shows on the calendar." };
+  } catch (e) {
+    return toActionState(e);
+  }
+}
+
+export async function deleteActivityAction(activityId: string): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await deleteActivity(db(), actor, activityId);
+    revalidatePath("/app/calendar");
+    return { ok: true, message: "Deleted." };
+  } catch (e) {
+    return toActionState(e);
+  }
+}
+
+export async function duplicateActivityAction(activityId: string): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    const copy = await duplicateActivity(db(), actor, activityId);
+    revalidatePath("/app/calendar");
+    return { ok: true, message: `Duplicated as “${copy.title}”. Drag the copy to its new time.` };
+  } catch (e) {
+    return toActionState(e);
+  }
+}

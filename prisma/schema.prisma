@@ -44,6 +44,7 @@ model Organization {
   auditEvents    AuditEvent[]
   integrations   Integration[]
   deadlineRules  DeadlineRule[]
+  calendarActivities CalendarActivity[]
 
   @@map("organizations")
 }
@@ -84,6 +85,7 @@ model User {
   aiReviews        AIProcessingRecord[] @relation("AIReviewer")
   trustTransactionsCreated TrustTransaction[] @relation("TrustTxCreator")
   docketEntriesConfirmed DocketEntry[] @relation("DocketConfirmedBy")
+  calendarActivitiesAssigned CalendarActivity[] @relation("CalendarAssignee")
 
   @@index([organizationId])
   @@map("users")
@@ -245,6 +247,7 @@ model Matter {
   retainers        Retainer[]
   trustTransactions TrustTransaction[]
   invoices         Invoice[]
+  calendarActivities CalendarActivity[]
 
   @@unique([organizationId, reference])
   @@index([organizationId])
@@ -345,6 +348,7 @@ model DocketEntry {
   updatedAt      DateTime @updatedAt
 
   courtEvents CourtEvent[]
+  calendarActivities CalendarActivity[]
 
   @@index([matterId])
   @@index([dueAt])
@@ -369,6 +373,65 @@ model CourtEvent {
   @@index([matterId])
   @@index([startsAt])
   @@map("court_events")
+}
+
+// ---------- Advanced docketing calendar (Phase 4d) ----------
+// CalendarActivity is a TIME BLOCK, not a deadline: it carries its own
+// start/end instants (UTC), its own status vocabulary
+// (scheduled | completed | cancelled) and its own assignee — it is
+// deliberately NOT an extension of DocketEntry. DocketEntry.dueAt is
+// date-only and carries legal-deadline semantics (Gate G3 confirmation,
+// overdue escalation, rule calculation); routing a time block through
+// those guards would inherit deadline behaviour a 10:00–10:30 call must
+// never have. Calendar activities are never escalated and never pass
+// through assertApplicableForAction. A block may optionally point at a
+// DocketEntry (docketEntryId) when it schedules work on a deadline, but
+// moving the block never moves the deadline — deadline drag-apply is
+// NOT built in 4d (Gate G3: a confirmed deadline's legal date changes
+// only on lawyer re-confirmation).
+//
+// Timezone: startsAt/endsAt are stored as UTC instants; the
+// organisation's timezone (America/Toronto) is recorded on the row so a
+// block keeps its meaning if the firm ever changes zone. Display
+// converts to Organization.timezone. DST: multi-day and recurring
+// blocks are stored as instants, so a DST transition shifts the wall
+// clock by the hour it should — the stored instants never move.
+// Duration is NEVER the scheduling field: startsAt/endsAt are the
+// source of truth; duration is derived on read.
+// Recurrence: the RRULE text is stored (rrule, MIT), never copies —
+// occurrences are computed on display within the queried range, the
+// same pattern as Task.recurringRule. Editing one occurrence of a
+// series is NOT supported in 4d: editing a recurring activity edits
+// the whole series.
+model CalendarActivity {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  matterId       String?  @db.Uuid
+  matter         Matter?  @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  docketEntryId  String?  @db.Uuid
+  docketEntry    DocketEntry? @relation(fields: [docketEntryId], references: [id], onDelete: SetNull)
+  title          String
+  startsAt       DateTime
+  endsAt         DateTime
+  timezone       String   @default("America/Toronto")
+  allDay         Boolean  @default(false)
+  category       String   @default("other") // court | meeting | drafting | filing | internal | other
+  description    String?
+  status         String   @default("scheduled") // scheduled | completed | cancelled
+  assigneeId     String?  @db.Uuid
+  assignee       User?    @relation("CalendarAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  recurrenceRule String?  // RRULE text, e.g. "FREQ=WEEKLY;BYDAY=MO" — never copies
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([organizationId])
+  @@index([matterId])
+  @@index([docketEntryId])
+  @@index([assigneeId])
+  @@index([startsAt])
+  @@index([status])
+  @@map("calendar_activities")
 }
 
 model Task {

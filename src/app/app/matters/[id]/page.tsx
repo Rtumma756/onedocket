@@ -10,6 +10,8 @@ import { matterFinance } from "@/lib/engines/finance";
 import { fmtDateLong, matterAccessOrNull, visibleMattersWhere } from "@/lib/access";
 import { filterApplicableDocketEntries } from "@/lib/services/docket";
 import { buildCaseOutline } from "@/lib/services/outline";
+import { CATEGORY_META, formatDuration } from "@/lib/services/calendar";
+import { fmtDateTimeInZone, utcToWallDate } from "@/lib/timezone";
 import { TRUST_NOT_VALIDATED } from "@/lib/services/trust";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Avatar, Callout, Card, EmptyState, Field, Pill, StatCard, Textarea } from "@/components/ui/primitives";
@@ -137,6 +139,18 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
     where: { organizationId: ctx.user.organizationId, status: "active" },
     orderBy: { name: "asc" },
   });
+  // Scheduled activities (Phase 4d): upcoming time blocks on this
+  // matter. Shown only to users with docket.read — Accounting Staff
+  // hold no docket permission and get an empty section, never an error.
+  const scheduledActivities = hasPermission(ctx.user.roles, "docket", "read")
+    ? await db.calendarActivity.findMany({
+        where: { matterId: matter.id, organizationId: ctx.user.organizationId, status: "scheduled" },
+        include: { assignee: { select: { name: true } } },
+        orderBy: { startsAt: "asc" },
+        take: 6,
+      })
+    : [];
+  const orgTimezone = (await db.organization.findUnique({ where: { id: ctx.user.organizationId }, select: { timezone: true } }))?.timezone ?? "America/Toronto";
   const clientContacts = await db.contact.findMany({ where: { clientId: matter.clientId }, orderBy: { name: "asc" } });
 
   return (
@@ -279,6 +293,36 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
                 ))}
               </ul>
               <div className="mt-3"><Link href={`/app/tasks?matterId=${matter.id}`}>All tasks →</Link></div>
+            </>
+          )}
+        </Card>
+
+        {/* Scheduled activities (Phase 4d) */}
+        <Card>
+          <h2>Scheduled activities</h2>
+          {scheduledActivities.length === 0 ? (
+            <EmptyState title="No activities scheduled" body="Time blocks for this matter — calls, drafting, court appearances — appear here once scheduled on the calendar." action={<Link href={`/app/calendar?matterId=${matter.id}`}><Button>Open calendar</Button></Link>} />
+          ) : (
+            <>
+              <ul className="divide-y divide-[#d9dee6]">
+                {scheduledActivities.map((a) => {
+                  const meta = CATEGORY_META[(a.category as keyof typeof CATEGORY_META) ?? "other"] ?? CATEGORY_META.other;
+                  return (
+                    <li key={a.id} className="py-2">
+                      <div className="font-semibold">{a.title}</div>
+                      <div className="text-[13px] text-[#5b6577]">
+                        {a.allDay
+                          ? `All day · ${fmtDateLong(utcToWallDate(a.startsAt, orgTimezone))}`
+                          : `${fmtDateTimeInZone(a.startsAt, orgTimezone)} · ${formatDuration(a.startsAt, a.endsAt)}`}
+                        {` · ${meta.label}`}
+                        {a.assignee?.name ? ` · ${a.assignee.name}` : ""}
+                        {a.recurrenceRule ? " · Repeats" : ""}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="mt-3"><Link href={`/app/calendar?matterId=${matter.id}`}>Open calendar for this matter →</Link></div>
             </>
           )}
         </Card>

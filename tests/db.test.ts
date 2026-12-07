@@ -41,7 +41,7 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
   });
 
   it("seed counts in the database", async () => {
-    const [orgs, users, matters, clients, entries, invoices, payments, trustTx] = await Promise.all([
+    const [orgs, users, matters, clients, entries, invoices, payments, trustTx, activities] = await Promise.all([
       db!.organization.count({ where: { id: SEED_ORG.id } }),
       db!.user.count({ where: { organizationId: SEED_ORG.id } }),
       db!.matter.count({ where: { organizationId: SEED_ORG.id } }),
@@ -50,6 +50,7 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
       db!.invoice.count({ where: { matter: { organizationId: SEED_ORG.id } } }),
       db!.payment.count({ where: { invoice: { matter: { organizationId: SEED_ORG.id } } } }),
       db!.trustTransaction.count({ where: { trustAccount: { organizationId: SEED_ORG.id } } }),
+      db!.calendarActivity.count({ where: { organizationId: SEED_ORG.id } }),
     ]);
     expect(orgs).toBe(1);
     expect(users).toBe(7);
@@ -59,6 +60,7 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
     expect(invoices).toBe(9);
     expect(payments).toBe(5);
     expect(trustTx).toBe(10);
+    expect(activities).toBe(EXPECTED_SEED.calendarActivities);
   });
 
   it("firm totals re-derived from DB rows match EXPECTED_SEED", async () => {

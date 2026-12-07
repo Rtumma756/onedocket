@@ -1,194 +1,224 @@
-// OneDocket Phase 4b — Calendar: month / week / day views over the
-// firm's deadlines and court events (visible matters only).
-import Link from "next/link";
+// OneDocket Phase 4d — Calendar: interactive time grid over the
+// firm's scheduled activities (CalendarActivity) plus its deadlines
+// (DocketEntry, read-only, amber) and court events. Day / Work week /
+// Week / Month views; click-to-schedule, drag-to-move and resize live
+// in the client component; the server owns the range query, matter
+// scoping (visibleMattersWhere — an unassigned lawyer sees only their
+// matters' activities) and the deadline applicability filter.
+//
+// Deadline events are rendered as all-day blocks anchored in the ORG
+// zone: DocketEntry.dueAt is date-only, so the wall date is converted
+// to a UTC instant at midnight America/Toronto — sending the raw
+// stored midnight-UTC instant would render the deadline a day early
+// in a Toronto browser. Activities and court events are stored
+// instants and pass through as ISO.
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
-import { fmtDateLong } from "@/lib/access";
-import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
-import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { visibleMattersWhere } from "@/lib/access";
+import { hasPermission } from "@/lib/permissions";
+import { guardPage, visibleMattersWhere } from "@/lib/access";
 import { isApplicableDocketEntry } from "@/lib/services/docket";
+import { listActivities } from "@/lib/services/calendar";
+import { wallDateStartToUtc } from "@/lib/timezone";
+import { DbNotConnected } from "@/components/ui/db-not-connected";
+import CalendarClient, { type CalendarEventInput } from "./CalendarClient";
+import type { View } from "react-big-calendar";
 
 export const dynamic = "force-dynamic";
 
-function parseDateParam(s: string | undefined): Date {
-  const d = s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T12:00:00`) : new Date();
-  return Number.isNaN(d.getTime()) ? new Date() : d;
+const VIEWS: View[] = ["day", "work_week", "week", "month"];
+
+function parseDateParam(s: string | undefined): string {
+  if (s && /^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return new Date().toISOString().slice(0, 10);
 }
 
-function isoDay(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+function addDays(dateStr: string, days: number): string {
+  const d = new Date(`${dateStr}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
 }
 
-function shift(d: Date, days: number): Date {
-  const c = new Date(d);
-  c.setDate(c.getDate() + days);
-  return c;
+function weekday(dateStr: string): number {
+  return new Date(`${dateStr}T12:00:00Z`).getUTCDay(); // 0 Sun … 6 Sat
 }
 
-export default async function CalendarPage({ searchParams }: { searchParams: Promise<{ view?: string; date?: string }> }) {
+export default async function CalendarPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ view?: string; date?: string; matterId?: string }>;
+}) {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const sp = await searchParams;
-  const view = sp.view === "week" || sp.view === "day" ? sp.view : "month";
+  const view: View = VIEWS.includes(sp.view as View) ? (sp.view as View) : "week";
   const anchor = parseDateParam(sp.date);
+  const matterFilter = sp.matterId ?? "";
   const db = getDb();
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
+  const org = await db.organization.findUnique({ where: { id: ctx.user.organizationId }, select: { timezone: true } });
+  const timezone = org?.timezone ?? "America/Toronto";
+  const canWrite = hasPermission(ctx.user.roles, "docket", "write");
 
-  let start: Date;
-  let end: Date;
+  // Range for the view, as wall dates in the org zone. The month grid
+  // shows 42 cells (6 weeks from the Monday before the 1st), so the
+  // query range covers the whole grid, not just the month.
+  let rangeStartStr: string;
+  let rangeEndStr: string;
   if (view === "day") {
-    start = new Date(anchor); start.setHours(0, 0, 0, 0);
-    end = shift(start, 1);
+    rangeStartStr = anchor;
+    rangeEndStr = addDays(anchor, 1);
+  } else if (view === "work_week") {
+    const monday = addDays(anchor, -((weekday(anchor) + 6) % 7));
+    rangeStartStr = monday;
+    rangeEndStr = addDays(monday, 5);
   } else if (view === "week") {
-    const dow = anchor.getDay();
-    start = shift(anchor, -((dow + 6) % 7)); // Monday
-    start.setHours(0, 0, 0, 0);
-    end = shift(start, 7);
+    const monday = addDays(anchor, -((weekday(anchor) + 6) % 7));
+    rangeStartStr = monday;
+    rangeEndStr = addDays(monday, 7);
   } else {
-    start = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
-    end = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 1);
+    const first = `${anchor.slice(0, 7)}-01`;
+    const gridStart = addDays(first, -((weekday(first) + 6) % 7));
+    rangeStartStr = gridStart;
+    rangeEndStr = addDays(gridStart, 42);
   }
+  const rangeStart = wallDateStartToUtc(rangeStartStr, timezone);
+  const rangeEnd = wallDateStartToUtc(rangeEndStr, timezone);
 
-  const [allEntries, events] = await Promise.all([
-    db.docketEntry.findMany({
-      where: { matter: visibleMattersWhere(actor), dueAt: { gte: start, lt: end }, status: { not: "completed" } },
-      include: {
-        matter: { select: { id: true, reference: true, title: true, classification: true } },
-        rule: { select: { firmRule: true } },
-      },
-      orderBy: { dueAt: "asc" },
-    }),
-    db.courtEvent.findMany({
-      where: { matter: visibleMattersWhere(actor), startsAt: { gte: start, lt: end } },
-      include: { matter: { select: { id: true, reference: true, title: true } } },
-      orderBy: { startsAt: "asc" },
-    }),
-  ]);
+  const [activities, allEntries, courtEvents, matters, users] = await guardPage(() =>
+    Promise.all([
+      listActivities(db, actor, { start: rangeStart, end: rangeEnd }, { matterId: matterFilter || undefined }),
+      db.docketEntry.findMany({
+        where: {
+          matter: visibleMattersWhere(actor),
+          ...(matterFilter ? { matterId: matterFilter } : {}),
+          dueAt: { gte: rangeStart, lt: rangeEnd },
+          status: { not: "completed" },
+        },
+        include: {
+          matter: { select: { id: true, reference: true, title: true, classification: true } },
+          rule: { select: { firmRule: true } },
+        },
+        orderBy: { dueAt: "asc" },
+      }),
+      db.courtEvent.findMany({
+        where: {
+          matter: visibleMattersWhere(actor),
+          ...(matterFilter ? { matterId: matterFilter } : {}),
+          startsAt: { gte: rangeStart, lt: rangeEnd },
+        },
+        include: { matter: { select: { id: true, reference: true, title: true } } },
+        orderBy: { startsAt: "asc" },
+      }),
+      db.matter.findMany({
+        where: visibleMattersWhere(actor),
+        select: { id: true, reference: true, title: true },
+        orderBy: { reference: "asc" },
+      }),
+      db.user.findMany({
+        where: { organizationId: ctx.user.organizationId, status: "active" },
+        select: { id: true, name: true },
+        orderBy: { name: "asc" },
+      }),
+    ]),
+  );
 
-  // Read-time applicability filter (Dec 7 follow-up round 2): the hosted
-  // database still holds stale civil-procedure + limitation rows the old
-  // seed wrote for non-litigation matters — hide them here, exactly as
-  // the matter-detail and docket-list pages do, BEFORE the header count
-  // and before any day is rendered, so the count matches what is shown.
-  // Per-entry classification: the calendar spans matters of many areas,
-  // so each row is checked against its own matter (unlike the
-  // single-matter pages, which pass one classification for the list).
+  // Read-time applicability filter (Dec 7 follow-up round 2): stale
+  // civil-procedure + limitation rows for non-litigation matters stay
+  // hidden here, exactly as on the matter-detail and docket-list pages.
   const entries = allEntries.filter((e) => isApplicableDocketEntry(e, e.matter.classification));
 
-  const byDay = new Map<string, { entries: typeof entries; events: typeof events }>();
-  const put = (day: string, kind: "entries" | "events", item: never) => {
-    const slot = byDay.get(day) ?? { entries: [], events: [] };
-    (slot[kind] as never[]).push(item);
-    byDay.set(day, slot);
-  };
-  for (const e of entries) put(isoDay(e.dueAt), "entries", e as never);
-  for (const ev of events) put(isoDay(ev.startsAt), "events", ev as never);
+  const events: CalendarEventInput[] = [
+    ...activities.map((a): CalendarEventInput => ({
+      id: a.occurrenceId,
+      baseId: a.id,
+      title: a.title,
+      start: a.startsAt.toISOString(),
+      end: a.endsAt.toISOString(),
+      allDay: a.allDay,
+      category: a.category,
+      status: a.status,
+      matterId: a.matterId,
+      matterReference: a.matterReference,
+      matterTitle: a.matterTitle,
+      assigneeId: a.assigneeId,
+      assigneeName: a.assigneeName,
+      description: a.description,
+      recurrenceRule: a.recurrenceRule,
+    })),
+    // Deadlines: all-day, read-only, amber. The due date is a wall
+    // date in the org zone — anchor it at org-zone midnight.
+    ...entries.map((e): CalendarEventInput => {
+      const dueStr = e.dueAt.toISOString().slice(0, 10);
+      return {
+        id: `deadline-${e.id}`,
+        baseId: e.id,
+        title: e.title,
+        start: wallDateStartToUtc(dueStr, timezone).toISOString(),
+        end: wallDateStartToUtc(addDays(dueStr, 1), timezone).toISOString(),
+        allDay: true,
+        category: "filing",
+        status: e.status,
+        matterId: e.matterId,
+        matterReference: e.matter.reference,
+        matterTitle: e.matter.title,
+        assigneeId: null,
+        assigneeName: null,
+        description: null,
+        recurrenceRule: null,
+        isDeadline: true,
+        docketId: e.id,
+      };
+    }),
+    // Court events: timed blocks, read-only (they are created from the
+    // docket flow, not dragged here).
+    ...courtEvents.map((ev): CalendarEventInput => ({
+      id: `court-${ev.id}`,
+      baseId: ev.id,
+      title: ev.title ?? ev.eventType,
+      start: ev.startsAt.toISOString(),
+      end: (ev.endsAt ?? new Date(ev.startsAt.getTime() + 60 * 60 * 1000)).toISOString(),
+      allDay: false,
+      category: "court",
+      status: "scheduled",
+      matterId: ev.matterId,
+      matterReference: ev.matter.reference,
+      matterTitle: ev.matter.title,
+      assigneeId: null,
+      assigneeName: null,
+      description: ev.location,
+      recurrenceRule: null,
+      isDeadline: false,
+      readOnly: true,
+    })),
+  ];
 
-  const nav = (d: Date, label: string) => `/app/calendar?view=${view}&date=${isoDay(d)}`;
-  const viewLink = (v: string, label: string) => (
-    <Link key={v} href={`/app/calendar?view=${v}&date=${isoDay(anchor)}`} className={`rounded-full border px-3 py-1 text-[13px] font-medium hover:no-underline ${view === v ? "border-[#1d4ed8] bg-[#1d4ed8] text-white" : "border-[#d9dee6] bg-white text-[#1a2233]"}`}>
-      {label}
-    </Link>
-  );
   const title =
     view === "day"
-      ? fmtDateLong(anchor)
-      : view === "week"
-        ? `Week of ${fmtDateLong(start)}`
-        : anchor.toLocaleDateString("en-CA", { year: "numeric", month: "long" });
-
-  // Month grid: weeks starting Monday.
-  const monthDays: Date[] = [];
-  if (view === "month") {
-    const first = new Date(start);
-    const gridStart = shift(first, -((first.getDay() + 6) % 7));
-    for (let i = 0; i < 42; i++) monthDays.push(shift(gridStart, i));
-  } else {
-    for (let d = new Date(start); d < end; d = shift(d, 1)) monthDays.push(new Date(d));
-  }
+      ? anchor
+      : view === "month"
+        ? anchor.slice(0, 7)
+        : `${rangeStartStr} – ${addDays(rangeEndStr, -1)}`;
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>Calendar</h1>
-          <p className="text-[#5b6577]">{title} · {entries.length} deadline{entries.length === 1 ? "" : "s"} · {events.length} court event{events.length === 1 ? "" : "s"}</p>
-        </div>
-        <div className="flex gap-2">
-          <Link href={nav(shift(anchor, view === "month" ? -30 : view === "week" ? -7 : -1), "Previous")}><Button variant="secondary" type="button">← Prev</Button></Link>
-          <Link href={`/app/calendar?view=${view}&date=${isoDay(new Date())}`}><Button variant="secondary" type="button">Today</Button></Link>
-          <Link href={nav(shift(anchor, view === "month" ? 30 : view === "week" ? 7 : 1), "Next")}><Button variant="secondary" type="button">Next →</Button></Link>
-        </div>
+      <div className="mb-4">
+        <h1>Calendar</h1>
+        <p className="text-[#5b6577]">
+          {title} · {activities.length} scheduled {activities.length === 1 ? "activity" : "activities"} ·{" "}
+          {entries.length} {entries.length === 1 ? "deadline" : "deadlines"} · {courtEvents.length} court{" "}
+          {courtEvents.length === 1 ? "event" : "events"}
+        </p>
       </div>
-
-      <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Calendar view">
-        {viewLink("month", "Month")}
-        {viewLink("week", "Week")}
-        {viewLink("day", "Day")}
-      </div>
-
-      {entries.length === 0 && events.length === 0 ? (
-        <EmptyState
-          title="Nothing scheduled in this range"
-          body="Deadlines and court events appear here as soon as they exist for a matter you can see."
-          action={<Link href="/app/docket/new"><Button>+ Add a deadline</Button></Link>}
-        />
-      ) : view === "month" ? (
-        <Card>
-          <div className="grid grid-cols-7 gap-1 text-[13px] font-semibold text-[#8a94a6]">
-            {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => <div key={d} className="px-1 py-1">{d}</div>)}
-          </div>
-          <div className="grid grid-cols-7 gap-1">
-            {monthDays.map((d) => {
-              const slot = byDay.get(isoDay(d));
-              const inMonth = d.getMonth() === anchor.getMonth();
-              const isToday = isoDay(d) === isoDay(new Date());
-              return (
-                <Link key={isoDay(d)} href={`/app/calendar?view=day&date=${isoDay(d)}`} className={`min-h-[72px] rounded-[8px] border px-1.5 py-1 hover:no-underline ${inMonth ? "border-[#d9dee6] bg-white" : "border-[#d9dee6] bg-[#f2f4f7]"} ${isToday ? "border-[#1d4ed8] ring-1 ring-[#1d4ed8]" : ""}`}>
-                  <div className={`text-[13px] font-semibold ${inMonth ? "text-[#1a2233]" : "text-[#8a94a6]"}`}>{d.getDate()}</div>
-                  {slot?.entries.map((e) => (
-                    <div key={e.id} className="mt-0.5 truncate rounded bg-[#fdf3d7] px-1 text-[12px] text-[#8a5a00]" title={e.title}>{e.title}</div>
-                  ))}
-                  {slot?.events.map((ev) => (
-                    <div key={ev.id} className="mt-0.5 truncate rounded bg-[#eef1f6] px-1 text-[12px] text-[#3d4b63]" title={ev.title ?? ev.eventType}>{ev.title ?? ev.eventType}</div>
-                  ))}
-                </Link>
-              );
-            })}
-          </div>
-        </Card>
-      ) : (
-        <Card>
-          <ul className="divide-y divide-[#d9dee6]">
-            {monthDays.map((d) => {
-              const slot = byDay.get(isoDay(d));
-              if (!slot) return null;
-              return (
-                <li key={isoDay(d)} className="py-3">
-                  <div className="mb-1 font-semibold">{fmtDateLong(d)}</div>
-                  {slot.entries.map((e) => (
-                    <div key={e.id} className="py-1 text-[15px]">
-                      <Link href={`/app/docket/${e.id}`} className="font-medium">{e.title}</Link>{" "}
-                      <Pill tone={e.status === "confirmed" ? "green" : e.status === "completed" ? "info" : "amber"}>{e.status}</Pill>{" "}
-                      <span className="text-[13px] text-[#5b6577]">{e.matter.reference}</span>
-                    </div>
-                  ))}
-                  {slot.events.map((ev) => (
-                    <div key={ev.id} className="py-1 text-[15px]">
-                      <span className="font-medium">{ev.title ?? ev.eventType}</span>{" "}
-                      <span className="text-[13px] text-[#5b6577]">
-                        {ev.startsAt.toLocaleTimeString("en-CA", { hour: "2-digit", minute: "2-digit" })}
-                        {ev.location ? ` · ${ev.location}` : ""} · {ev.matter.reference}
-                      </span>
-                    </div>
-                  ))}
-                </li>
-              );
-            })}
-          </ul>
-        </Card>
-      )}
+      <CalendarClient
+        events={events}
+        matters={matters}
+        users={users}
+        canWrite={canWrite}
+        timezone={timezone}
+        view={view}
+        anchor={anchor}
+        matterFilter={matterFilter}
+      />
     </div>
   );
 }

@@ -15,6 +15,9 @@ export interface ActionState {
   error?: string;
   fieldErrors?: Record<string, string>;
   message?: string;
+  /** Conflict warnings a save ran into (calendar only): the caller
+   *  shows them and re-submits with override to save anyway. */
+  conflicts?: { kind: string; message: string }[];
 }
 
 export const INITIAL_STATE: ActionState = { ok: false };
@@ -42,6 +45,21 @@ export function toActionState(e: unknown): ActionState {
   }
   if (e instanceof ValidationError) {
     return { ok: false, error: e.message, fieldErrors: e.fieldErrors };
+  }
+  // Calendar conflict gate: warnings are not a failure — the panel shows
+  // them and offers "Save anyway". The ConflictError type lives in the
+  // calendar service; it is recognised here by name + warnings shape so
+  // this shared helper stays free of the calendar import.
+  if (
+    e instanceof Error &&
+    e.name === "ConflictError" &&
+    Array.isArray((e as unknown as { warnings?: unknown }).warnings)
+  ) {
+    return {
+      ok: false,
+      error: "This clashes with something already scheduled — check the warnings and save anyway if it is intended.",
+      conflicts: (e as unknown as { warnings: { kind: string; message: string }[] }).warnings,
+    };
   }
   if (e instanceof PermissionDeniedError) {
     return { ok: false, error: e.reason || e.message };
