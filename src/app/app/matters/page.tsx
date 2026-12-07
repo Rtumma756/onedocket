@@ -1,5 +1,6 @@
-// OneDocket Phase 4b — Matters list (W2 table pattern, P4 search +
-// filter chips). The decision column (status) sits right after the name.
+// OneDocket Phase 4b — Matters list (Azure DevOps backlog pattern:
+// breadcrumb + title, ONE toolbar row — search, filters, count, New —
+// then the table. No stats strip, no chip rows.)
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
@@ -17,78 +18,71 @@ function statusPill(status: string) {
   return <Pill tone="amber">Reopened</Pill>;
 }
 
-export default async function MattersPage({ searchParams }: { searchParams: Promise<{ q?: string; status?: string; classification?: string }> }) {
+export default async function MattersPage({ searchParams }: { searchParams: Promise<{ q?: string; status?: string; classification?: string; lawyer?: string }> }) {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const sp = await searchParams;
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
-  const matters = await listMatters(getDb(), actor, { q: sp.q, status: sp.status, classification: sp.classification });
+  const db = getDb();
+  const [matters, lawyers] = await Promise.all([
+    listMatters(db, actor, { q: sp.q, status: sp.status, classification: sp.classification, responsibleLawyerId: sp.lawyer }),
+    db.user.findMany({
+      where: { organizationId: ctx.user.organizationId, status: "active" },
+      orderBy: { name: "asc" },
+      select: { id: true, name: true },
+    }),
+  ]);
   const canWrite = hasPermission(ctx.user.roles, "matters", "write");
   const status = sp.status ?? "all";
   const classification = sp.classification ?? "all";
-
-  const chip = (href: string, label: string, active: boolean) => (
-    <Link
-      key={href}
-      href={href}
-      className={`rounded-full border px-3 py-1 text-[13px] font-medium hover:no-underline ${active ? "border-[#1d4ed8] bg-[#1d4ed8] text-white" : "border-[#d9dee6] bg-white text-[#1a2233]"}`}
-    >
-      {label}
-    </Link>
-  );
-  const base = (over: Record<string, string>) => {
-    const p = new URLSearchParams();
-    if (sp.q) p.set("q", sp.q);
-    p.set("status", over.status ?? status);
-    p.set("classification", over.classification ?? classification);
-    return `/app/matters?${p.toString()}`;
-  };
+  const lawyer = sp.lawyer ?? "";
+  const filtering = Boolean(sp.q || status !== "all" || classification !== "all" || lawyer);
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>Matters</h1>
-          <p className="text-[#5b6577]">
-            {matters.length} matter{matters.length === 1 ? "" : "s"} you can see · Data from the database, just now.
-          </p>
-        </div>
-        {canWrite && (
-          <Link href="/app/matters/new">
-            <Button>+ New matter</Button>
-          </Link>
-        )}
+      <div className="mb-3">
+        <h1>Matters</h1>
       </div>
 
-      <form method="get" className="mb-3 flex gap-2">
+      {/* One toolbar row: search + filters + count + New. */}
+      <form method="get" className="mb-4 flex flex-wrap items-center gap-2">
         <input
           name="q"
           defaultValue={sp.q ?? ""}
           placeholder="Search by title, reference, client or file number"
           aria-label="Search matters"
-          className="h-10 w-full max-w-md rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]"
+          className="h-10 min-w-0 flex-1 basis-56 rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]"
         />
-        <input type="hidden" name="status" value={status} />
-        <input type="hidden" name="classification" value={classification} />
+        <select name="status" defaultValue={status} aria-label="Filter by status" className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+          <option value="all">All statuses</option>
+          <option value="open">Open</option>
+          <option value="closed">Closed</option>
+          <option value="reopened">Reopened</option>
+        </select>
+        <select name="classification" defaultValue={classification} aria-label="Filter by area" className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+          <option value="all">All areas</option>
+          {MATTER_CLASSIFICATIONS.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <select name="lawyer" defaultValue={lawyer} aria-label="Filter by responsible lawyer" className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+          <option value="">All lawyers</option>
+          {lawyers.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+        </select>
         <Button type="submit" variant="secondary">Search</Button>
+        <span className="text-[13px] whitespace-nowrap text-[#5b6577]">
+          {matters.length} matter{matters.length === 1 ? "" : "s"}
+        </span>
+        {canWrite && (
+          <Link href="/app/matters/new" className="ml-auto">
+            <Button>+ New matter</Button>
+          </Link>
+        )}
       </form>
-
-      <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter by status">
-        {chip(base({ status: "all" }), "All statuses", status === "all")}
-        {chip(base({ status: "open" }), "Open", status === "open")}
-        {chip(base({ status: "closed" }), "Closed", status === "closed")}
-        {chip(base({ status: "reopened" }), "Reopened", status === "reopened")}
-      </div>
-      <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter by classification">
-        {chip(base({ classification: "all" }), "All areas", classification === "all")}
-        {MATTER_CLASSIFICATIONS.map((c) => chip(base({ classification: c }), c, classification === c))}
-      </div>
 
       {matters.length === 0 ? (
         <EmptyState
-          title={sp.q ? "No matters match that search" : "No matters yet"}
-          body={sp.q ? "Try a different search or clear the filters." : "Open your first matter — pick a client whose conflict check has passed."}
-          action={canWrite && !sp.q ? (
+          title={filtering ? "No matters match that search" : "No matters yet"}
+          body={filtering ? "Try a different search or clear the filters." : "Open your first matter — pick a client whose conflict check has passed."}
+          action={canWrite && !filtering ? (
             <Link href="/app/matters/new"><Button>+ New matter</Button></Link>
           ) : undefined}
         />
@@ -102,7 +96,8 @@ export default async function MattersPage({ searchParams }: { searchParams: Prom
                 <th className="py-2 pr-2 font-medium">Client</th>
                 <th className="py-2 pr-2 font-medium">Reference</th>
                 <th className="py-2 pr-2 font-medium">Responsible lawyer</th>
-                <th className="py-2 font-medium">Opened</th>
+                <th className="py-2 pr-2 font-medium">Opened</th>
+                <th className="py-2 font-medium">Added</th>
               </tr>
             </thead>
             <tbody>
@@ -116,7 +111,11 @@ export default async function MattersPage({ searchParams }: { searchParams: Prom
                   <td data-label="Client" className="py-3 pr-2">{m.client.name}</td>
                   <td data-label="Reference" className="py-3 pr-2 font-mono text-[13px]">{m.reference}</td>
                   <td data-label="Responsible lawyer" className="py-3 pr-2">{m.responsibleLawyer?.name ?? "—"}</td>
-                  <td data-label="Opened" className="py-3">{fmtDateLong(m.openedAt)}</td>
+                  <td data-label="Opened" className="py-3 pr-2">{fmtDateLong(m.openedAt)}</td>
+                  <td data-label="Added" className="py-3">
+                    {fmtDateLong(m.addedAt)}
+                    {m.addedBy && <div className="text-[13px] text-[#5b6577]">by {m.addedBy}</div>}
+                  </td>
                 </tr>
               ))}
             </tbody>

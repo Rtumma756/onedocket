@@ -67,6 +67,10 @@ export const SEED_USERS = [
   // export gate allows Firm Owner / Managing Partner only). Without a
   // seed user in one of those roles the export workflow is unreachable
   // with the seed as shipped (QA Bug 3, Phase 4a fix round).
+  // Demo avatars: free DiceBear illustrated avatars (api.dicebear.com,
+  // no key), computed per name at render time by src/lib/avatar.ts —
+  // never stored. Real photos would need a User photo column first;
+  // there is none (see schema).
   { id: seedUuid("u-whitfield"), name: "A. Whitfield", email: "whitfield@harbourlaw.example", role: "Firm Owner", initials: "AW", costRate: 150 },
   { id: seedUuid("u-tremblay"), name: "A. Tremblay", email: "tremblay@harbourlaw.example", role: "Lawyer", initials: "AT", costRate: 150 },
   { id: seedUuid("u-patel"), name: "J. Patel", email: "patel@harbourlaw.example", role: "Paralegal", initials: "JP", costRate: 90 },

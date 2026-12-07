@@ -9,7 +9,7 @@ import { hasPermission } from "@/lib/permissions";
 import { matterFinance } from "@/lib/engines/finance";
 import { fmtDateLong, matterAccessOrNull, visibleMattersWhere } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Button, Callout, Card, EmptyState, Field, Pill, StatCard, Textarea } from "@/components/ui/primitives";
+import { Button, Avatar, Callout, Card, EmptyState, Field, Pill, StatCard, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { addNoteAction, addParticipantAction, closeMatterAction, removeParticipantAction, reopenMatterAction } from "../actions";
@@ -23,6 +23,14 @@ function docketPill(status: string) {
     case "pending-confirmation": return <Pill tone="amber">Pending confirmation</Pill>;
     default: return <Pill tone="info">Suggested</Pill>;
   }
+}
+
+/** "Open 34 days" — days since openedAt (to closedAt for closed matters). */
+function openDuration(openedAt: Date, closedAt: Date | null, status: string): string {
+  const end = closedAt ?? new Date();
+  const days = Math.max(0, Math.floor((end.getTime() - openedAt.getTime()) / 86_400_000));
+  const label = days === 1 ? "1 day" : `${days} days`;
+  return status === "closed" ? `Open for ${label}` : `Open ${label}`;
 }
 
 export default async function MatterDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -40,7 +48,7 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
     where: { id, organizationId: ctx.user.organizationId },
     include: {
       client: true,
-      responsibleLawyer: { select: { id: true, name: true } },
+      responsibleLawyer: { select: { id: true, name: true, email: true } },
       participants: { include: { user: { select: { name: true } } } },
       docketEntries: { orderBy: { dueAt: "asc" }, take: 6 },
       tasks: { where: { status: "Open" }, orderBy: { dueAt: "asc" }, take: 6 },
@@ -78,6 +86,13 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
   const activity = await db.auditEvent.findMany({
     where: { organizationId: ctx.user.organizationId, entityType: "Matter", entityId: matter.id },
     orderBy: { at: "desc" }, take: 8, include: { actor: { select: { name: true } } },
+  });
+  // The creation event anchors the activity feed ("Added on … by …").
+  // Seeded matters have no matter.create event — the seed writes none —
+  // so the feed falls back to the matter's createdAt.
+  const createEvent = await db.auditEvent.findFirst({
+    where: { organizationId: ctx.user.organizationId, entityType: "Matter", entityId: matter.id, action: "matter.create" },
+    include: { actor: { select: { name: true } } },
   });
   const firmUsers = await db.user.findMany({
     where: { organizationId: ctx.user.organizationId, status: "active" },
@@ -118,6 +133,10 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
         <StatCard figure={fmtMoneyWhole(fin.trust.balance)} caption="Trust balance — separate, never fees" action={<span><Pill tone="teal">Trust — separate</Pill></span>} />
       </div>
 
+      {/* Main content + right-side details rail (Azure DevOps work-item
+          style). The rail stacks below the content under 1280px. */}
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-w-0">
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Docket */}
         <Card>
@@ -272,6 +291,10 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
         {/* Notes & activity */}
         <Card>
           <h2>Notes & activity</h2>
+          <p className="mb-3 text-[13px] text-[#5b6577]">
+            Added on {fmtDateLong(createEvent?.at ?? matter.createdAt)}
+            {createEvent?.actor?.name ? ` by ${createEvent.actor.name}` : ""}
+          </p>
           {matter.communications.length === 0 && activity.length === 0 ? (
             <p className="text-[15px] text-[#5b6577]">Nothing recorded yet — notes and matter events appear here.</p>
           ) : (
@@ -357,6 +380,60 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
             </>
           )}
         </Card>
+      </div>
+        </div>
+
+        {/* Right-side details rail. */}
+        <aside>
+          <Card>
+            <h2>Details</h2>
+            <div className="mb-4 flex items-center gap-3">
+              <Avatar
+                name={matter.responsibleLawyer?.name ?? "Unassigned"}
+                email={matter.responsibleLawyer?.email}
+                size={48}
+              />
+              <div className="min-w-0">
+                <div className="truncate font-semibold">{matter.responsibleLawyer?.name ?? "Not assigned"}</div>
+                <div className="text-[13px] text-[#5b6577]">Responsible lawyer</div>
+              </div>
+            </div>
+            <dl className="space-y-2 text-[15px]">
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#5b6577]">Open</dt>
+                <dd className="text-right font-medium">{openDuration(matter.openedAt, matter.closedAt, matter.status)}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#5b6577]">Modified</dt>
+                <dd className="text-right font-medium">{fmtDateLong(matter.updatedAt)}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#5b6577]">Reference</dt>
+                <dd className="text-right font-mono text-[13px]">{matter.reference}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#5b6577]">Client</dt>
+                <dd className="text-right font-medium"><Link href={`/app/clients/${matter.client.id}`}>{matter.client.name}</Link></dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#5b6577]">Area</dt>
+                <dd className="text-right font-medium">{matter.classification ?? "—"}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#5b6577]">Court</dt>
+                <dd className="text-right font-medium">{matter.court ?? "—"}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#5b6577]">File number</dt>
+                <dd className="text-right font-medium">{matter.fileNumber ?? "—"}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#5b6577]">Fee arrangement</dt>
+                <dd className="text-right font-medium">{matter.feeArrangement}</dd>
+              </div>
+            </dl>
+          </Card>
+        </aside>
       </div>
 
       <div className="mt-6">

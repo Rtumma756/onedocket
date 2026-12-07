@@ -26,41 +26,35 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
   const canWrite = hasPermission(ctx.user.roles, "docket", "write");
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const status = sp.status ?? "Open";
-  const chip = (href: string, label: string, active: boolean) => (
-    <Link key={href} href={href} className={`rounded-full border px-3 py-1 text-[13px] font-medium hover:no-underline ${active ? "border-[#1d4ed8] bg-[#1d4ed8] text-white" : "border-[#d9dee6] bg-white text-[#1a2233]"}`}>
-      {label}
-    </Link>
-  );
-  const base = (over: Record<string, string>) => {
-    const p = new URLSearchParams();
-    p.set("status", over.status ?? status);
-    if (over.mine ?? sp.mine) p.set("mine", over.mine ?? sp.mine ?? "");
-    if (over.matterId ?? sp.matterId) p.set("matterId", over.matterId ?? sp.matterId ?? "");
-    return `/app/tasks?${p.toString()}`;
-  };
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>Tasks</h1>
-          <p className="text-[#5b6577]">
-            {tasks.length} task{tasks.length === 1 ? "" : "s"} · Recurring tasks store the rule, not copies.
-          </p>
-        </div>
+      <div className="mb-3">
+        <h1>Tasks</h1>
+      </div>
+
+      {/* One toolbar row: filters + count + New. */}
+      <form method="get" className="mb-4 flex flex-wrap items-center gap-2">
+        <select name="status" defaultValue={status} aria-label="Filter by status" className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+          <option value="Open">Outstanding</option>
+          <option value="Done">Completed</option>
+          <option value="all">All</option>
+        </select>
+        <select name="mine" defaultValue={sp.mine ?? ""} aria-label="Filter by assignee" className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+          <option value="">Everyone</option>
+          <option value="1">Mine only</option>
+        </select>
+        {sp.matterId && <input type="hidden" name="matterId" value={sp.matterId} />}
+        <Button type="submit" variant="secondary">Apply</Button>
+        <span className="text-[13px] whitespace-nowrap text-[#5b6577]">
+          {tasks.length} task{tasks.length === 1 ? "" : "s"} · Recurring tasks store the rule, not copies.
+        </span>
         {canWrite && (
-          <Link href="/app/tasks/new">
+          <Link href="/app/tasks/new" className="ml-auto">
             <Button>+ New task</Button>
           </Link>
         )}
-      </div>
-
-      <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter tasks">
-        {chip(base({ status: "Open" }), "Outstanding", status === "Open")}
-        {chip(base({ status: "Done" }), "Completed", status === "Done")}
-        {chip(base({ status: "all" }), "All", status === "all")}
-        {chip(base({ mine: sp.mine === "1" ? "" : "1" }), sp.mine === "1" ? "Mine ✓" : "Mine", sp.mine === "1")}
-      </div>
+      </form>
 
       {tasks.length === 0 ? (
         <EmptyState

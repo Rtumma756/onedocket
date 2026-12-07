@@ -6,6 +6,11 @@
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
+// Avatar lives in ./avatar.tsx (client component — it needs onError
+// state for the no-blank-circle fallback). Re-exported here so existing
+// `from "@/components/ui/primitives"` imports keep working.
+export { Avatar } from "./avatar";
+
 type ButtonVariant = "primary" | "secondary" | "danger" | "ghost";
 
 export function Button({

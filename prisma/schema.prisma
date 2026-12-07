@@ -54,6 +54,13 @@ model User {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   name         String
   email        String   @unique
+  // No photo column on User: avatars are COMPUTED, never stored (see
+  // src/lib/avatar.ts). Demo users render a free DiceBear illustrated
+  // avatar seeded by name; if the image fails, a deterministic
+  // initials circle shows — never a stock photo of a real person.
+  // (Dec 7, 2026 recovery: an avatarUrl column shipped in the schema
+  // without its migration on the hosted DB broke every user query and
+  // sign-in outright. The column was dropped, not migrated.)
   passwordHash String
   status       String   @default("active") // active | invited | suspended
   // MFA is REQUIRED for firm users. mfaSecret is encrypted at rest

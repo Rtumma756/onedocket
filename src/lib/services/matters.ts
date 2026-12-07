@@ -217,7 +217,7 @@ export async function addMatterNote(db: Db, actor: Actor, matterId: string, body
   return note;
 }
 
-export async function listMatters(db: Db, actor: Actor, opts: { q?: string; status?: string; classification?: string } = {}) {
+export async function listMatters(db: Db, actor: Actor, opts: { q?: string; status?: string; classification?: string; responsibleLawyerId?: string } = {}) {
   requireOrgPermission(actor, "matters", "read");
   const where = visibleMattersWhere(actor);
   const and: object[] = [];
@@ -232,9 +232,29 @@ export async function listMatters(db: Db, actor: Actor, opts: { q?: string; stat
   }
   if (opts.status && opts.status !== "all") and.push({ status: opts.status });
   if (opts.classification && opts.classification !== "all") and.push({ classification: opts.classification });
-  return db.matter.findMany({
+  if (opts.responsibleLawyerId) and.push({ responsibleLawyerId: opts.responsibleLawyerId });
+  const matters = await db.matter.findMany({
     where: and.length ? { ...where, AND: and } : where,
     include: { client: true, responsibleLawyer: { select: { id: true, name: true } } },
     orderBy: [{ status: "asc" }, { createdAt: "desc" }],
+  });
+  // "Added" comes from the matter.create audit event (actor + timestamp).
+  // Seeded matters predate the event (the seed writes no matter.create
+  // events), so they fall back to the matter's createdAt with no actor.
+  const creates = await db.auditEvent.findMany({
+    where: {
+      organizationId: actor.organizationId, entityType: "Matter", action: "matter.create",
+      entityId: { in: matters.map((m) => m.id) },
+    },
+    include: { actor: { select: { name: true } } },
+  });
+  const createdById = new Map(creates.map((e) => [e.entityId, e]));
+  return matters.map((m) => {
+    const ev = m.id ? createdById.get(m.id) : undefined;
+    return {
+      ...m,
+      addedAt: ev?.at ?? m.createdAt,
+      addedBy: ev?.actor?.name ?? null,
+    };
   });
 }

@@ -46,38 +46,35 @@ export default async function DocketPage({ searchParams }: { searchParams: Promi
   const overdue = entries.filter((e) => e.status !== "completed" && e.dueAt < today);
   const dueToday = entries.filter((e) => e.status !== "completed" && e.dueAt.getTime() === today.getTime());
   const status = sp.status ?? "all";
-  const chip = (href: string, label: string, active: boolean) => (
-    <Link key={href} href={href} className={`rounded-full border px-3 py-1 text-[13px] font-medium hover:no-underline ${active ? "border-[#1d4ed8] bg-[#1d4ed8] text-white" : "border-[#d9dee6] bg-white text-[#1a2233]"}`}>
-      {label}
-    </Link>
-  );
-  const base = (s: string) => `/app/docket?status=${s}${sp.matterId ? `&matterId=${sp.matterId}` : ""}`;
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>Docket</h1>
-          <p className="text-[#5b6577]">
-            {entries.length} deadline{entries.length === 1 ? "" : "s"}
-            {overdue.length ? ` · ${overdue.length} overdue` : ""}{dueToday.length ? ` · ${dueToday.length} due today` : ""}
-            {sp.matterId ? " · filtered to one matter" : ""} · Deadline rules are DEMO — not lawyer-verified.
-          </p>
-        </div>
+      <div className="mb-3">
+        <h1>Docket</h1>
+      </div>
+
+      {/* One toolbar row: filter + counts + Add. */}
+      <form method="get" className="mb-4 flex flex-wrap items-center gap-2">
+        <select name="status" defaultValue={status} aria-label="Filter by status" className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
+          <option value="all">All</option>
+          <option value="suggested">Suggested</option>
+          <option value="pending-confirmation">Pending confirmation</option>
+          <option value="confirmed">Confirmed</option>
+          <option value="completed">Completed</option>
+        </select>
+        {sp.matterId && <input type="hidden" name="matterId" value={sp.matterId} />}
+        <Button type="submit" variant="secondary">Apply</Button>
+        <span className="text-[13px] whitespace-nowrap text-[#5b6577]">
+          {entries.length} deadline{entries.length === 1 ? "" : "s"}
+          {overdue.length ? ` · ${overdue.length} overdue` : ""}{dueToday.length ? ` · ${dueToday.length} due today` : ""}
+          {sp.matterId ? " · filtered to one matter" : ""} · Deadline rules are DEMO — not lawyer-verified.
+        </span>
         {canWrite && (
-          <Link href="/app/docket/new">
+          <Link href="/app/docket/new" className="ml-auto">
             <Button>+ Add a deadline</Button>
           </Link>
         )}
-      </div>
-
-      <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter by status">
-        {chip(base("all"), "All", status === "all")}
-        {chip(base("suggested"), "Suggested", status === "suggested")}
-        {chip(base("pending-confirmation"), "Pending confirmation", status === "pending-confirmation")}
-        {chip(base("confirmed"), "Confirmed", status === "confirmed")}
-        {chip(base("completed"), "Completed", status === "completed")}
-      </div>
+      </form>
 
       {entries.length === 0 ? (
         <EmptyState

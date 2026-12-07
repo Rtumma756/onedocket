@@ -54,11 +54,16 @@ If it fails, do NOT point the live app at the database.
 
 ## 4. Set DATABASE_URL on the Vercel project (production)
 
-Vercel project `prj_dQeK7r2HbWCQR3agfdR8lLeLEwuW`, team
-`team_RioNrdga3Q1JDQxnbYBPW1HM` (NOT Git-linked). Use the Vercel
+Vercel project `prj_Dw1vaNSlpyy6TKhE8RJDMGDyL57P`, team
+`team_RioNrdga3Q1JDQxnbYBPW1HM` (NOT Git-linked). **Correction Dec 6,
+~7:12 p.m.:** an earlier draft of this doc listed
+`prj_dQeK7r2HbWCQR3agfdR8lLeLEwuW` — that is the DESIGN-PACK project,
+not the app. The app project is `prj_Dw1vaNSlpyy6TKhE8RJDMGDyL57P`
+(confirmed in `app/.vercel-project.json` and in QA-REPORT-4b-RERUN2.md,
+which names the live 4b deployment under it). Use the Vercel
 connector's `create_project_env` tool with:
 
-- `projectId`: `prj_dQeK7r2HbWCQR3agfdR8lLeLEwuW`
+- `projectId`: `prj_Dw1vaNSlpyy6TKhE8RJDMGDyL57P`
 - `teamId`: `team_RioNrdga3Q1JDQxnbYBPW1HM`
 - `key`: `DATABASE_URL`
 - `value`: the pooler connection string from step 1
