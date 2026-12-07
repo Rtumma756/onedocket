@@ -12,6 +12,7 @@
 // All queries in the 4b services are organisation-scoped through these
 // helpers — firm-to-firm isolation is enforced here, never in the UI.
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { forbidden } from "next/navigation";
 import { hasPermission, resolveMatterAccess, type MatterAccess } from "./permissions";
 import { PermissionDeniedError } from "./permissions";
 
@@ -35,6 +36,23 @@ export class ValidationError extends Error {
 export function requireOrgPermission(actor: Actor, resource: string, action: string): void {
   if (!hasPermission(actor.roles, resource, action)) {
     throw new PermissionDeniedError(`${resource}.${action}`, "Your role does not allow this action.");
+  }
+}
+
+/** Page-load guard (BUG-3, Phase 4c fix round): a permission denial
+ *  thrown while a page loads used to surface as a generic HTTP 500,
+ *  because nothing mapped PermissionDeniedError to a status. Wrap the
+ *  page loader in this — a denial becomes Next's `forbidden()` (HTTP
+ *  403 + the plain-words page in src/app/forbidden.tsx) and every
+ *  other error still propagates untouched. The SERVICE layer still
+ *  throws PermissionDeniedError (tests depend on it) — only the page
+ *  boundary translates it. */
+export async function guardPage<T>(load: () => Promise<T>): Promise<T> {
+  try {
+    return await load();
+  } catch (e) {
+    if (e instanceof PermissionDeniedError) forbidden();
+    throw e;
   }
 }
 

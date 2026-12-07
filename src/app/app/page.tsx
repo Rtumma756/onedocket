@@ -5,10 +5,12 @@
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
+import { hasPermission } from "@/lib/permissions";
 import { loadFirmProof } from "@/lib/firm";
 import { countMatterAuditEvents } from "@/lib/audit";
 import { visibleMattersWhere } from "@/lib/access";
 import { fmtMoneyWhole, plural } from "@/lib/utils";
+import { TRUST_NOT_VALIDATED } from "@/lib/services/trust";
 import { Button, Callout, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 
 export const dynamic = "force-dynamic";
@@ -69,12 +71,20 @@ export default async function AppHome() {
             {user.mfaEnabled ? "on" : "off — set it up"}
           </p>
         </div>
-        <Link href="/app/matters">
-          <Button>+ New matter</Button>
-        </Link>
+        {/* Finding #5 (Phase 4c fix round): the "+ New matter" button
+            used to show to EVERYONE and linked to the matters list,
+            not the creation form. It is now gated on matters.write
+            and links to /app/matters/new — a user who cannot create a
+            matter sees no button at all. */}
+        {hasPermission(user.roles, "matters", "write") && (
+          <Link href="/app/matters/new">
+            <Button>+ New matter</Button>
+          </Link>
+        )}
       </div>
 
       {proof ? (
+        <>
         <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
             figure={String(proof.matterCount)}
@@ -89,14 +99,21 @@ export default async function AppHome() {
           <StatCard
             figure={fmtMoneyWhole(proof.trust.balance)}
             caption="Trust balance on your matters — separate, never fees"
-            action={<Link href="/app/trust">Trust & retainers →</Link>}
+            // Finding #5: do not link a user to a page they would be
+            // denied on — the Trust link is gated on trust.read.
+            action={hasPermission(user.roles, "trust", "read") ? <Link href="/app/trust">Trust & retainers →</Link> : undefined}
           />
           <StatCard
             figure={`${proof.utilization}%`}
             caption="Billable utilisation on your matters"
-            action={<Link href="/app/reports">Reports →</Link>}
+            // Finding #5: same gate for Reports (reports.read).
+            action={hasPermission(user.roles, "reports", "read") ? <Link href="/app/reports">Reports →</Link> : undefined}
           />
         </div>
+        {/* BUG-2: the trust figure above carries the G1 label — the
+            ledger is not yet validated for Ontario legal accounting. */}
+        <p className="mb-6 -mt-3 text-[13px] text-[#5b6577]">{TRUST_NOT_VALIDATED}.</p>
+        </>
       ) : (
         <EmptyState
           title="No firm data yet"

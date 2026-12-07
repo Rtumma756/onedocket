@@ -6,17 +6,16 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { requireOrgPermission, visibleMattersWhere } from "@/lib/access";
+import { guardPage, requireOrgPermission, visibleMattersWhere } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Button, Callout, Card, EmptyState, Field, Pill } from "@/components/ui/primitives";
-import { ActionForm, FormFieldError } from "@/components/ui/forms";
+import { Callout, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listRetainers, TRUST_NOT_VALIDATED } from "@/lib/services/trust";
-import { createRetainerAction } from "./actions";
+import { CreateRetainerCard } from "./create-retainer";
 
 export const dynamic = "force-dynamic";
 
-export default async function RetainerPage() {
+async function RetainerPageContent() {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
@@ -92,36 +91,20 @@ export default async function RetainerPage() {
       )}
 
       {canWrite && (
-        <Card>
-          <h2>Create a retainer</h2>
-          <p className="mb-3 text-[13px] text-[#5b6577]">
-            The initial amount is deposited into trust as a receipt in the same step. A matter that already has a
-            retainer cannot get a second one — replenish it from the Trust page instead.
-          </p>
-          {mattersWithoutRetainer.length === 0 ? (
-            <p className="text-[15px] text-[#5b6577]">Every matter you can see already has a retainer.</p>
-          ) : (
-            <ActionForm action={createRetainerAction} submitLabel="Create retainer">
-              <Field label="Matter" htmlFor="retainer-matter">
-                <select name="matterId" id="retainer-matter" required className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
-                  {mattersWithoutRetainer.map((m) => <option key={m.id} value={m.id}>{m.title} ({m.reference})</option>)}
-                </select>
-              </Field>
-              <Field label="Initial retainer amount ($)" htmlFor="retainer-amount">
-                <input name="amount" id="retainer-amount" inputMode="decimal" required placeholder="5000" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]" />
-                <FormFieldError name="amount" />
-              </Field>
-              <Field label="Alert when the balance falls below ($) — optional" htmlFor="retainer-threshold">
-                <input name="thresholdAlertAt" id="retainer-threshold" inputMode="decimal" placeholder="1250" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]" />
-                <FormFieldError name="thresholdAlertAt" />
-              </Field>
-            </ActionForm>
-          )}
-          <div className="mt-4">
-            <Link href="/app/trust"><Button variant="secondary">← Back to Trust</Button></Link>
-          </div>
-        </Card>
+        // BUG-1: the create card is a client wrapper that stays mounted
+        // — the "Retainer created" confirmation lives in its banner, so
+        // it survives the form being replaced once the last matter gets
+        // a retainer.
+        <CreateRetainerCard
+          mattersWithoutRetainer={mattersWithoutRetainer.map((m) => ({ id: m.id, title: m.title, reference: m.reference }))}
+        />
       )}
     </div>
   );
+}
+
+// BUG-3: a permission denial while this page loads renders the
+// plain-words 403 page (src/app/forbidden.tsx), not a generic 500.
+export default async function RetainerPage() {
+  return guardPage(RetainerPageContent);
 }

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong } from "@/lib/access";
+import { fmtDateLong, guardPage } from "@/lib/access";
 import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listMatters, MATTER_CLASSIFICATIONS } from "@/lib/services/matters";
@@ -18,7 +18,7 @@ function statusPill(status: string) {
   return <Pill tone="amber">Reopened</Pill>;
 }
 
-export default async function MattersPage({ searchParams }: { searchParams: Promise<{ q?: string; status?: string; classification?: string; lawyer?: string }> }) {
+async function MattersPageContent({ searchParams }: { searchParams: Promise<{ q?: string; status?: string; classification?: string; lawyer?: string }> }) {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const sp = await searchParams;
@@ -143,4 +143,11 @@ export default async function MattersPage({ searchParams }: { searchParams: Prom
       )}
     </div>
   );
+}
+
+// BUG-3: a permission denial while this page loads (listMatters /
+// listTasks require matters.read / docket.read) renders the plain-words
+// 403 page (src/app/forbidden.tsx), not a generic 500.
+export default async function MattersPage({ searchParams }: { searchParams: Promise<{ q?: string; status?: string; classification?: string; lawyer?: string }> }) {
+  return guardPage(() => MattersPageContent({ searchParams }));
 }

@@ -12,7 +12,7 @@
 import { PrismaClient } from "@prisma/client";
 import { hashPassword } from "../src/lib/auth.js";
 import { ROLE_PERMISSION_MATRIX } from "../src/lib/permissions.js";
-import { buildCanonicalSeed, EXPECTED_SEED, SEED_ORG } from "./seed-data.js";
+import { buildCanonicalSeed, EXPECTED_SEED, SEED_ORG, seedUuid } from "./seed-data.js";
 import { RULE_SETS } from "../src/lib/engines/rules.js";
 import { matterFinance, firmTotals, retainerSummary } from "../src/lib/engines/finance.js";
 import { writeAuditEvent } from "../src/lib/audit.js";
@@ -158,6 +158,15 @@ async function main(): Promise<void> {
           participants: {
             create: [
               { userId: m.responsibleLawyerId, role: "responsible lawyer", permissions: ["matters.read", "matters.write", "documents.read", "documents.write", "financials.read", "tasks.write", "docket.write"] },
+              // Phase 4c fix round: A. Anand (Lawyer, unenrolled demo
+              // user) is an additional PARTICIPANT on the Chen matter
+              // only — not responsible lawyer, no new matter, no
+              // figure changes. The permissions are what a lawyer
+              // participant needs to see the matter, its documents and
+              // financials and to work its tasks and docket.
+              ...(m.id === seedUuid("m-chen")
+                ? [{ userId: seedUuid("u-anand"), role: "participant", permissions: ["matters.read", "documents.read", "financials.read", "tasks.write", "docket.write"] }]
+                : []),
             ],
           },
           retainers: {

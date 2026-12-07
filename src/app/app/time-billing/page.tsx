@@ -7,7 +7,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { CATEGORIES, entryDollars, firmTotals, isUnbilledWork } from "@/lib/engines/finance";
-import { fmtDateLong } from "@/lib/access";
+import { fmtDateLong, guardPage } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
@@ -18,7 +18,7 @@ import { TimerWidget } from "./timer";
 
 export const dynamic = "force-dynamic";
 
-export default async function TimeBillingPage({ searchParams }: { searchParams: Promise<{ matterId?: string }> }) {
+async function TimeBillingPageContent({ searchParams }: { searchParams: Promise<{ matterId?: string }> }) {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const sp = await searchParams;
@@ -232,4 +232,9 @@ export default async function TimeBillingPage({ searchParams }: { searchParams: 
       </Card>
     </div>
   );
+}
+
+// BUG-3: a permission denial while this page loads renders the plain-words 403 page (src/app/forbidden.tsx), not a generic 500.
+export default async function TimeBillingPage({ searchParams }: { searchParams: Promise<{ matterId?: string }> }) {
+  return guardPage(() => TimeBillingPageContent({ searchParams }));
 }

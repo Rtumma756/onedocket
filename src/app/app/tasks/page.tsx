@@ -4,7 +4,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong } from "@/lib/access";
+import { fmtDateLong, guardPage } from "@/lib/access";
 import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listTasks, nextOccurrence } from "@/lib/services/tasks";
@@ -13,7 +13,7 @@ import { ActionForm } from "@/components/ui/forms";
 
 export const dynamic = "force-dynamic";
 
-export default async function TasksPage({ searchParams }: { searchParams: Promise<{ status?: string; mine?: string; matterId?: string }> }) {
+async function TasksPageContent({ searchParams }: { searchParams: Promise<{ status?: string; mine?: string; matterId?: string }> }) {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const sp = await searchParams;
@@ -117,4 +117,11 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
       )}
     </div>
   );
+}
+
+// BUG-3: a permission denial while this page loads (listMatters /
+// listTasks require matters.read / docket.read) renders the plain-words
+// 403 page (src/app/forbidden.tsx), not a generic 500.
+export default async function TasksPage({ searchParams }: { searchParams: Promise<{ status?: string; mine?: string; matterId?: string }> }) {
+  return guardPage(() => TasksPageContent({ searchParams }));
 }

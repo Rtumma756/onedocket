@@ -5,7 +5,7 @@ import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { fmtDateLong } from "@/lib/access";
+import { fmtDateLong, guardPage } from "@/lib/access";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +18,7 @@ function conflictPill(status: string) {
   }
 }
 
-export default async function ClientsPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
+async function ClientsPageContent({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const { q } = await searchParams;
@@ -106,4 +106,10 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
       )}
     </div>
   );
+}
+
+// BUG-3: a permission denial while this page loads renders the
+// plain-words 403 page (src/app/forbidden.tsx), not a generic 500.
+export default async function ClientsPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
+  return guardPage(() => ClientsPageContent({ searchParams }));
 }

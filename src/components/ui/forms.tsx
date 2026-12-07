@@ -19,6 +19,11 @@ type FormAction = (state: ActionState, formData: FormData) => Promise<ActionStat
 
 const FormStateContext = createContext<ActionState>({ ok: false });
 
+// Lets a form that submits without ActionForm (e.g. the create-retainer
+// card, which must own its submit so the confirmation survives the form
+// unmounting) still render field errors with FormFieldError.
+export const FormStateProvider = FormStateContext.Provider;
+
 export function useFormState(): ActionState {
   return useContext(FormStateContext);
 }
@@ -40,22 +45,51 @@ export function ActionForm({
   children,
   className,
   encType,
+  onResult,
 }: {
   action: FormAction;
   submitLabel: string;
   children: ReactNode;
   className?: string;
   encType?: "multipart/form-data" | "application/x-www-form-urlencoded";
+  // BUG-1 (Phase 4c fix round): the success/error message renders
+  // inside this form, but some forms unmount on success (the
+  // approve/decline forms leave with their queue item; the
+  // create-retainer form is replaced once the last matter gets one),
+  // so the message never appears. Pass onResult to lift the result to
+  // a banner that survives the unmount — the parent renders it
+  // outside the conditional. Fired once per result state.
+  // LIMIT (verified live): this only fires when the form stays
+  // mounted long enough for its ok-state commit to render. When the
+  // action revalidates the page, React batches the ok-state update
+  // with the refresh and the form unmounts in the same transition —
+  // the effect never runs. The unmounting cases (trust approve/decline,
+  // create retainer) therefore call their server action directly from
+  // the surviving parent instead; onResult remains for forms that stay
+  // mounted.
+  onResult?: (state: ActionState) => void;
 }) {
   const [state, formAction, pending] = useActionState(action, { ok: false });
   const formRef = useRef<HTMLFormElement>(null);
   const submittedRef = useRef<FormData | null>(null);
+  const reportedRef = useRef<ActionState | null>(null);
 
   // Capture what the user submitted, then dispatch.
   const submit = (fd: FormData) => {
     submittedRef.current = fd;
     formAction(fd);
   };
+
+  // BUG-1: lift the result out of the form so a parent banner can
+  // show it after this form unmounts. Fires once per result state
+  // (ok or error); the initial { ok: false } state never fires.
+  useEffect(() => {
+    if (!onResult) return;
+    if (!state.ok && !state.error) return;
+    if (reportedRef.current === state) return;
+    reportedRef.current = state;
+    onResult(state);
+  }, [state, onResult]);
 
   // BUG 6: when the action fails, restore the submitted values into the
   // form fields so valid work is not lost. Runs only on an error state;

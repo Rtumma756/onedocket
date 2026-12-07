@@ -21,7 +21,7 @@ import { loadFirmProof } from "../src/lib/firm";
 import { countMatterAuditEvents, writeAuditEvent } from "../src/lib/audit";
 import { visibleMattersWhere } from "../src/lib/access";
 import { completeDocketEntry, confirmDocketEntry, filterApplicableDocketEntries, isApplicableDocketEntry, submitDocketEntry } from "../src/lib/services/docket";
-import { signIn, getSessionContext, generateMfaSecret, verifyTotp, enrolMfa, verifyMfa } from "../src/lib/auth";
+import { signIn, getSessionContext, generateMfaSecret, verifyTotp, enrolMfa, verifyMfa, hashPassword } from "../src/lib/auth";
 import { assignRoleToUser, revokeRoleFromUser } from "../src/lib/admin";
 
 const TEST_DB = process.env.TEST_DATABASE_URL;
@@ -52,7 +52,7 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
       db!.trustTransaction.count({ where: { trustAccount: { organizationId: SEED_ORG.id } } }),
     ]);
     expect(orgs).toBe(1);
-    expect(users).toBe(6);
+    expect(users).toBe(7);
     expect(matters).toBe(EXPECTED_SEED.matters);
     expect(clients).toBe(6);
     expect(entries).toBe(35);
@@ -193,8 +193,9 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
     expect(unknown.ok).toBe(false);
   });
 
-  // bcrypt (12 rounds) + TOTP + backup-code hashing makes this the slowest
-  // test; it needs a longer timeout than vitest's 5s default.
+  // Sign-in does cost-12 bcrypt compares, so this test needs a longer
+  // timeout than vitest's 5s default. (Backup-code hashing is HMAC
+  // now — fast — since the Phase 4c fix round.)
   it("MFA round-trip: enrol with a valid TOTP code, then sign-in requires MFA and a backup code works once", async () => {
     const patel = await db!.user.findUnique({ where: { email: "patel@harbourlaw.example" } });
     expect(patel!.mfaEnabled).toBe(false);
@@ -219,6 +220,59 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
     if (!signedIn3.ok) throw new Error("third MFA sign-in failed");
     expect((await verifyMfa(db!, signedIn3.token, backup)).ok).toBe(false);
   }, 30_000);
+
+  // Phase 4c fix round — backup codes are HMAC-SHA256 now, not 10
+  // sequential cost-12 bcrypt hashes (~30–50 s on serverless CPU).
+  // Enrolment must complete in well under 5 s, new (HMAC) codes must
+  // verify, and a legacy bcrypt-hashed code must still verify.
+  it("MFA backup codes: fast HMAC enrolment, new code verifies, legacy bcrypt code still works", async () => {
+    const anand = await db!.user.findUnique({ where: { email: "anand@harbourlaw.example" } });
+    expect(anand).not.toBeNull();
+    expect(anand!.mfaEnabled).toBe(false);
+    const { secret } = generateMfaSecret("anand@harbourlaw.example");
+    const code = authenticator.generate(secret);
+    const started = Date.now();
+    const enrolled = await enrolMfa(db!, anand!.id, secret, code);
+    const elapsedMs = Date.now() - started;
+    expect(enrolled.ok).toBe(true);
+    expect(enrolled.backupCodes!.length).toBe(10);
+    expect(elapsedMs).toBeLessThan(5000);
+    const stored = await db!.mfaBackupCode.findMany({ where: { userId: anand!.id, usedAt: null } });
+    expect(stored).toHaveLength(10);
+    for (const row of stored) expect(row.codeHash).toMatch(/^[0-9a-f]{64}$/);
+    // New HMAC backup code verifies and is spent.
+    const s1 = await signIn(db!, "anand@harbourlaw.example", DEMO_PASSWORD);
+    expect(s1.ok).toBe(true);
+    if (!s1.ok) throw new Error("MFA sign-in failed");
+    expect(s1.needsMfa).toBe(true);
+    expect((await verifyMfa(db!, s1.token, enrolled.backupCodes![0])).ok).toBe(true);
+    // Legacy bcrypt-hashed backup code (issued before the HMAC change)
+    // still verifies through the fallback.
+    const legacyCode = "ABCDE-FGHIJ";
+    await db!.mfaBackupCode.create({ data: { userId: anand!.id, codeHash: hashPassword(legacyCode) } });
+    const s2 = await signIn(db!, "anand@harbourlaw.example", DEMO_PASSWORD);
+    if (!s2.ok) throw new Error("second MFA sign-in failed");
+    expect((await verifyMfa(db!, s2.token, legacyCode)).ok).toBe(true);
+  }, 30_000);
+
+  // Phase 4c fix round — A. Anand is the unenrolled Lawyer demo user
+  // for future UAT: participant on the Chen matter only, never
+  // responsible lawyer, no new matter, no figure changes.
+  it("seed: A. Anand is a participant on the Chen matter only", async () => {
+    const anand = await db!.user.findUnique({ where: { email: "anand@harbourlaw.example" } });
+    expect(anand).not.toBeNull();
+    // Note: no mfaEnabled assertion here — the HMAC backup-code test
+    // above enrols Anand's MFA first (test files run in order).
+    expect(anand!.status).toBe("active");
+    const roles = await db!.userRole.findMany({ where: { userId: anand!.id }, include: { role: true } });
+    expect(roles.map((r) => r.role.name)).toEqual(["Lawyer"]);
+    const parts = await db!.matterParticipant.findMany({ where: { userId: anand!.id } });
+    expect(parts).toHaveLength(1);
+    expect(parts[0].matterId).toBe(seedUuid("m-chen"));
+    expect(parts[0].permissions).toEqual(["matters.read", "documents.read", "financials.read", "tasks.write", "docket.write"]);
+    const chen = await db!.matter.findUnique({ where: { id: seedUuid("m-chen") } });
+    expect(chen!.responsibleLawyerId).not.toBe(anand!.id);
+  });
 
   it("stale hosted deadline rows for a non-litigation matter are hidden at read time — Nguyen shows only the firm-rule line", async () => {
     // Reproduces the HOSTED state the Dec 7 UAT saw: the old seed wrote

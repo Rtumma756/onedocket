@@ -9,7 +9,7 @@
 //     until enrolment completes. External clients are exempt (portal).
 import bcrypt from "bcryptjs";
 import { authenticator } from "otplib";
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PrismaClient, User } from "@prisma/client";
 import { getDb } from "./db";
 
@@ -142,6 +142,36 @@ export async function signIn(
 
 // ---------- MFA enrolment & verification ----------
 
+// Backup-code hashing (Phase 4c fix round): enrolment used to do 10
+// sequential cost-12 bcrypt hashes — bcryptjs is pure JS and slow on
+// serverless CPU, which made enrolment take ~30–50 s ("Verifying…" /
+// "Saving your MFA setup…"). Backup codes are high-entropy random
+// strings (10 hex chars), so a fast keyed hash is the right tool:
+// HMAC-SHA256 keyed by the MFA encryption key. Codes issued before
+// this change are still bcrypt-hashed — verifyMfa keeps a bcrypt
+// fallback for those (see isBcryptHash below). Passwords still use
+// cost-12 bcrypt (hashPassword / verifyPassword, unchanged).
+function hashBackupCode(code: string): string {
+  return createHmac("sha256", mfaKey()).update(code).digest("hex");
+}
+
+function isBcryptHash(hash: string): boolean {
+  return hash.startsWith("$2");
+}
+
+function backupCodeMatches(code: string, storedHash: string): boolean {
+  if (isBcryptHash(storedHash)) return bcrypt.compareSync(code, storedHash);
+  // HMAC hex (64 chars). Try the code as typed, then with spaces and
+  // dashes stripped — the issued format is "XXXXX-XXXXX" and users
+  // often type it without the dash.
+  for (const candidate of [code, code.replace(/[\s-]/g, "")]) {
+    const a = Buffer.from(hashBackupCode(candidate), "hex");
+    const b = Buffer.from(storedHash, "hex");
+    if (a.length === b.length && timingSafeEqual(a, b)) return true;
+  }
+  return false;
+}
+
 export function generateMfaSecret(email: string): { secret: string; otpauthUrl: string } {
   const secret = authenticator.generateSecret();
   const otpauthUrl = authenticator.keyuri(email, "OneDocket", secret);
@@ -167,7 +197,7 @@ export async function enrolMfa(
     db.user.update({ where: { id: userId }, data: { mfaEnabled: true, mfaSecret: encryptSecret(secret) } }),
     db.mfaBackupCode.deleteMany({ where: { userId } }),
     ...backupCodes.map((code) =>
-      db.mfaBackupCode.create({ data: { userId, codeHash: bcrypt.hashSync(code, BCRYPT_ROUNDS) } }),
+      db.mfaBackupCode.create({ data: { userId, codeHash: hashBackupCode(code) } }),
     ),
   ]);
   return { ok: true, backupCodes };
@@ -195,7 +225,7 @@ export async function verifyMfa(
   }
   const codes = await db.mfaBackupCode.findMany({ where: { userId: user.id, usedAt: null } });
   for (const row of codes) {
-    if (bcrypt.compareSync(code, row.codeHash)) {
+    if (backupCodeMatches(code, row.codeHash)) {
       await db.$transaction([
         db.mfaBackupCode.update({ where: { id: row.id }, data: { usedAt: new Date() } }),
         db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date() } }),

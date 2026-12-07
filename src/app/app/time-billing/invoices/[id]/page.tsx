@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong, matterAccessOrNull } from "@/lib/access";
+import { fmtDateLong, guardPage, matterAccessOrNull } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
@@ -15,7 +15,7 @@ import { todayISO } from "@/lib/access";
 
 export const dynamic = "force-dynamic";
 
-export default async function InvoiceDetailPage({ params }: { params: Promise<{ id: string }> }) {
+async function InvoiceDetailPageContent({ params }: { params: Promise<{ id: string }> }) {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const { id } = await params;
@@ -151,4 +151,9 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
       </div>
     </div>
   );
+}
+
+// BUG-3: a permission denial while this page loads renders the plain-words 403 page (src/app/forbidden.tsx), not a generic 500.
+export default async function InvoiceDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  return guardPage(() => InvoiceDetailPageContent({ params }));
 }

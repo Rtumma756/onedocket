@@ -521,9 +521,9 @@ describe("finance — canonical seed reconciliation (EXPECTED_SEED)", () => {
   // look matters up by their human reference, which is the stable handle.
   const matterIdByRef = (ref: string) => seed.matters.find((m) => m.reference === ref)!.id;
 
-  it("seed shape: 6 matters, 6 users, 6 clients, 35 time entries, 9 invoices, 10 trust transactions", () => {
+  it("seed shape: 6 matters, 7 users, 6 clients, 35 time entries, 9 invoices, 10 trust transactions", () => {
     expect(seed.matters.length).toBe(6);
-    expect(seed.users.length).toBe(6);
+    expect(seed.users.length).toBe(7);
     expect(seed.clients.length).toBe(6);
     expect(seed.timeEntries.length).toBe(35);
     expect(seed.invoices.length).toBe(9);

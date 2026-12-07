@@ -6,16 +6,14 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong, requireOrgPermission } from "@/lib/access";
+import { fmtDateLong, guardPage, requireOrgPermission } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Callout, Card, EmptyState, Field, Pill, StatCard } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listPendingWithdrawals, listTrustOverview, TRUST_NOT_VALIDATED } from "@/lib/services/trust";
-import {
-  approveTrustWithdrawalAction, recordTrustReceiptAction, rejectTrustWithdrawalAction,
-  requestTrustWithdrawalAction,
-} from "./actions";
+import { recordTrustReceiptAction, requestTrustWithdrawalAction } from "./actions";
+import { PendingWithdrawals } from "./pending-withdrawals";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +23,7 @@ function typePill(type: string) {
   return <Pill tone="amber">Used</Pill>;
 }
 
-export default async function TrustPage() {
+async function TrustPageContent() {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
@@ -64,41 +62,23 @@ export default async function TrustPage() {
         <StatCard figure={String(pending.length)} caption="Withdrawals waiting for a second approver" action={<Link href="/app/retainer">Retainers →</Link>} />
       </div>
 
-      {pending.length > 0 && (
-        <Card className="mb-6">
-          <h2>Withdrawals waiting for approval</h2>
-          <p className="text-[13px] text-[#5b6577]">
-            Dual control: the person who requested a withdrawal cannot approve it — a second person must.
-          </p>
-          <ul className="mt-3 divide-y divide-[#d9dee6]">
-            {pending.map((p) => (
-              <li key={p.requestId} className="flex flex-wrap items-start justify-between gap-3 py-3">
-                <div>
-                  <div className="font-semibold">
-                    {fmtMoneyWhole(p.amount)} — {p.matterTitle} <span className="font-mono text-[13px] font-normal">({p.matterReference})</span>
-                  </div>
-                  <div className="text-[13px] text-[#5b6577]">
-                    Requested by {p.requestedByName ?? "someone in the firm"} · {fmtDateLong(p.requestedAt)}
-                    {p.note ? ` · ${p.note}` : ""}
-                  </div>
-                </div>
-                {canApprove && p.requestedById !== ctx.user.id ? (
-                  <div className="flex gap-2">
-                    <ActionForm action={approveTrustWithdrawalAction} submitLabel="Approve">
-                      <input type="hidden" name="requestId" value={p.requestId} />
-                    </ActionForm>
-                    <ActionForm action={rejectTrustWithdrawalAction} submitLabel="Decline">
-                      <input type="hidden" name="requestId" value={p.requestId} />
-                    </ActionForm>
-                  </div>
-                ) : (
-                  <Pill tone="amber">Waiting for a second approver</Pill>
-                )}
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
+      {/* BUG-1: the queue card renders unconditionally — the
+          Approve/Decline confirmation lives in the client component's
+          banner, so it survives the queue clearing. */}
+      <PendingWithdrawals
+        pending={pending.map((p) => ({
+          requestId: p.requestId,
+          matterTitle: p.matterTitle,
+          matterReference: p.matterReference,
+          amount: p.amount,
+          note: p.note,
+          requestedById: p.requestedById,
+          requestedByName: p.requestedByName,
+          requestedAtLabel: fmtDateLong(p.requestedAt),
+        }))}
+        canApprove={canApprove}
+        currentUserId={ctx.user.id}
+      />
 
       <Card className="mb-6">
         <h2>Trust by matter</h2>
@@ -232,4 +212,10 @@ export default async function TrustPage() {
       )}
     </div>
   );
+}
+
+// BUG-3: a permission denial while this page loads renders the
+// plain-words 403 page (src/app/forbidden.tsx), not a generic 500.
+export default async function TrustPage() {
+  return guardPage(TrustPageContent);
 }

@@ -5,16 +5,17 @@
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
-import { fmtDateLong } from "@/lib/access";
+import { fmtDateLong, guardPage } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { fmtHours } from "@/lib/engines/finance";
 import { Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { loadReports } from "@/lib/services/reports";
+import { TRUST_NOT_VALIDATED } from "@/lib/services/trust";
 
 export const dynamic = "force-dynamic";
 
-export default async function ReportsPage() {
+async function ReportsPageContent() {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
@@ -183,10 +184,17 @@ export default async function ReportsPage() {
 
       <div className="mt-6">
         <p className="text-[13px] text-[#5b6577]">
-          Trust figures here are the same derived ledger as the Trust page.{" "}
+          Trust figures here are the same derived ledger as the Trust page. {TRUST_NOT_VALIDATED}.{" "}
           <Pill tone="teal">Trust — separate, never fees</Pill>
         </p>
       </div>
     </div>
   );
+}
+
+// BUG-3: a permission denial while this page loads (loadReports
+// requires reports.read) renders the plain-words 403 page
+// (src/app/forbidden.tsx), not a generic 500.
+export default async function ReportsPage() {
+  return guardPage(ReportsPageContent);
 }

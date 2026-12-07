@@ -10,6 +10,7 @@ import { matterFinance } from "@/lib/engines/finance";
 import { fmtDateLong, matterAccessOrNull, visibleMattersWhere } from "@/lib/access";
 import { filterApplicableDocketEntries } from "@/lib/services/docket";
 import { buildCaseOutline } from "@/lib/services/outline";
+import { TRUST_NOT_VALIDATED } from "@/lib/services/trust";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Avatar, Callout, Card, EmptyState, Field, Pill, StatCard, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
@@ -170,6 +171,10 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
         <StatCard figure={fmtMoneyWhole(fin.unbilled)} caption="Unbilled work (WIP)" action={<Link href="/app/time-billing">Review unbilled →</Link>} />
         <StatCard figure={fmtMoneyWhole(fin.trust.balance)} caption="Trust balance — separate, never fees" action={<span><Pill tone="teal">Trust — separate</Pill></span>} />
       </div>
+
+      {/* BUG-2: the trust figure above carries the G1 label — the
+          ledger is not yet validated for Ontario legal accounting. */}
+      <p className="mb-6 -mt-3 text-[13px] text-[#5b6577]">{TRUST_NOT_VALIDATED}.</p>
 
       {/* Case outline (Phase 4c): Matter = Epic → Stage = Feature → Task. */}
       <Card className="mb-6" >

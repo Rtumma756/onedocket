@@ -79,6 +79,13 @@ export const SEED_USERS = [
   { id: seedUuid("u-roy"), name: "M. Roy", email: "roy@harbourlaw.example", role: "Lawyer", initials: "MR", costRate: 120 },
   // DocketCA's "Admin" maps to Legal Assistant in the OneDocket role set.
   { id: seedUuid("u-singh"), name: "S. Singh", email: "singh@harbourlaw.example", role: "Legal Assistant", initials: "SS", costRate: 60 },
+  // Phase 4c fix round — an UNENROLLED Lawyer demo user with a matter
+  // assigned, so future UAT can sign in as a lawyer and see a matter
+  // without enrolling anyone else first. Participant (not responsible
+  // lawyer) on the Chen matter only — no new matter, no new time
+  // entries, no figure changes. Added by seed.ts as an extra
+  // participant on OD-2026-0147 with the permissions below.
+  { id: seedUuid("u-anand"), name: "A. Anand", email: "anand@harbourlaw.example", role: "Lawyer", initials: "AA", costRate: 120 },
 ];
 
 function d(offset: number): string {
@@ -425,7 +432,7 @@ export function buildCanonicalSeed(): CanonicalSeed {
 // engine tests and by the seed script after loading into Postgres).
 export const EXPECTED_SEED = {
   matters: 6,
-  users: 6,
+  users: 7,
   billed: 29200,
   unbilled: 6650,
   totalWorkValue: 35850,
