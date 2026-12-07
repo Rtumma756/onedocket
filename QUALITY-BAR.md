@@ -80,6 +80,7 @@ Current status (Dec 7, 2026 follow-up fix round — read-time deadline filter + 
 - NIT-1 fixed: home audit count is now scoped to audit events on the viewer's visible matters (`countMatterAuditEvents`, `src/lib/audit.ts`); footer relabelled "audit events on your matters".
 - Grammar fixed: home footer uses `plural()` (`src/lib/utils.ts`) — "1 matter", "0 matters", "1 audit event".
 - No schema change; no avatarUrl reintroduced; no trust/billing/ledger code changed; `hosted-avatar-migration.sql` NOT applied (still SUPERSEDED).
+- Deployment **dpl_FQkM6UD5uWPxdwVAMJgHVmjJNahY** READY, https://onedocket-rtumma756.vercel.app (HTTP 200 on the public homepage, no "database not connected" text; /auth/signin renders). Commit ce28d2e.
 - Live signed-in UAT (Patel home figures, Nguyen deadline list) still owed — needs a live browser + phone test; not claimed verified here.
 
 Current status (Dec 7, 2026 fix round — home figures scoped to viewer + area-aware deadlines):
