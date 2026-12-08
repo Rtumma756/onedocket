@@ -11,7 +11,7 @@ import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Callout, Card, EmptyState, Field, Pill, StatCard } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { listPendingWithdrawals, listTrustOverview, TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
+import { listPendingWithdrawals, listTrustOverview, TRUST_PAGE_CALLOUT, TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 import { recordTrustReceiptAction, requestTrustWithdrawalAction } from "./actions";
 import { PendingWithdrawals } from "./pending-withdrawals";
 
@@ -52,9 +52,7 @@ async function TrustPageContent() {
 
       <div className="mb-4">
         <Callout tone="amber">
-          <strong>{TRUST_VALIDATION_NOTE}.</strong> This ledger records trust receipts and withdrawals. Ana, an
-          Ontario lawyer, gave a high-level validation; one more review round is pending before it is fully
-          validated.
+          <strong>{TRUST_VALIDATION_NOTE}.</strong> {TRUST_PAGE_CALLOUT}
         </Callout>
       </div>
 

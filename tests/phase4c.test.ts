@@ -22,7 +22,7 @@ import { createTask, completeTask } from "../src/lib/services/tasks";
 import {
   approveTrustWithdrawal, createRetainer, listPendingWithdrawals, listRetainers,
   listTrustOverview, recordTrustReceipt, rejectTrustWithdrawal, requestTrustWithdrawal,
-  TRUST_VALIDATION_NOTE,
+  RETAINER_PAGE_CALLOUT, TRUST_LABEL_STRINGS, TRUST_PAGE_CALLOUT, TRUST_VALIDATION_NOTE,
 } from "../src/lib/services/trust";
 import { loadReports } from "../src/lib/services/reports";
 import type { Actor } from "../src/lib/access";
@@ -235,6 +235,12 @@ describe.skipIf(!TEST_DB)("phase 4c — trust, retainers, reports, outline (real
 // honestly: high-level validation by Ana, one more round pending, Beta.
 // It must never claim full validation and never say no validation has
 // happened. Pure test — no database.
+//
+// Dec 8 fix round: the Trust page callout (not the note) still ended
+// "...before it is fully validated" — the banned phrase hid in a
+// hardcoded sentence the note-only test could not see. The callouts
+// are now exported constants (TRUST_LABEL_STRINGS) and this test
+// rejects the banned phrases in EVERY surface string, not just the note.
 describe("G1 trust label (no database)", () => {
   it("names Ana, says one more round is pending, and marks Beta", () => {
     expect(TRUST_VALIDATION_NOTE).toContain("Ana");
@@ -242,5 +248,18 @@ describe("G1 trust label (no database)", () => {
     expect(TRUST_VALIDATION_NOTE).toContain("Beta");
     expect(TRUST_VALIDATION_NOTE).not.toMatch(/not yet validated|not validated/i);
     expect(TRUST_VALIDATION_NOTE).not.toMatch(/fully validated/i);
+  });
+
+  it("rejects the banned phrases in every trust surface string", () => {
+    // Every string a trust/retainer surface renders after the note.
+    expect(TRUST_LABEL_STRINGS).toContain(TRUST_VALIDATION_NOTE);
+    expect(TRUST_LABEL_STRINGS).toContain(TRUST_PAGE_CALLOUT);
+    expect(TRUST_LABEL_STRINGS).toContain(RETAINER_PAGE_CALLOUT);
+    for (const s of TRUST_LABEL_STRINGS) {
+      expect(s).not.toMatch(/fully validated/i);
+      expect(s).not.toMatch(/before it is fully validated/i);
+      expect(s).not.toMatch(/not yet validated/i);
+      expect(s).not.toMatch(/not validated/i);
+    }
   });
 });

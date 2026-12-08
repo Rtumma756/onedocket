@@ -10,7 +10,7 @@ import { guardPage, requireOrgPermission, visibleMattersWhere } from "@/lib/acce
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Callout, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { listRetainers, TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
+import { listRetainers, RETAINER_PAGE_CALLOUT, TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 import { isClientActor } from "@/lib/services/portal";
 import { CreateRetainerCard } from "./create-retainer";
 import { ClientRetainerView } from "./client-view";
@@ -48,8 +48,7 @@ async function RetainerPageContent() {
 
       <div className="mb-4">
         <Callout tone="amber">
-          <strong>{TRUST_VALIDATION_NOTE}.</strong> Retainer balances come from the trust ledger — high-level
-          validation by Ana, Ontario lawyer; one more review round pending.
+          <strong>{TRUST_VALIDATION_NOTE}.</strong> {RETAINER_PAGE_CALLOUT}
         </Callout>
       </div>
 

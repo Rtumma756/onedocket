@@ -40,6 +40,23 @@ export type TrustReceiptType = (typeof TRUST_RECEIPT_TYPES)[number];
 const TRUST_VALIDATION_NOTE =
   "Trust ledger — high-level validation by Ana, Ontario lawyer. One more review round pending. Beta version";
 
+/** Trust page callout (firm view) — the sentence after TRUST_VALIDATION_NOTE.
+ *  States what the ledger does and repeats nothing about validation, so
+ *  the banned "fully validated" phrasing cannot creep back in here
+ *  (Dec 8 live UAT: the trust-page callout still ended "...before it is
+ *  fully validated"). */
+export const TRUST_PAGE_CALLOUT = "This ledger records trust receipts and withdrawals.";
+
+/** Retainer page callout (firm + client view) — the sentence after
+ *  TRUST_VALIDATION_NOTE. Same honest wording on both views. */
+export const RETAINER_PAGE_CALLOUT =
+  "Retainer balances come from the trust ledger — high-level validation by Ana, Ontario lawyer; one more review round pending.";
+
+/** Every user-facing trust-label string. The G1 label test asserts on
+ *  this whole list, so a banned phrase cannot hide in a callout the
+ *  note itself does not contain. */
+export const TRUST_LABEL_STRINGS = [TRUST_VALIDATION_NOTE, TRUST_PAGE_CALLOUT, RETAINER_PAGE_CALLOUT];
+
 export { TRUST_VALIDATION_NOTE };
 
 async function trustAccountId(db: Db, organizationId: string): Promise<string> {

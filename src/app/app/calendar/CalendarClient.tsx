@@ -749,6 +749,13 @@ function SchedulePanel({
   const [error, setError] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<{ kind: string; message: string }[] | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // In-app delete/cancel confirmation (Dec 8 fix round). The old code
+  // used window.confirm here: in the automated browser used for live
+  // UAT the native dialog is auto-dismissed (confirm returns false),
+  // so six Delete clicks produced no dialog, no error and no deletion —
+  // indistinguishable from a dead button. A React confirm block cannot
+  // be auto-dismissed and leaves the choice visible on screen.
+  const [pendingConfirm, setPendingConfirm] = useState<"delete" | "cancel" | null>(null);
 
   // Live duration: the user sees "1 h 30 min" (or "3 days") as they type.
   const durationLabel = useMemo(() => {
@@ -802,9 +809,8 @@ function SchedulePanel({
     onSaved(res.message ?? "Saved.", res.conflicts);
   };
 
-  const act = async (fn: (id: string) => Promise<ActionState>, confirmText?: string) => {
+  const act = async (fn: (id: string) => Promise<ActionState>) => {
     if (!initial) return;
-    if (confirmText && !window.confirm(confirmText)) return;
     setSaving(true);
     const res = await fn(initial.baseId);
     setSaving(false);
@@ -991,31 +997,42 @@ function SchedulePanel({
                 Duplicate
               </Button>
               {initial.status === "scheduled" && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={saving}
-                  onClick={() => act(cancelActivityAction, "Cancel this activity? It will no longer show on the calendar.")}
-                >
+                <Button type="button" variant="secondary" disabled={saving} onClick={() => setPendingConfirm("cancel")}>
                   Cancel activity
                 </Button>
               )}
-              <Button
-                type="button"
-                variant="danger"
-                disabled={saving}
-                onClick={() =>
-                  act(
-                    deleteActivityAction,
-                    initial.status === "completed"
-                      ? "Delete this completed activity? The delete is recorded in the audit log, but the activity itself will be gone."
-                      : "Delete this activity? This cannot be undone.",
-                  )
-                }
-              >
+              <Button type="button" variant="danger" disabled={saving} onClick={() => setPendingConfirm("delete")}>
                 Delete
               </Button>
             </div>
+            {pendingConfirm && (
+              <div className="mt-3 rounded-[8px] border border-[#f0dfae] bg-[#fdf3d7] px-4 py-3 text-[15px] text-[#8a5a00]">
+                <p>
+                  {pendingConfirm === "delete"
+                    ? initial.status === "completed"
+                      ? "Delete this completed activity? The delete is recorded in the audit log, but the activity itself will be gone."
+                      : "Delete this activity? This cannot be undone."
+                    : "Cancel this activity? It will no longer show on the calendar."}
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant={pendingConfirm === "delete" ? "danger" : "secondary"}
+                    disabled={saving}
+                    onClick={() => {
+                      const which = pendingConfirm;
+                      setPendingConfirm(null);
+                      void act(which === "delete" ? deleteActivityAction : cancelActivityAction);
+                    }}
+                  >
+                    {pendingConfirm === "delete" ? "Delete activity" : "Cancel activity"}
+                  </Button>
+                  <Button type="button" variant="secondary" disabled={saving} onClick={() => setPendingConfirm(null)}>
+                    Keep it
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

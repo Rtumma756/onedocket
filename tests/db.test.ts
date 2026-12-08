@@ -193,7 +193,11 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
     expect(bad.ok).toBe(false);
     const unknown = await signIn(db!, "nobody@harbourlaw.example", DEMO_PASSWORD);
     expect(unknown.ok).toBe(false);
-  });
+    // BUG-Q1 (Dec 8 fix round): three cost-12 bcrypt compares take ~11 s
+    // on this throttled VM, so this test needs the same explicit 30 s
+    // timeout the MFA test below already carries — it timed out at
+    // vitest's 5 s default under parallel load.
+  }, 30_000);
 
   // Sign-in does cost-12 bcrypt compares, so this test needs a longer
   // timeout than vitest's 5s default. (Backup-code hashing is HMAC
