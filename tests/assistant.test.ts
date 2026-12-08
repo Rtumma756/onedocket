@@ -112,6 +112,37 @@ describe("assistant engine — pure (no database)", () => {
     expect(a.claims).toEqual([]);
   });
 
+  it("BUG-A1: a keyword as a possessive modifier is not an intent — 'Not in the file'", () => {
+    // Live Dec 7, 2026: "What colour is the client's car?" contains
+    // "client", so the old matcher answered with party records — a
+    // question that was never asked. The colour is not in the file.
+    const a = answerQuestion(snapshot(), "What colour is the client's car?");
+    expect(a.kind).toBe("not-in-file");
+    expect(a.summary.startsWith(NOT_IN_FILE)).toBe(true);
+    expect(a.claims).toEqual([]);
+    // Same collision class, other loose words: "due" (deadlines) and
+    // "time" (financials) as modifiers of something else.
+    expect(answerQuestion(snapshot(), "Is the client's car due for service?").kind).toBe("not-in-file");
+    expect(answerQuestion(snapshot(), "What time is the hearing?").kind).toBe("not-in-file");
+    expect(answerQuestion(snapshot(), "When is the client's birthday?").kind).toBe("not-in-file");
+    // Counter-proof the mechanism works when no keyword collides.
+    const w = answerQuestion(snapshot(), "What will the weather be in Vancouver tomorrow?");
+    expect(w.kind).toBe("not-in-file");
+    expect(w.summary.startsWith(NOT_IN_FILE)).toBe(true);
+  });
+
+  it("BUG-A1: a possessive of a record field still asks about the record", () => {
+    // "The client's name" IS a question about the client.
+    const a = answerQuestion(snapshot(), "What is the client's name?");
+    expect(a.kind).toBe("answered");
+    expect(a.claims.some((c) => c.text.includes("Mei Chen"))).toBe(true);
+    // And a genuine parties question is still answered with citations.
+    const p = answerQuestion(snapshot(), "Who is the client?");
+    expect(p.kind).toBe("answered");
+    expect(p.claims.some((c) => c.text.includes("Mei Chen") && c.cite.includes("OD-2026-0001"))).toBe(true);
+    expect(p.claims.some((c) => c.text.includes("A. Tremblay"))).toBe(true);
+  });
+
   it("missing value on a matched intent: says so, never invents", () => {
     const noFile = snapshot();
     noFile.matter.fileNumber = null;

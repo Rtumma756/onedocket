@@ -167,7 +167,7 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
             </p>
             <p className="mt-1 text-[13px] text-[#5b6577]">
               Responsible lawyer: {matter.responsibleLawyer?.name ?? "Not assigned"} · Stage: {matter.stage ?? "—"} ·{" "}
-              Opened {fmtDateLong(matter.openedAt)}{matter.closedAt ? ` · Closed ${fmtDateLong(matter.closedAt)}` : ""}
+              Opened {fmtDateLong(matter.openedAt, orgTimezone)}{matter.closedAt ? ` · Closed ${fmtDateLong(matter.closedAt, orgTimezone)}` : ""}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -436,7 +436,7 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
         <Card>
           <h2>Notes & activity</h2>
           <p className="mb-3 text-[13px] text-[#5b6577]">
-            Added on {fmtDateLong(createEvent?.at ?? matter.createdAt)}
+            Added on {fmtDateLong(createEvent?.at ?? matter.createdAt, orgTimezone)}
             {createEvent?.actor?.name ? ` by ${createEvent.actor.name}` : ""}
           </p>
           {matter.communications.length === 0 && activity.length === 0 ? (
@@ -447,13 +447,13 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
                 <li key={n.id} className="py-2">
                   <div className="text-[15px]">{n.body}</div>
                   <div className="text-[13px] text-[#5b6577]">
-                    {n.author?.name ?? "—"} · {fmtDateLong(n.createdAt)} · {n.audience === "internal" ? "Internal note — never client-visible" : "Client note"} · {n.status}
+                    {n.author?.name ?? "—"} · {fmtDateLong(n.createdAt, orgTimezone)} · {n.audience === "internal" ? "Internal note — never client-visible" : "Client note"} · {n.status}
                   </div>
                 </li>
               ))}
               {activity.map((a) => (
                 <li key={a.id} className="py-2 text-[13px] text-[#5b6577]">
-                  {a.action} — {a.actor?.name ?? "System"} · {fmtDateLong(a.at)}
+                  {a.action} — {a.actor?.name ?? "System"} · {fmtDateLong(a.at, orgTimezone)}
                 </li>
               ))}
             </ul>
@@ -502,7 +502,7 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
           <h2>Closure</h2>
           {matter.status === "closed" ? (
             <>
-              <p className="text-[15px]">Closed {fmtDateLong(matter.closedAt)}. The matter stays readable; reopening is recorded in the audit log.</p>
+              <p className="text-[15px]">Closed {fmtDateLong(matter.closedAt, orgTimezone)}. The matter stays readable; reopening is recorded in the audit log.</p>
               {canWrite && (
                 <div className="mt-3">
                   <ActionForm action={reopenMatterAction} submitLabel="Reopen matter">
@@ -549,7 +549,7 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
               </div>
               <div className="flex justify-between gap-2">
                 <dt className="text-[#5b6577]">Modified</dt>
-                <dd className="text-right font-medium">{fmtDateLong(matter.updatedAt)}</dd>
+                <dd className="text-right font-medium">{fmtDateLong(matter.updatedAt, orgTimezone)}</dd>
               </div>
               <div className="flex justify-between gap-2">
                 <dt className="text-[#5b6577]">Reference</dt>

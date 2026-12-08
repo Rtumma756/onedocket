@@ -142,14 +142,65 @@ export function isAdviceQuestion(question: string): boolean {
 
 // Intent keywords. A question may match several intents — the answer
 // covers each one it matches.
+//
+// BUG-A1 (Dec 7, 2026): keyword presence alone is NOT an intent. The
+// live question "What colour is the client's car?" contains "client",
+// so the old matcher answered with party records — a question that
+// was never asked. Two guards now apply before any keyword can match:
+//
+// 1. Possessive modifiers are stripped: a keyword that appears only
+//    as `<keyword>'s <noun>` is a modifier of that noun, not the
+//    question's subject — unless the noun is itself a record field
+//    ("the client's name" IS a question about the client; "the
+//    client's car" is a question about a car). The strip removes the
+//    owner word and leaves the noun, so the noun itself can still
+//    match when it is a record topic ("the matter's status" → "status").
+// 2. The loosest bare words are tightened to asking contexts: "due"
+//    only counts in "when is … due / due date / due on", "time" only
+//    counts as billable/recorded time, and "who is" only counts with a
+//    party noun after it — so "Is the car due for service?" and
+//    "What time is the hearing?" no longer claim a record topic.
+//
+// A question that survives neither guard matches no intent and the
+// engine answers "Not in the file", exactly as the spec requires.
+const RECORD_FIELD_WORDS = new Set([
+  "name", "number", "phone", "email", "address", "contact", "details", "detail",
+  "information", "info", "file", "case", "matter", "claim", "reference",
+  "balance", "amount", "total", "value", "status", "date", "due",
+  "deadline", "deadlines", "task", "tasks", "document", "documents",
+  "lawyer", "client", "plaintiff", "defendant", "party", "parties",
+  "court", "hearing", "trial", "filing", "fee", "fees", "cost", "costs",
+  "invoice", "invoices", "bill", "bills", "payment", "payments",
+  "trust", "retainer", "budget", "hours", "time", "money",
+  "summary", "overview", "progress", "stage",
+]);
+
+const POSSESSIVE_OWNERS = new Set([
+  "client", "clients", "plaintiff", "plaintiffs", "defendant", "defendants",
+  "party", "parties", "matter", "matters", "deadline", "deadlines",
+  "task", "tasks", "document", "documents", "file", "files", "trust",
+  "retainer", "budget", "fee", "fees", "cost", "costs", "invoice",
+  "invoices", "bill", "bills", "firm", "lawyer", "lawyers",
+]);
+
+function stripPossessiveModifiers(question: string): string {
+  // "<owner>'s <noun>" — drop the owner when the noun is not a record
+  // field; keep the phrase untouched when it is ("the client's name").
+  const singular = question.replace(/\b([A-Za-z]+)'s\s+([A-Za-z]+)/g, (m, owner: string, noun: string) =>
+    POSSESSIVE_OWNERS.has(owner.toLowerCase()) && !RECORD_FIELD_WORDS.has(noun.toLowerCase()) ? noun : m);
+  // Plural possessive: "<owners>' <noun>" ("the clients' car").
+  return singular.replace(/\b([A-Za-z]+)s'\s+([A-Za-z]+)/g, (m, owner: string, noun: string) =>
+    POSSESSIVE_OWNERS.has(`${owner.toLowerCase()}s`) && !RECORD_FIELD_WORDS.has(noun.toLowerCase()) ? noun : m);
+}
+
 const INTENT_KEYWORDS: { intent: string; patterns: RegExp[] }[] = [
   {
     intent: "parties",
-    patterns: [/\bclients?\b/i, /\bpart(y|ies)\b/i, /\bplaintiffs?\b/i, /\bdefendants?\b/i, /\bwho is\b/i, /\bresponsible lawyer\b/i, /\blawyer on\b/i, /\bwho represents\b/i, /\bwho owns\b/i],
+    patterns: [/\bclients?\b/i, /\bpart(y|ies)\b/i, /\bplaintiffs?\b/i, /\bdefendants?\b/i, /\bwho is (the )?(client|plaintiff|defendant|lawyer|party|parties)\b/i, /\bresponsible lawyer\b/i, /\blawyer on\b/i, /\bwho represents\b/i, /\bwho owns\b/i],
   },
   {
     intent: "deadlines",
-    patterns: [/\bdeadlines?\b/i, /\bdue\b/i, /\blimitation\b/i, /\bfiling date\b/i, /\bserve\b/i, /\bcourt date\b/i, /\bwhen is\b/i, /\bwhat.+due\b/i, /\bupcoming\b/i],
+    patterns: [/\bdeadlines?\b/i, /\blimitation\b/i, /\bfiling date\b/i, /\bcourt date\b/i, /\bserve\b/i, /\bwhen is\b[^?]*\b(due|deadline|filing|hearing|trial|court|limitation)\b/i, /\bwhat.+due\b/i, /\bdue (date|on|by)\b/i, /\bupcoming\b/i],
   },
   {
     intent: "tasks",
@@ -161,7 +212,7 @@ const INTENT_KEYWORDS: { intent: string; patterns: RegExp[] }[] = [
   },
   {
     intent: "financials",
-    patterns: [/\bbills?\b/i, /\binvoices?\b/i, /\btrust\b/i, /\bretainer\b/i, /\bbudget\b/i, /\bcosts?\b/i, /\bfees?\b/i, /\bpayments?\b/i, /\boutstanding\b/i, /\bowed\b/i, /\bhours\b/i, /\btime\b/i, /\bmoney\b/i, /\bhow much\b/i],
+    patterns: [/\bbills?\b/i, /\binvoices?\b/i, /\btrust\b/i, /\bretainer\b/i, /\bbudget\b/i, /\bcosts?\b/i, /\bfees?\b/i, /\bpayments?\b/i, /\boutstanding\b/i, /\bowed\b/i, /\bhours\b/i, /\btime (entries|entry|spent|recorded|billed)\b/i, /\bbillable time\b/i, /\bmoney\b/i, /\bbalance\b/i, /\bhow much\b/i],
   },
   {
     intent: "status",
@@ -170,7 +221,8 @@ const INTENT_KEYWORDS: { intent: string; patterns: RegExp[] }[] = [
 ];
 
 export function matchIntents(question: string): string[] {
-  return INTENT_KEYWORDS.filter((k) => k.patterns.some((p) => p.test(question))).map((k) => k.intent);
+  const cleaned = stripPossessiveModifiers(question);
+  return INTENT_KEYWORDS.filter((k) => k.patterns.some((p) => p.test(cleaned))).map((k) => k.intent);
 }
 
 function fmtDate(d: Date): string {

@@ -144,9 +144,31 @@ export function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-/** Plain-words date for app screens: "Dec 18, 2026". */
-export function fmtDateLong(d: Date | string | null | undefined): string {
+/** Plain-words date for app screens: "Dec 18, 2026".
+ *
+ * BUG-A2 (Dec 7, 2026): the server runs in UTC, so a true instant
+ * (an audit event, a createdAt, a confirmation) recorded on a Toronto
+ * evening rendered a day ahead ("Dec 8" for a Dec 7, 9:58 p.m. ask).
+ * Pass the organisation's timezone for TRUE INSTANTS and the date
+ * renders in that zone.
+ *
+ * Do NOT pass a zone for WALL DATES (due dates, trigger dates, time
+ * entries, invoice due dates): those are stored as UTC midnight from
+ * a "YYYY-MM-DD" input, and rendering one in America/Toronto would
+ * show the day BEFORE the date on file. The default (no zone) keeps
+ * the UTC rendering those callers depend on. */
+export function fmtDateLong(d: Date | string | null | undefined, timeZone?: string): string {
   if (!d) return "—";
   const dt = typeof d === "string" ? new Date(d) : d;
-  return dt.toLocaleDateString("en-CA", { year: "numeric", month: "short", day: "numeric" });
+  return timeZone
+    ? dt.toLocaleDateString("en-CA", { year: "numeric", month: "short", day: "numeric", timeZone })
+    : dt.toLocaleDateString("en-CA", { year: "numeric", month: "short", day: "numeric" });
+}
+
+/** An organisation's timezone for rendering true instants (see
+ *  fmtDateLong). Falls back to America/Toronto — the demo org's zone
+ *  and the fallback every page already used inline. */
+export async function orgTimezone(db: Db, organizationId: string): Promise<string> {
+  const org = await db.organization.findUnique({ where: { id: organizationId }, select: { timezone: true } });
+  return org?.timezone ?? "America/Toronto";
 }

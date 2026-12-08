@@ -5,7 +5,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong, guardPage } from "@/lib/access";
+import { fmtDateLong, guardPage, orgTimezone } from "@/lib/access";
 import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listMatters, MATTER_CLASSIFICATIONS } from "@/lib/services/matters";
@@ -24,6 +24,7 @@ async function MattersPageContent({ searchParams }: { searchParams: Promise<{ q?
   const sp = await searchParams;
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   const db = getDb();
+  const tz = await orgTimezone(db, ctx.user.organizationId);
   const [matters, lawyers, taskCounts] = await Promise.all([
     listMatters(db, actor, { q: sp.q, status: sp.status, classification: sp.classification, responsibleLawyerId: sp.lawyer }),
     db.user.findMany({
@@ -130,9 +131,9 @@ async function MattersPageContent({ searchParams }: { searchParams: Promise<{ q?
                       return `${p.done}/${p.total} · ${Math.round((p.done / p.total) * 100)}%`;
                     })()}
                   </td>
-                  <td data-label="Opened" className="py-3 pr-2">{fmtDateLong(m.openedAt)}</td>
+                  <td data-label="Opened" className="py-3 pr-2">{fmtDateLong(m.openedAt, tz)}</td>
                   <td data-label="Added" className="py-3">
-                    {fmtDateLong(m.addedAt)}
+                    {fmtDateLong(m.addedAt, tz)}
                     {m.addedBy && <div className="text-[13px] text-[#5b6577]">by {m.addedBy}</div>}
                   </td>
                 </tr>

@@ -15,7 +15,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
-import { fmtDateLong, guardPage, visibleMattersWhere } from "@/lib/access";
+import { fmtDateLong, guardPage, orgTimezone, visibleMattersWhere } from "@/lib/access";
 import { hasPermission, PermissionDeniedError } from "@/lib/permissions";
 import { Button, Callout, Card, EmptyState, Field, Input, Pill, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
@@ -88,11 +88,28 @@ export default async function AiAssistantPage({
       const row = await db.communication.findUnique({ where: { id: draftEvent.after.communicationId } });
       draftBody = row?.body ?? null;
     }
-    return { dbNull: false as const, ctx, actor, matters, matter, tool, queryEvent, documentsEvent, draftEvent, datesEvent, draftBody };
+    // BUG-A2: audit-event timestamps are true instants — render them in
+    // the org zone, or a Toronto-evening ask reads as the next day.
+    // The trigger date and the proposed due dates stay on the default:
+    // they are wall dates, stored as UTC midnight.
+    const tz = await orgTimezone(db, ctx.user.organizationId);
+    // NIT-A3: the dates block renders from the immutable audit event,
+    // so a suggested entry deleted since still linked to a 404. Only
+    // link entries that still exist.
+    const proposedIds =
+      datesEvent && isRecord(datesEvent.after) && Array.isArray(datesEvent.after.proposed)
+        ? datesEvent.after.proposed
+            .map((p) => (isRecord(p) && typeof p.entryId === "string" ? p.entryId : null))
+            .filter((id): id is string => !!id)
+        : [];
+    const existingDateEntryIds = proposedIds.length
+      ? (await db.docketEntry.findMany({ where: { id: { in: proposedIds } }, select: { id: true } })).map((e) => e.id)
+      : [];
+    return { dbNull: false as const, ctx, actor, matters, matter, tool, queryEvent, documentsEvent, draftEvent, datesEvent, draftBody, tz, existingDateEntryIds };
   });
 
   if (data.dbNull) return <DbNotConnected />;
-  const { matters, matter, tool } = data;
+  const { matters, matter, tool, tz } = data;
 
   return (
     <div>
@@ -142,7 +159,7 @@ export default async function AiAssistantPage({
               <div className="flex flex-wrap items-center gap-2">
                 {kindPill(String(data.queryEvent.after.kind ?? ""))}
                 <span className="text-[13px] text-[#5b6577]">
-                  Asked {fmtDateLong(data.queryEvent.at)} — {String(data.queryEvent.after.question ?? "")}
+                  Asked {fmtDateLong(data.queryEvent.at, tz)} — {String(data.queryEvent.after.question ?? "")}
                 </span>
               </div>
               <p className="mt-2 text-[15px]">{String(data.queryEvent.after.summary ?? "")}</p>
@@ -176,7 +193,7 @@ export default async function AiAssistantPage({
           </ActionForm>
           {data.documentsEvent && isRecord(data.documentsEvent.after) && (
             <div className="mt-4 border-t border-[#d9dee6] pt-4">
-              <p className="text-[13px] text-[#5b6577]">Read {fmtDateLong(data.documentsEvent.at)}</p>
+              <p className="text-[13px] text-[#5b6577]">Read {fmtDateLong(data.documentsEvent.at, tz)}</p>
               {Array.isArray(data.documentsEvent.after.documents) && data.documentsEvent.after.documents.length === 0 && (
                 <p className="mt-2 text-[15px]">No documents on file for this matter.</p>
               )}
@@ -232,7 +249,7 @@ export default async function AiAssistantPage({
               <div className="flex flex-wrap items-center gap-2">
                 <Pill tone="amber">Draft — not sent</Pill>
                 <span className="text-[13px] text-[#5b6577]">
-                  {String(data.draftEvent.after.label ?? "")} · saved {fmtDateLong(data.draftEvent.at)}
+                  {String(data.draftEvent.after.label ?? "")} · saved {fmtDateLong(data.draftEvent.at, tz)}
                 </span>
               </div>
               <p className="mt-2 whitespace-pre-wrap text-[15px]">{data.draftBody}</p>
@@ -276,7 +293,7 @@ export default async function AiAssistantPage({
           {data.datesEvent && isRecord(data.datesEvent.after) && (
             <div className="mt-4 border-t border-[#d9dee6] pt-4">
               <p className="text-[13px] text-[#5b6577]">
-                Suggested {fmtDateLong(data.datesEvent.at)} from trigger {String(data.datesEvent.after.triggerDate ?? "")}
+                Suggested {fmtDateLong(data.datesEvent.at, tz)} from trigger {String(data.datesEvent.after.triggerDate ?? "")}
               </p>
               {Array.isArray(data.datesEvent.after.proposed) && data.datesEvent.after.proposed.length > 0 && (
                 <ul className="mt-2 space-y-2">
@@ -285,9 +302,11 @@ export default async function AiAssistantPage({
                       {isRecord(p) ? String((p as Record<string, unknown>).ruleLineId ?? "") : ""} — due{" "}
                       {isRecord(p) ? fmtDateLong(String((p as Record<string, unknown>).dueAt ?? "")) : ""}{" "}
                       <Pill tone="info">Suggested</Pill>{" "}
-                      {isRecord(p) && typeof (p as Record<string, unknown>).entryId === "string" && (
-                        <Link href={`/app/docket/${(p as Record<string, string>).entryId}`}>Review</Link>
-                      )}
+                      {isRecord(p) &&
+                        typeof (p as Record<string, unknown>).entryId === "string" &&
+                        data.existingDateEntryIds.includes((p as Record<string, string>).entryId) && (
+                          <Link href={`/app/docket/${(p as Record<string, string>).entryId}`}>Review</Link>
+                        )}
                     </li>
                   ))}
                 </ul>

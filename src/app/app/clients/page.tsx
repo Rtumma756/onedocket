@@ -5,7 +5,7 @@ import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { fmtDateLong, guardPage } from "@/lib/access";
+import { fmtDateLong, guardPage, orgTimezone } from "@/lib/access";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +23,7 @@ async function ClientsPageContent({ searchParams }: { searchParams: Promise<{ q?
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const { q } = await searchParams;
   const db = getDb();
+  const tz = await orgTimezone(db, ctx.user.organizationId);
   const canWrite = hasPermission(ctx.user.roles, "clients", "write");
   const clients = await db.client.findMany({
     where: {
@@ -97,7 +98,7 @@ async function ClientsPageContent({ searchParams }: { searchParams: Promise<{ q?
                   <td data-label="Matters" className="py-3 pr-2">{c._count.matters}</td>
                   <td data-label="Contacts" className="py-3 pr-2">{c._count.contacts}</td>
                   <td data-label="Conflict check" className="py-3 pr-2">{conflictPill(c.conflictCheckStatus)}</td>
-                  <td data-label="Checked" className="py-3">{fmtDateLong(c.conflictCheckedAt)}</td>
+                  <td data-label="Checked" className="py-3">{fmtDateLong(c.conflictCheckedAt, tz)}</td>
                 </tr>
               ))}
             </tbody>

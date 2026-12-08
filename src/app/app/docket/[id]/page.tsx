@@ -7,7 +7,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong, matterAccessOrNull } from "@/lib/access";
+import { fmtDateLong, matterAccessOrNull, orgTimezone } from "@/lib/access";
 import { Button, Callout, Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
@@ -21,6 +21,7 @@ export default async function DocketDetailPage({ params }: { params: Promise<{ i
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const { id } = await params;
   const db = getDb();
+  const tz = await orgTimezone(db, ctx.user.organizationId);
   const entry = await db.docketEntry.findFirst({
     where: { id, matter: { organizationId: ctx.user.organizationId } },
     include: {
@@ -118,7 +119,7 @@ export default async function DocketDetailPage({ params }: { params: Promise<{ i
           )}
           {entry.status === "confirmed" && (
             <p className="mb-3 text-[15px]">
-              Confirmed by {entry.confirmedBy?.name ?? "a lawyer"}{entry.confirmedAt ? ` on ${fmtDateLong(entry.confirmedAt)}` : ""}. Mark it complete when the work is done.
+              Confirmed by {entry.confirmedBy?.name ?? "a lawyer"}{entry.confirmedAt ? ` on ${fmtDateLong(entry.confirmedAt, tz)}` : ""}. Mark it complete when the work is done.
             </p>
           )}
           <div className="flex flex-wrap gap-2">
@@ -171,7 +172,7 @@ export default async function DocketDetailPage({ params }: { params: Promise<{ i
         )}
         <p className="mt-3 text-[13px] text-[#5b6577]">
           {entry.clientVisible ? "Shared with the client." : "Not shared with the client."}
-          {entry.confirmedBy ? ` Confirmed by ${entry.confirmedBy.name}${entry.confirmedAt ? ` on ${fmtDateLong(entry.confirmedAt)}` : ""}.` : " Not yet confirmed."}
+          {entry.confirmedBy ? ` Confirmed by ${entry.confirmedBy.name}${entry.confirmedAt ? ` on ${fmtDateLong(entry.confirmedAt, tz)}` : ""}.` : " Not yet confirmed."}
         </p>
       </Card>
 

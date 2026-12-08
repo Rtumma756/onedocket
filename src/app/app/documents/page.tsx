@@ -5,7 +5,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong } from "@/lib/access";
+import { fmtDateLong, orgTimezone } from "@/lib/access";
 import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { visibleMattersWhere } from "@/lib/access";
@@ -18,6 +18,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const sp = await searchParams;
   const db = getDb();
+  const tz = await orgTimezone(db, ctx.user.organizationId);
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   const matters = await db.matter.findMany({ where: visibleMattersWhere(actor), orderBy: { title: "asc" }, select: { id: true, reference: true, title: true } });
 
@@ -113,7 +114,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
                   <td data-label="Folder" className="py-3 pr-2">{d.folder}</td>
                   <td data-label="Classification" className="py-3 pr-2">{d.classification ?? "—"}</td>
                   <td data-label="Versions" className="py-3 pr-2">{d._count.versions}</td>
-                  <td data-label="Updated" className="py-3">{fmtDateLong(d.updatedAt)}</td>
+                  <td data-label="Updated" className="py-3">{fmtDateLong(d.updatedAt, tz)}</td>
                 </tr>
               ))}
             </tbody>

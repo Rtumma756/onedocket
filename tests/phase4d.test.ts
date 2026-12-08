@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { ROLE_PERMISSION_MATRIX } from "../src/lib/permissions";
 import { wallTimeToUtc, utcToWallDate, utcToWallTime, fmtTimeInZone, fmtTimeRangeInZone, fmtGutterInZone, wallDateStartToUtc } from "../src/lib/timezone";
+import { fmtDateLong } from "../src/lib/access";
 import { createOrgZoneLocalizer } from "../src/lib/calendar-localizer";
 // RBC's own segment/level code, used to pin the all-day-row ordering
 // (the test runs in this VM's UTC zone — the server's zone).
@@ -61,6 +62,32 @@ function at(daysFromNow: number, time: string): { date: string; time: string } {
 }
 
 describe("phase 4d — pure helpers (no database)", () => {
+  it("BUG-A2: an evening-EST instant renders the Toronto date, not the UTC date", () => {
+    // Live Dec 7, 2026: asked at 21:58 EST, the assistant result read
+    // "Dec 8, 2026" — the server runs UTC and fmtDateLong passed no
+    // zone. 2026-12-08T02:58:00Z is Dec 7, 21:58 in America/Toronto.
+    const eveningAsk = new Date("2026-12-08T02:58:00.000Z");
+    expect(fmtDateLong(eveningAsk, TZ)).toBe("Dec 7, 2026");
+    // Without a zone the same instant still renders the UTC date —
+    // that is the behaviour wall dates depend on (below), so the
+    // default must stay zone-less.
+    expect(fmtDateLong(eveningAsk)).toBe("Dec 8, 2026");
+    // A summer evening instant is UTC-4, not UTC-5.
+    expect(fmtDateLong(new Date("2026-07-01T02:30:00.000Z"), TZ)).toBe("Jun 30, 2026");
+    expect(fmtDateLong(null)).toBe("—");
+    expect(fmtDateLong(undefined)).toBe("—");
+  });
+
+  it("BUG-A2: wall dates stay on the default — a zone would shift them a day early", () => {
+    // Due dates, trigger dates and time entries are stored as UTC
+    // midnight from a "YYYY-MM-DD" input. Rendered in Toronto time
+    // they read as the day BEFORE the date on file — so callers of
+    // those fields must keep the default (no zone).
+    expect(fmtDateLong("2027-01-15")).toBe("Jan 15, 2027");
+    expect(fmtDateLong(new Date("2027-01-15T00:00:00.000Z"))).toBe("Jan 15, 2027");
+    expect(fmtDateLong("2027-01-15", TZ)).toBe("Jan 14, 2027");
+  });
+
   it("durationMinutes / formatDuration: 15 min, 3 h, 1 h 30 min, multi-day", () => {
     const t = (h: number, m = 0) => new Date(Date.UTC(2026, 11, 8, h, m));
     expect(durationMinutes(t(10), t(10, 15))).toBe(15);

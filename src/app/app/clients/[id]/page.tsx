@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong, visibleMattersWhere } from "@/lib/access";
+import { fmtDateLong, orgTimezone, visibleMattersWhere } from "@/lib/access";
 import { Button, Callout, Card, EmptyState, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
@@ -24,6 +24,7 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const { id } = await params;
   const db = getDb();
+  const tz = await orgTimezone(db, ctx.user.organizationId);
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   const client = await db.client.findFirst({
     where: { id, organizationId: ctx.user.organizationId },
@@ -63,7 +64,7 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
         <h2>Conflict check</h2>
         <p className="mb-3 text-[15px]">
           {client.conflictCheckStatus === "passed" && (
-            <><Pill tone="green">Passed</Pill> <span className="ml-2 text-[#5b6577]">Checked {fmtDateLong(client.conflictCheckedAt)} — matters can be opened for this client.</span></>
+            <><Pill tone="green">Passed</Pill> <span className="ml-2 text-[#5b6577]">Checked {fmtDateLong(client.conflictCheckedAt, tz)} — matters can be opened for this client.</span></>
           )}
           {client.conflictCheckStatus === "conflict" && (
             <><Pill tone="red">Conflict flagged</Pill> <span className="ml-2 text-[#5b6577]">No matter can open until a lawyer reviews the matches and clears the flag.</span></>

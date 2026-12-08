@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong, matterAccessOrNull } from "@/lib/access";
+import { fmtDateLong, matterAccessOrNull, orgTimezone } from "@/lib/access";
 import { Button, Callout, Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
@@ -19,6 +19,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const { id } = await params;
   const db = getDb();
+  const tz = await orgTimezone(db, ctx.user.organizationId);
   const doc = await db.document.findFirst({
     where: { id, matter: { organizationId: ctx.user.organizationId } },
     include: {
@@ -79,7 +80,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
                       <div className="mt-0.5 font-mono text-[12px] font-normal text-[#5b6577]">sha256 {v.hash ? `${v.hash.slice(0, 16)}…` : "—"}</div>
                     </td>
                     <td data-label="Size" className="py-3 pr-2">{v.sizeBytes != null ? `${(v.sizeBytes / 1024).toFixed(1)} KB` : "—"}</td>
-                    <td data-label="Uploaded" className="py-3 pr-2">{fmtDateLong(v.uploadedAt)}</td>
+                    <td data-label="Uploaded" className="py-3 pr-2">{fmtDateLong(v.uploadedAt, tz)}</td>
                     <td data-label="Download" className="py-3">
                       {v.content != null ? (
                         <a href={`/api/documents/${doc.id}/download?version=${v.version}`}>Download</a>
@@ -144,7 +145,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
               <li key={e.id} className="py-2">
                 <div className="font-semibold">{e.exhibitRef}</div>
                 <div className="text-[13px] text-[#5b6577]">
-                  Indexed terms: {Array.isArray(e.indexedTerms) && (e.indexedTerms as string[]).length ? (e.indexedTerms as string[]).join(", ") : "—"} · {fmtDateLong(e.createdAt)}
+                  Indexed terms: {Array.isArray(e.indexedTerms) && (e.indexedTerms as string[]).length ? (e.indexedTerms as string[]).join(", ") : "—"} · {fmtDateLong(e.createdAt, tz)}
                 </div>
               </li>
             ))}

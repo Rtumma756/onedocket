@@ -6,7 +6,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong, guardPage, requireOrgPermission } from "@/lib/access";
+import { fmtDateLong, guardPage, orgTimezone, requireOrgPermission } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Callout, Card, EmptyState, Field, Pill, StatCard } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
@@ -29,6 +29,7 @@ async function TrustPageContent() {
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   requireOrgPermission(actor, "trust", "read");
   const db = getDb();
+  const tz = await orgTimezone(db, ctx.user.organizationId);
   const [overview, pending] = await Promise.all([
     listTrustOverview(db, actor),
     listPendingWithdrawals(db, actor),
@@ -74,7 +75,7 @@ async function TrustPageContent() {
           note: p.note,
           requestedById: p.requestedById,
           requestedByName: p.requestedByName,
-          requestedAtLabel: fmtDateLong(p.requestedAt),
+          requestedAtLabel: fmtDateLong(p.requestedAt, tz),
         }))}
         canApprove={canApprove}
         currentUserId={ctx.user.id}
@@ -139,7 +140,7 @@ async function TrustPageContent() {
             <tbody>
               {overview.transactions.map((t) => (
                 <tr key={t.id} className="border-b border-[#d9dee6] last:border-0">
-                  <td data-label="Date" className="py-3 pr-2">{fmtDateLong(t.at)}</td>
+                  <td data-label="Date" className="py-3 pr-2">{fmtDateLong(t.at, tz)}</td>
                   <td data-label="Matter" className="py-3 pr-2">
                     {t.matterId ? <Link href={`/app/matters/${t.matterId}`}>{t.matterTitle}</Link> : "—"}
                     {t.matterReference && <div className="font-mono text-[13px] text-[#5b6577]">{t.matterReference}</div>}

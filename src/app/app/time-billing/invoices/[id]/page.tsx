@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { fmtDateLong, guardPage, matterAccessOrNull } from "@/lib/access";
+import { fmtDateLong, guardPage, matterAccessOrNull, orgTimezone } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
@@ -20,6 +20,7 @@ async function InvoiceDetailPageContent({ params }: { params: Promise<{ id: stri
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const { id } = await params;
   const db = getDb();
+  const tz = await orgTimezone(db, ctx.user.organizationId);
   const invoice = await db.invoice.findFirst({
     where: { id, matter: { organizationId: ctx.user.organizationId } },
     include: {
@@ -103,7 +104,7 @@ async function InvoiceDetailPageContent({ params }: { params: Promise<{ id: stri
             </>
           ) : (
             <p className="text-[15px]">
-              Issued {fmtDateLong(invoice.issuedAt)}. {invoice.status === "Paid" ? "Fully paid." : `${fmtMoneyWhole(outstanding)} still outstanding.`}
+              Issued {fmtDateLong(invoice.issuedAt, tz)}. {invoice.status === "Paid" ? "Fully paid." : `${fmtMoneyWhole(outstanding)} still outstanding.`}
             </p>
           )}
         </Card>
