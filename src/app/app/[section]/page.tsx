@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 const SECTIONS: Record<string, { title: string; phase: string; blurb: string }> = {
   // Trust, Reports and Retainer are real pages in Phase 4c
   // (/app/trust, /app/reports, /app/retainer) — they no longer route here.
-  "ai-assistant": { title: "AI Assistant", phase: "Phase 4d", blurb: "Document reading, drafting and date suggestions — lawyer confirms everything." },
+  // AI Assistant is a real page in Phase 4d (/app/ai-assistant).
   admin: { title: "Administration", phase: "a later phase", blurb: "Staff, roles and permissions, financial controls and compliance." },
   "my-cases": { title: "My Cases", phase: "Phase 4e", blurb: "The client portal — your cases in plain language." },
   "my-documents": { title: "My Documents", phase: "Phase 4e", blurb: "Documents your lawyer has shared with you." },

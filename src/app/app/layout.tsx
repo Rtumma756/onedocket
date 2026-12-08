@@ -1,9 +1,9 @@
 // OneDocket app shell — collapsible left nav on desktop, bottom nav on
 // mobile (DESIGN-SYSTEM.md §11). Navigation follows permission: items the
 // signed-in user lacks permission for are hidden, never shown disabled.
-// In Phase 4c, Home, Matters, Clients, Calendar, Docket, Documents,
-// Tasks, Time & Billing, Trust & Retainers, Reports and Retainer are
-// real pages; AI Assistant and Administration still say plainly
+// In Phase 4d, Home, Matters, Clients, Calendar, Docket, Documents,
+// Tasks, Time & Billing, Trust & Retainers, Reports, Retainer and AI
+// Assistant are real pages; Administration still says plainly
 // "Not built yet". Nothing is presented as working before it is.
 import Link from "next/link";
 import { redirect } from "next/navigation";
