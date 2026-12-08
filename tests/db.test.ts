@@ -53,7 +53,7 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
       db!.calendarActivity.count({ where: { organizationId: SEED_ORG.id } }),
     ]);
     expect(orgs).toBe(1);
-    expect(users).toBe(7);
+    expect(users).toBe(9); // 7 firm users + 2 client users (Phase 4e)
     expect(matters).toBe(EXPECTED_SEED.matters);
     expect(clients).toBe(6);
     expect(entries).toBe(35);

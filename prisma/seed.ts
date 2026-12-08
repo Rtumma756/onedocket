@@ -10,6 +10,7 @@
 // enrol MFA on first sign-in (see the app shell), which is the required
 // behaviour, not a gap.
 import { PrismaClient } from "@prisma/client";
+import { createHash } from "node:crypto";
 import { hashPassword } from "../src/lib/auth.js";
 import { ROLE_PERMISSION_MATRIX } from "../src/lib/permissions.js";
 import { buildCanonicalSeed, EXPECTED_SEED, SEED_ORG, seedUuid } from "./seed-data.js";
@@ -168,6 +169,20 @@ async function main(): Promise<void> {
               ...(m.id === seedUuid("m-chen")
                 ? [{ userId: seedUuid("u-anand"), role: "participant", permissions: ["matters.read", "documents.read", "financials.read", "tasks.write", "docket.write"] }]
                 : []),
+              // Phase 4e: the CLIENT user for this matter. The
+              // participant grant is what the portal reads through:
+              // matters.read (see the matter), documents.read (shared
+              // documents only — Gate G4 still filters by the
+              // clientVisible flag), financials.read (own retainer +
+              // invoices). No write grants: a client never writes to
+              // the firm record. Mei Chen owns the Chen matter,
+              // Harpreet Singh owns the Singh matter; each sees only
+              // their own.
+              ...(m.id === seedUuid("m-chen")
+                ? [{ userId: seedUuid("u-meichen"), role: "client", permissions: ["matters.read", "documents.read", "financials.read"] }]
+                : m.id === seedUuid("m-singh")
+                  ? [{ userId: seedUuid("u-hsingh"), role: "client", permissions: ["matters.read", "documents.read", "financials.read"] }]
+                  : []),
             ],
           },
           retainers: {
@@ -179,6 +194,30 @@ async function main(): Promise<void> {
           },
         },
       });
+    }
+
+    // Phase 4e — seeded documents (one version each; bytes are the
+    // seed text). currentVersionId is set after the version row
+    // exists, so the portal download serves these bytes.
+    for (const d of seed.documents) {
+      const bytes = Buffer.from(d.content, "utf8");
+      const doc = await tx.document.create({
+        data: {
+          id: d.id, matterId: d.matterId, folder: d.folder,
+          classification: d.classification, name: d.name,
+          clientVisible: d.clientVisible, uploadedById: seedUuid("u-tremblay"),
+        },
+      });
+      const version = await tx.documentVersion.create({
+        data: {
+          documentId: doc.id, version: 1,
+          content: bytes as unknown as Uint8Array<ArrayBuffer>,
+          sizeBytes: bytes.length, mimeType: d.mimeType,
+          hash: createHash("sha256").update(bytes).digest("hex"),
+          uploadedById: seedUuid("u-tremblay"),
+        },
+      });
+      await tx.document.update({ where: { id: doc.id }, data: { currentVersionId: version.id } });
     }
 
     // Docket entries (charts + limitations + manual).
@@ -335,7 +374,7 @@ async function main(): Promise<void> {
     void retainerSummary;
   }
 
-  console.log("Seed reconciles. Demo sign-in: any seed user @harbourlaw.example");
+  console.log("Seed reconciles. Demo sign-in: any seed user (firm users @harbourlaw.example; client users mei.chen@example.ca and harpreet.singh@example.ca)");
   console.log(`Demo password: ${SEED_PASSWORD === "onedocket-demo-2026" ? "onedocket-demo-2026 (default — DEMO ONLY)" : "(from SEED_USER_PASSWORD)"}`);
   console.log("Firm users must enrol MFA on first sign-in.");
 }

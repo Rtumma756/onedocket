@@ -87,6 +87,15 @@ export const SEED_USERS = [
   // entries, no figure changes. Added by seed.ts as an extra
   // participant on OD-2026-0147 with the permissions below.
   { id: seedUuid("u-anand"), name: "A. Anand", email: "anand@harbourlaw.example", role: "Lawyer", initials: "AA", costRate: 120 },
+  // Phase 4e — CLIENT demo users (External Client role). Each is a
+  // MatterParticipant on their OWN matter only (see seed.ts), with
+  // matters.read + documents.read + financials.read — so the portal
+  // shows them exactly their own matters, shared documents and
+  // retainer/invoice figures, and nothing of any other client. They
+  // are NOT firm users, so sign-in never forces MFA enrolment. Their
+  // emails match the Client records for the matters they own.
+  { id: seedUuid("u-meichen"), name: "Mei Chen", email: "mei.chen@example.ca", role: "External Client", initials: "MC", costRate: 0 },
+  { id: seedUuid("u-hsingh"), name: "Harpreet Singh", email: "harpreet.singh@example.ca", role: "External Client", initials: "HS", costRate: 0 },
 ];
 
 function d(offset: number): string {
@@ -200,6 +209,23 @@ export interface CanonicalSeed {
     description: string | null;
     assigneeId: string | null;
     recurrenceRule: string | null;
+  }[];
+  // Phase 4e — seeded documents. A mix of client-visible and internal
+  // so the portal has something real to show AND something to prove it
+  // hides: the two Statements of Claim and the Engagement Letter are
+  // shared (clientVisible true); the internal memo and the draft are
+  // internal classifications, so Gate G4 forces clientVisible false and
+  // the portal can never show them. Content is short demo text stored
+  // as the version's bytes; the portal download serves these bytes.
+  documents: {
+    id: string;
+    matterId: string;
+    name: string;
+    folder: string;
+    classification: string;
+    clientVisible: boolean;
+    content: string;
+    mimeType: string;
   }[];
 }
 
@@ -485,6 +511,49 @@ export function buildCanonicalSeed(): CanonicalSeed {
     },
   ];
 
+  // Phase 4e — seeded documents (see the CanonicalSeed comment).
+  // clientVisible here is the AUTHORITATIVE value: the internal
+  // memo and the draft are internal classifications, so G4 would
+  // force them false at write time anyway — the seed states the
+  // enforced value, never a value G4 would have to correct.
+  const documents: CanonicalSeed["documents"] = [
+    {
+      id: seedUuid("doc-chen-claim"), matterId: seedUuid("m-chen"),
+      name: "Statement of Claim — Chen v. Northview Holdings.txt", folder: "Pleadings",
+      classification: "Pleading", clientVisible: true,
+      content: "Statement of Claim — Chen v. Northview Holdings (demo document).\nFiled in the Ontario Superior Court of Justice, file CV-26-00147.\nThis is demo content for the OneDocket client portal.",
+      mimeType: "text/plain",
+    },
+    {
+      id: seedUuid("doc-chen-engagement"), matterId: seedUuid("m-chen"),
+      name: "Engagement Letter — Chen.txt", folder: "Correspondence",
+      classification: "Agreement", clientVisible: true,
+      content: "Engagement Letter — Mei Chen (demo document).\nHarbour Law LLP acts for Mei Chen in Chen v. Northview Holdings.\nThis is demo content for the OneDocket client portal.",
+      mimeType: "text/plain",
+    },
+    {
+      id: seedUuid("doc-chen-memo"), matterId: seedUuid("m-chen"),
+      name: "Internal memo — settlement strategy.txt", folder: "Internal",
+      classification: "Internal note", clientVisible: false,
+      content: "INTERNAL — settlement strategy. Never shared with the client.",
+      mimeType: "text/plain",
+    },
+    {
+      id: seedUuid("doc-chen-draft"), matterId: seedUuid("m-chen"),
+      name: "Draft affidavit of documents.txt", folder: "General",
+      classification: "Draft", clientVisible: false,
+      content: "DRAFT — affidavit of documents. Not final, not shared with the client.",
+      mimeType: "text/plain",
+    },
+    {
+      id: seedUuid("doc-singh-claim"), matterId: seedUuid("m-singh"),
+      name: "Statement of Claim — Singh v. Maple Developments.txt", folder: "Pleadings",
+      classification: "Pleading", clientVisible: true,
+      content: "Statement of Claim — Singh v. Maple Developments (demo document).\nFiled in the Ontario Superior Court of Justice.\nThis is demo content for the OneDocket client portal.",
+      mimeType: "text/plain",
+    },
+  ];
+
   return {
     organization: SEED_ORG,
     users: SEED_USERS,
@@ -498,6 +567,7 @@ export function buildCanonicalSeed(): CanonicalSeed {
     trustTx,
     deadlines,
     calendarActivities,
+    documents,
   };
 }
 
@@ -505,7 +575,8 @@ export function buildCanonicalSeed(): CanonicalSeed {
 // engine tests and by the seed script after loading into Postgres).
 export const EXPECTED_SEED = {
   matters: 6,
-  users: 7,
+  users: 9,
+  documents: 5,
   calendarActivities: 6,
   billed: 29200,
   unbilled: 6650,

@@ -11,7 +11,9 @@ import { fmtMoneyWhole } from "@/lib/utils";
 import { Callout, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listRetainers, TRUST_NOT_VALIDATED } from "@/lib/services/trust";
+import { isClientActor } from "@/lib/services/portal";
 import { CreateRetainerCard } from "./create-retainer";
+import { ClientRetainerView } from "./client-view";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +21,9 @@ async function RetainerPageContent() {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
+  // Phase 4e: a client-role user gets the portal retainer view — their
+  // own balances, no firm UI — instead of the firm Retainers page.
+  if (isClientActor(ctx.user.roles)) return <ClientRetainerView actor={actor} />;
   requireOrgPermission(actor, "trust", "read");
   const db = getDb();
   const [retainers, matters] = await Promise.all([

@@ -52,7 +52,7 @@ describe("avatars — DiceBear URLs and initials fallback (pure)", () => {
   });
 
   it("seed users store no avatar — the DiceBear URL is computed from the name", () => {
-    expect(SEED_USERS).toHaveLength(7);
+    expect(SEED_USERS).toHaveLength(9); // 7 firm users + 2 client users (Phase 4e)
     for (const u of SEED_USERS) {
       expect("avatarUrl" in u).toBe(false);
       expect(avatarSrcFor(u.name, u.email)).toBe(dicebearAvatarUrl(u.name));
