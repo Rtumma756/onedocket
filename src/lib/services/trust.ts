@@ -28,10 +28,19 @@ import { canApproveTrustWithdrawal, PermissionDeniedError } from "../permissions
 export const TRUST_RECEIPT_TYPES = ["Received", "Replenished"] as const;
 export type TrustReceiptType = (typeof TRUST_RECEIPT_TYPES)[number];
 
-const TRUST_NOT_VALIDATED =
-  "Trust ledger — not yet validated for Ontario legal accounting";
+// Gate G1 — OPEN. Ana, an Ontario lawyer, gave a HIGH-LEVEL validation
+// of the trust handling on Dec 8, 2026; ONE MORE round of review is
+// required before G1 can close (expected to be the user's multi-lawyer
+// feedback round on this beta version). The label below must say that
+// honestly — never claim full validation, and never say no validation
+// has happened (the high-level validation has happened). Correction
+// history: G1 was briefly recorded closed on the morning of Dec 8,
+// then corrected back to OPEN the same morning on the user's
+// clarification ("High level by Ana .. but requires one more round").
+const TRUST_VALIDATION_NOTE =
+  "Trust ledger — high-level validation by Ana, Ontario lawyer. One more review round pending. Beta version";
 
-export { TRUST_NOT_VALIDATED };
+export { TRUST_VALIDATION_NOTE };
 
 async function trustAccountId(db: Db, organizationId: string): Promise<string> {
   const account = await db.trustAccount.findFirst({ where: { organizationId } });

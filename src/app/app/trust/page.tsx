@@ -11,7 +11,7 @@ import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Callout, Card, EmptyState, Field, Pill, StatCard } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { listPendingWithdrawals, listTrustOverview, TRUST_NOT_VALIDATED } from "@/lib/services/trust";
+import { listPendingWithdrawals, listTrustOverview, TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 import { recordTrustReceiptAction, requestTrustWithdrawalAction } from "./actions";
 import { PendingWithdrawals } from "./pending-withdrawals";
 
@@ -41,7 +41,9 @@ async function TrustPageContent() {
   return (
     <div>
       <div className="mb-3">
-        <h1>Trust &amp; Retainers</h1>
+        <h1>
+          Trust &amp; Retainers <Pill tone="amber">Beta</Pill>
+        </h1>
         <p className="text-[#5b6577]">
           Trust money is held separately from fees. Every balance below is derived from the trust ledger — received
           minus used — never a stored figure.
@@ -50,9 +52,9 @@ async function TrustPageContent() {
 
       <div className="mb-4">
         <Callout tone="amber">
-          <strong>{TRUST_NOT_VALIDATED}.</strong> This ledger records trust receipts and withdrawals, but no Ontario
-          lawyer has reviewed it for legal-accounting rules. Do not rely on it as a production trust account until
-          that review happens.
+          <strong>{TRUST_VALIDATION_NOTE}.</strong> This ledger records trust receipts and withdrawals. Ana, an
+          Ontario lawyer, gave a high-level validation; one more review round is pending before it is fully
+          validated.
         </Callout>
       </div>
 

@@ -6,7 +6,7 @@
 // done. Every calculated deadline stores its source, rule version,
 // assumptions and calculation — the UI shows them as "Why this date?".
 // Deadline rules are DEMO (not lawyer-verified) — the UI says so.
-import { computeDeadline, computeLimitation, DEMO_NOTICE, iso, isLitigationClassification, RULE_SETS } from "../engines/rules";
+import { computeDeadline, computeLimitation, DEMO_NOTICE, iso, isLitigationClassification, previewDragMove, RULE_SETS, type DocketDeadlineLike } from "../engines/rules";
 import { writeAuditEvent } from "../audit";
 import {
   matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db,
@@ -301,6 +301,168 @@ export async function deleteDocketEntry(db: Db, actor: Actor, entryId: string): 
     action: "docket.delete", entityType: "DocketEntry", entityId: entry.id,
     before: { title: entry.title, status: entry.status },
   });
+}
+
+// ---------- Deadline drag-apply (Gate G3, standing rule) ----------
+// A deadline's legal date NEVER moves by a free drag. Dragging shows a
+// preview first (the moved deadline + every dependent whose date changes,
+// recomputed by the pure `previewDragMove` cascade — dependents keep
+// their rule distance from the parent, never their old absolute date)
+// and applies ONLY after the user confirms. A moved CONFIRMED deadline
+// — the moved one or any dependent whose date changed — drops back to
+// `pending-confirmation` with its confirmation cleared, so a lawyer
+// must confirm it again (confirmDocketEntry, lawyer-only) before it
+// re-activates. Suggested / pending-confirmation deadlines keep their
+// status (they still need confirmation anyway). Completed deadlines
+// cannot be moved at all, and confirmed entries still cannot be
+// deleted (deleteDocketEntry above). G3 is a standing rule, not a gate
+// to close — this flow enforces it, it does not end it.
+export interface DragMovePreview {
+  entryId: string;
+  title: string;
+  matterId: string;
+  oldDateISO: string;
+  newDateISO: string;
+  wasConfirmed: boolean;
+  affected: {
+    id: string;
+    lineId: string | null;
+    name: string;
+    oldDateISO: string;
+    newDateISO: string;
+    moved: boolean;
+    wasConfirmed: boolean;
+    steps: string[] | null;
+    holidaysSkipped: { date: string; name: string }[];
+  }[];
+}
+
+async function loadDragContext(db: Db, actor: Actor, entryId: string, newDateISO: string) {
+  requireOrgPermission(actor, "docket", "write");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(newDateISO)) {
+    throw new ValidationError("Enter a valid new date for this deadline.", { dueAt: "Enter a valid new date." });
+  }
+  const entry = await loadEntryForAction(db, actor, entryId);
+  if (!entry) throw new ValidationError("That deadline does not exist in your firm.");
+  await matterAccessFor(db, actor, entry.matterId);
+  assertApplicableForAction(entry, entry.matter.classification);
+  if (entry.status === "completed") {
+    throw new ValidationError("A completed deadline is part of the matter record and cannot be moved.");
+  }
+  const jur = entry.matter.jurisdiction ?? "ON";
+  // Siblings that may move with the drag: same matter, not completed
+  // (a completed deadline's date is history), and applicable to the
+  // matter's area (stale engine rows are records, never live dates).
+  const siblings = await db.docketEntry.findMany({
+    where: { matterId: entry.matterId },
+    include: { rule: { select: { lineId: true, firmRule: true } } },
+    orderBy: { dueAt: "asc" },
+  });
+  const movable = siblings.filter(
+    (s) => s.status !== "completed" && isApplicableDocketEntry(s, entry.matter.classification),
+  );
+  const likes: DocketDeadlineLike[] = movable.map((s) => ({
+    id: s.id,
+    matterId: s.matterId,
+    lineId: s.rule?.lineId ?? null,
+    name: s.title,
+    nameFr: null,
+    dateISO: iso(s.dueAt),
+    source: s.source,
+    status: s.status,
+  }));
+  const preview = previewDragMove(likes, entry.id, newDateISO, jur);
+  if (!preview) throw new ValidationError("That deadline does not exist in your firm.");
+  const statusById = new Map(movable.map((s) => [s.id, s.status]));
+  return { entry, siblings, movable, preview, jur, statusById };
+}
+
+/** Pure preview for the drag-confirm dialog: what moves, and the
+ *  recomputed "Why this date?" evidence (steps + holidays skipped)
+ *  for every dependent. Applies nothing. */
+export async function previewDeadlineDrag(db: Db, actor: Actor, entryId: string, newDateISO: string): Promise<DragMovePreview> {
+  const { entry, preview, statusById } = await loadDragContext(db, actor, entryId, newDateISO);
+  return {
+    entryId: entry.id,
+    title: entry.title,
+    matterId: entry.matterId,
+    oldDateISO: iso(entry.dueAt),
+    newDateISO,
+    wasConfirmed: entry.status === "confirmed",
+    affected: preview.affected.map((a) => ({
+      ...a,
+      wasConfirmed: statusById.get(a.id) === "confirmed",
+    })),
+  };
+}
+
+/** Apply a confirmed drag: move the deadline + every dependent whose
+ *  date changes, reset confirmed → pending-confirmation (confirmation
+ *  cleared), refresh the "Why this date?" evidence, audit every row. */
+export async function applyDeadlineDragMove(db: Db, actor: Actor, entryId: string, newDateISO: string) {
+  const { entry, preview, statusById } = await loadDragContext(db, actor, entryId, newDateISO);
+  const oldDateISO = iso(entry.dueAt);
+  if (newDateISO === oldDateISO) {
+    throw new ValidationError("That deadline is already on that date — nothing was moved.");
+  }
+  const moved: { id: string; title: string; oldDateISO: string; newDateISO: string; status: string; needsReconfirmation: boolean }[] = [];
+  for (const a of preview.affected) {
+    const row = await db.docketEntry.findUnique({
+      where: { id: a.id },
+      select: { id: true, title: true, dueAt: true, status: true, assumptions: true, calculation: true, ruleId: true },
+    });
+    if (!row) continue;
+    const wasConfirmed = statusById.get(a.id) === "confirmed";
+    const newStatus = wasConfirmed ? "pending-confirmation" : row.status;
+    const prevCalc = (row.calculation ?? {}) as {
+      steps?: string[]; holidaysSkipped?: { date: string; name: string }[];
+      deemed?: string | null; citation?: string | null; ruleVersion?: string | null; demo?: boolean;
+    };
+    const calculation = a.moved
+      ? {
+          ...prevCalc,
+          steps: [
+            `Moved by drag from ${a.oldDateISO} to ${a.newDateISO}.`,
+            wasConfirmed
+              ? "A confirmed deadline moved by drag needs a lawyer to confirm it again before it counts."
+              : "This deadline still needs a lawyer to confirm it before it counts.",
+          ],
+          holidaysSkipped: [],
+        }
+      : {
+          ...prevCalc,
+          steps: [
+            `Moved by the drag of “${entry.title}” — recomputed from the new date, keeping the rule distance from the parent deadline.`,
+            ...(a.steps ?? prevCalc.steps ?? []),
+          ],
+          holidaysSkipped: a.holidaysSkipped,
+        };
+    const assumptions = a.moved
+      ? `${row.assumptions ?? ""} Moved by drag from ${a.oldDateISO} to ${a.newDateISO}.`.trim()
+      : `${row.assumptions ?? ""} Recomputed after the drag of “${entry.title}” moved it.`.trim();
+    const updated = await db.docketEntry.update({
+      where: { id: row.id },
+      data: {
+        dueAt: new Date(a.newDateISO),
+        status: newStatus,
+        calculation,
+        assumptions,
+        ...(wasConfirmed ? { confirmedById: null, confirmedAt: null } : {}),
+      },
+    });
+    await writeAuditEvent(db, {
+      organizationId: actor.organizationId, actorId: actor.userId,
+      action: a.moved ? "docket.drag-move" : "docket.drag-move-dependent",
+      entityType: "DocketEntry", entityId: row.id,
+      before: { title: row.title, status: row.status, dueAt: a.oldDateISO },
+      after: { title: row.title, status: newStatus, dueAt: a.newDateISO, needsReconfirmation: wasConfirmed },
+    });
+    moved.push({
+      id: row.id, title: row.title, oldDateISO: a.oldDateISO, newDateISO: a.newDateISO,
+      status: updated.status, needsReconfirmation: wasConfirmed,
+    });
+  }
+  return { entryId: entry.id, title: entry.title, matterId: entry.matterId, moved };
 }
 
 // ---------- Court events ----------

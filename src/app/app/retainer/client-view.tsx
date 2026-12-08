@@ -9,7 +9,7 @@ import Link from "next/link";
 import { getDb } from "@/lib/db";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Callout, Card, EmptyState, Pill } from "@/components/ui/primitives";
-import { listRetainers, TRUST_NOT_VALIDATED } from "@/lib/services/trust";
+import { listRetainers, TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 import type { Actor } from "@/lib/access";
 import { PortalNote } from "@/components/portal";
 
@@ -19,7 +19,9 @@ export async function ClientRetainerView({ actor }: { actor: Actor }) {
   return (
     <div>
       <div className="mb-3">
-        <h1>Retainer Balance</h1>
+        <h1>
+          Retainer Balance <Pill tone="amber">Beta</Pill>
+        </h1>
         <p className="text-[#5b6577]">
           The money you have in trust with the firm, per case. The balance is derived from the trust ledger — never
           stored.
@@ -28,8 +30,8 @@ export async function ClientRetainerView({ actor }: { actor: Actor }) {
 
       <div className="mb-4">
         <Callout tone="amber">
-          <strong>{TRUST_NOT_VALIDATED}.</strong> Retainer balances come from the trust ledger; the ledger has not
-          been reviewed by an Ontario lawyer for legal-accounting rules.
+          <strong>{TRUST_VALIDATION_NOTE}.</strong> Retainer balances come from the trust ledger — high-level
+          validation by Ana, Ontario lawyer; one more review round pending.
         </Callout>
       </div>
 

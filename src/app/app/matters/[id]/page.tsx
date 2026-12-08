@@ -12,12 +12,13 @@ import { filterApplicableDocketEntries } from "@/lib/services/docket";
 import { buildCaseOutline } from "@/lib/services/outline";
 import { CATEGORY_META, formatDuration } from "@/lib/services/calendar";
 import { fmtDateTimeInZone, utcToWallDate } from "@/lib/timezone";
-import { TRUST_NOT_VALIDATED } from "@/lib/services/trust";
+import { TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Avatar, Callout, Card, EmptyState, Field, Pill, StatCard, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { addNoteAction, addParticipantAction, closeMatterAction, removeParticipantAction, reopenMatterAction } from "../actions";
+import MatterActivityActions from "./ActivityActions";
 
 export const dynamic = "force-dynamic";
 
@@ -142,12 +143,24 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
   // Scheduled activities (Phase 4d): upcoming time blocks on this
   // matter. Shown only to users with docket.read — Accounting Staff
   // hold no docket permission and get an empty section, never an error.
+  // Completed activities (BUG-2 fix) are listed too, most recent first,
+  // so they can be reopened or deleted from here — they used to have
+  // no delete/reopen path anywhere in the UI.
+  const canWriteCalendar = hasPermission(ctx.user.roles, "docket", "write");
   const scheduledActivities = hasPermission(ctx.user.roles, "docket", "read")
     ? await db.calendarActivity.findMany({
         where: { matterId: matter.id, organizationId: ctx.user.organizationId, status: "scheduled" },
         include: { assignee: { select: { name: true } } },
         orderBy: { startsAt: "asc" },
         take: 6,
+      })
+    : [];
+  const completedActivities = hasPermission(ctx.user.roles, "docket", "read")
+    ? await db.calendarActivity.findMany({
+        where: { matterId: matter.id, organizationId: ctx.user.organizationId, status: "completed" },
+        include: { assignee: { select: { name: true } } },
+        orderBy: { startsAt: "desc" },
+        take: 3,
       })
     : [];
   const orgTimezone = (await db.organization.findUnique({ where: { id: ctx.user.organizationId }, select: { timezone: true } }))?.timezone ?? "America/Toronto";
@@ -186,9 +199,10 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
         <StatCard figure={fmtMoneyWhole(fin.trust.balance)} caption="Trust balance — separate, never fees" action={<span><Pill tone="teal">Trust — separate</Pill></span>} />
       </div>
 
-      {/* BUG-2: the trust figure above carries the G1 label — the
-          ledger is not yet validated for Ontario legal accounting. */}
-      <p className="mb-6 -mt-3 text-[13px] text-[#5b6577]">{TRUST_NOT_VALIDATED}.</p>
+      {/* BUG-2: the trust figure above carries the G1 label — high-level
+          validation by Ana, Ontario lawyer; one more review round pending
+          (Gate G1 open). */}
+      <p className="mb-6 -mt-3 text-[13px] text-[#5b6577]">{TRUST_VALIDATION_NOTE}.</p>
 
       {/* Case outline (Phase 4c): Matter = Epic → Stage = Feature → Task. */}
       <Card className="mb-6" >
@@ -300,7 +314,7 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
         {/* Scheduled activities (Phase 4d) */}
         <Card>
           <h2>Scheduled activities</h2>
-          {scheduledActivities.length === 0 ? (
+          {scheduledActivities.length === 0 && completedActivities.length === 0 ? (
             <EmptyState title="No activities scheduled" body="Time blocks for this matter — calls, drafting, court appearances — appear here once scheduled on the calendar." action={<Link href={`/app/calendar?matterId=${matter.id}`}><Button>Open calendar</Button></Link>} />
           ) : (
             <>
@@ -308,20 +322,48 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
                 {scheduledActivities.map((a) => {
                   const meta = CATEGORY_META[(a.category as keyof typeof CATEGORY_META) ?? "other"] ?? CATEGORY_META.other;
                   return (
-                    <li key={a.id} className="py-2">
-                      <div className="font-semibold">{a.title}</div>
-                      <div className="text-[13px] text-[#5b6577]">
-                        {a.allDay
-                          ? `All day · ${fmtDateLong(utcToWallDate(a.startsAt, orgTimezone))}`
-                          : `${fmtDateTimeInZone(a.startsAt, orgTimezone)} · ${formatDuration(a.startsAt, a.endsAt)}`}
-                        {` · ${meta.label}`}
-                        {a.assignee?.name ? ` · ${a.assignee.name}` : ""}
-                        {a.recurrenceRule ? " · Repeats" : ""}
+                    <li key={a.id} className="flex items-start justify-between gap-2 py-2">
+                      <div>
+                        <div className="font-semibold">{a.title}</div>
+                        <div className="text-[13px] text-[#5b6577]">
+                          {a.allDay
+                            ? `All day · ${fmtDateLong(utcToWallDate(a.startsAt, orgTimezone))}`
+                            : `${fmtDateTimeInZone(a.startsAt, orgTimezone)} · ${formatDuration(a.startsAt, a.endsAt)}`}
+                          {` · ${meta.label}`}
+                          {a.assignee?.name ? ` · ${a.assignee.name}` : ""}
+                          {a.recurrenceRule ? " · Repeats" : ""}
+                        </div>
                       </div>
+                      {canWriteCalendar && <MatterActivityActions activityId={a.id} title={a.title} status={a.status} />}
                     </li>
                   );
                 })}
               </ul>
+              {completedActivities.length > 0 && (
+                <div className="mt-4">
+                  <div className="text-[13px] font-semibold text-[#5b6577]">Completed — reopen or delete</div>
+                  <ul className="divide-y divide-[#d9dee6]">
+                    {completedActivities.map((a) => {
+                      const meta = CATEGORY_META[(a.category as keyof typeof CATEGORY_META) ?? "other"] ?? CATEGORY_META.other;
+                      return (
+                        <li key={a.id} className="flex items-start justify-between gap-2 py-2">
+                          <div>
+                            <div className="font-semibold">{a.title}</div>
+                            <div className="text-[13px] text-[#5b6577]">
+                              {a.allDay
+                                ? `All day · ${fmtDateLong(utcToWallDate(a.startsAt, orgTimezone))}`
+                                : `${fmtDateTimeInZone(a.startsAt, orgTimezone)} · ${formatDuration(a.startsAt, a.endsAt)}`}
+                              {` · ${meta.label}`}
+                              {a.assignee?.name ? ` · ${a.assignee.name}` : ""}
+                            </div>
+                          </div>
+                          {canWriteCalendar && <MatterActivityActions activityId={a.id} title={a.title} status={a.status} />}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
               <div className="mt-3"><Link href={`/app/calendar?matterId=${matter.id}`}>Open calendar for this matter →</Link></div>
             </>
           )}

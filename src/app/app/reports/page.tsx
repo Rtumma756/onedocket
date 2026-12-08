@@ -11,7 +11,7 @@ import { fmtHours } from "@/lib/engines/finance";
 import { Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { loadReports } from "@/lib/services/reports";
-import { TRUST_NOT_VALIDATED } from "@/lib/services/trust";
+import { TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +26,9 @@ async function ReportsPageContent() {
   return (
     <div>
       <div className="mb-3">
-        <h1>Reports</h1>
+        <h1>
+          Reports <Pill tone="amber">Beta</Pill>
+        </h1>
         <p className="text-[#5b6577]">
           Firm figures as of {report.asOf}, on the {report.matterCount} matter{report.matterCount === 1 ? "" : "s"} you
           can see. Every figure is computed from the ledger — billed + unbilled = total work value — never typed in.
@@ -184,7 +186,7 @@ async function ReportsPageContent() {
 
       <div className="mt-6">
         <p className="text-[13px] text-[#5b6577]">
-          Trust figures here are the same derived ledger as the Trust page. {TRUST_NOT_VALIDATED}.{" "}
+          Trust figures here are the same derived ledger as the Trust page. {TRUST_VALIDATION_NOTE}.{" "}
           <Pill tone="teal">Trust — separate, never fees</Pill>
         </p>
       </div>

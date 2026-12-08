@@ -1,7 +1,9 @@
 // OneDocket Phase 4d — Advanced Docketing Calendar (client).
 // react-big-calendar (MIT) time grid: Day / Work week / Week / Month,
 // click-to-schedule + drag-to-select, drag-to-move + resize (desktop
-// only), category-coloured blocks, deadlines shown read-only in amber.
+// only), category-coloured blocks, deadlines in amber — draggable under
+// Gate G3 (preview first, confirmed deadlines need a lawyer to confirm
+// them again; completed deadlines cannot be moved).
 // Below 600px the time grid is hidden and an agenda list takes over
 // (tap-to-schedule, no drag — touch drag is poor and the grid is
 // unusable at 390px). Times render in the ORG zone (America/Toronto)
@@ -33,8 +35,9 @@ import type { ActionState } from "@/lib/action-helpers";
 // an inline literal, not the module's INITIAL_STATE, for that reason.
 const INITIAL_ACTION_STATE: ActionState = { ok: false };
 import {
-  cancelActivityAction, completeActivityAction, createActivityAction, deleteActivityAction,
-  duplicateActivityAction, moveActivityAction, updateActivityAction,
+  applyDeadlineDragAction, cancelActivityAction, completeActivityAction, createActivityAction, deleteActivityAction,
+  duplicateActivityAction, moveActivityAction, previewDeadlineDragAction, reopenActivityAction,
+  updateActivityAction, type DeadlineDragPreviewState,
 } from "./actions";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
@@ -168,6 +171,11 @@ export default function CalendarClient({
   const router = useRouter();
   const [panel, setPanel] = useState<PanelState>(null);
   const [notice, setNotice] = useState<{ tone: "green" | "amber"; text: string } | null>(null);
+  // Deadline drag preview (G3): a drop shows this dialog first — what
+  // moves, with the recomputed "Why this date?" evidence — and applies
+  // only after the user confirms. Nothing moves on drop alone.
+  const [dragPreview, setDragPreview] = useState<NonNullable<DeadlineDragPreviewState["preview"]> | null>(null);
+  const [dragBusy, setDragBusy] = useState(false);
 
   const events = useMemo<CalEvent[]>(
     () =>
@@ -288,7 +296,27 @@ export default function CalendarClient({
   const onEventDrop = async (args: EventInteractionArgs<CalEvent>) => {
     if (!canWrite) return;
     const r = args.event.resource;
-    if (r.isDeadline || r.readOnly || r.status !== "scheduled") return;
+    // Deadline drag (G3): never a free move. A drop only computes the
+    // preview — the dialog shows it and the move applies on confirm.
+    // A completed deadline is part of the record and cannot be moved.
+    if (r.isDeadline && r.docketId) {
+      if (r.status === "completed") {
+        setNotice({ tone: "amber", text: "A completed deadline cannot be moved — it is part of the matter record." });
+        return;
+      }
+      // The drop target is a wall date in the org zone (the grid is
+      // org-zone), not the browser's local date.
+      const newDateISO = utcToWallDate(new Date(args.start), timezone);
+      const res = await previewDeadlineDragAction(r.docketId, newDateISO);
+      if (!res.ok || !res.preview) {
+        setNotice({ tone: "amber", text: res.error ?? "That move did not save — nothing was changed." });
+        return;
+      }
+      setDragPreview(res.preview);
+      setNotice(null);
+      return;
+    }
+    if (r.readOnly || r.status !== "scheduled") return;
     const res = await moveActivityAction(r.baseId, new Date(args.start).toISOString(), new Date(args.end).toISOString());
     if (!res.ok) {
       setNotice({ tone: "amber", text: res.error ?? "That move did not save — nothing was changed." });
@@ -302,9 +330,25 @@ export default function CalendarClient({
     router.refresh();
   };
 
+  const confirmDeadlineDrag = async () => {
+    if (!dragPreview) return;
+    setDragBusy(true);
+    const res = await applyDeadlineDragAction(dragPreview.entryId, dragPreview.newDateISO);
+    setDragBusy(false);
+    setDragPreview(null);
+    if (!res.ok) {
+      setNotice({ tone: "amber", text: res.error ?? "That move did not save — nothing was changed." });
+      return;
+    }
+    setNotice({ tone: "green", text: res.message ?? "Deadline moved." });
+    router.refresh();
+  };
+
   const onEventResize = async (args: EventInteractionArgs<CalEvent>) => {
     if (!canWrite) return;
     const r = args.event.resource;
+    // Deadlines are all-day date blocks: resizing would change a
+    // duration, not a due date, so only drag-to-move applies to them.
     if (r.isDeadline || r.readOnly || r.status !== "scheduled") return;
     const res = await moveActivityAction(r.baseId, new Date(args.start).toISOString(), new Date(args.end).toISOString());
     if (!res.ok) {
@@ -430,7 +474,9 @@ export default function CalendarClient({
       )}
 
       <p className="mb-3 text-[13px] text-[#5b6577]">
-        Times shown in {timezone}. Deadlines appear in amber (read-only — a deadline's legal date never moves by drag).
+        Times shown in {timezone}. Deadlines appear in amber — drag one to move it and you will see a preview of
+        every dependent deadline that moves with it; a confirmed deadline needs a lawyer to confirm it again before
+        it counts, and a completed deadline cannot be moved.
         {canWrite ? " Click an empty slot to schedule; drag an activity to move it, drag its bottom edge to resize." : ""}
       </p>
 
@@ -453,7 +499,10 @@ export default function CalendarClient({
             onEventResize={onEventResize}
             resizable={canWrite}
             draggableAccessor={(event: CalEvent) =>
-              canWrite && !event.resource.isDeadline && !event.resource.readOnly && event.resource.status === "scheduled"
+              canWrite &&
+              !event.resource.readOnly &&
+              event.resource.status !== "completed" &&
+              (event.resource.isDeadline || event.resource.status === "scheduled")
             }
             resizableAccessor={(event: CalEvent) =>
               canWrite && !event.resource.isDeadline && !event.resource.readOnly && event.resource.status === "scheduled"
@@ -544,6 +593,67 @@ export default function CalendarClient({
           </div>
         )}
       </div>
+
+      {dragPreview && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm deadline move"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDragPreview(null);
+          }}
+        >
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-[8px] bg-white p-6 shadow-lg">
+            <h2 className="text-[20px]">Move this deadline?</h2>
+            <p className="mt-2 text-[15px]">
+              “{dragPreview.title}” moves from <strong>{dragPreview.oldDateISO}</strong> to{" "}
+              <strong>{dragPreview.newDateISO}</strong>. Nothing has moved yet.
+            </p>
+            <ul className="mt-3 divide-y divide-[#d9dee6] border-y border-[#d9dee6]">
+              {dragPreview.affected.map((a) => (
+                <li key={a.id} className="py-2 text-[15px]">
+                  <div className="font-semibold">
+                    {a.moved ? "This deadline" : "Dependent"}: {a.name}
+                  </div>
+                  <div className="text-[13px] text-[#5b6577]">
+                    {a.oldDateISO} → {a.newDateISO}
+                    {a.wasConfirmed ? " · was confirmed — needs a lawyer to confirm it again" : ""}
+                  </div>
+                  {!a.moved && a.steps && (
+                    <ul className="mt-1 list-disc pl-5 text-[13px] text-[#5b6577]">
+                      {a.steps.map((s, i) => (
+                        <li key={i}>{s}</li>
+                      ))}
+                      {a.holidaysSkipped.length > 0 && (
+                        <li>
+                          Holidays skipped: {a.holidaysSkipped.map((h) => `${h.date} (${h.name})`).join(", ")}
+                        </li>
+                      )}
+                    </ul>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {dragPreview.affected.some((a) => a.wasConfirmed) && (
+              <div className="mt-3">
+                <Callout tone="amber">
+                  A confirmed deadline moved by drag needs a lawyer to confirm it again before it counts. It will go
+                  back to “pending-confirmation” until then.
+                </Callout>
+              </div>
+            )}
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button type="button" disabled={dragBusy} onClick={confirmDeadlineDrag}>
+                {dragBusy ? "Moving…" : "Move deadline"}
+              </Button>
+              <Button type="button" variant="secondary" disabled={dragBusy} onClick={() => setDragPreview(null)}>
+                Cancel — don&apos;t move
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {panel && (
         <SchedulePanel
@@ -872,6 +982,11 @@ function SchedulePanel({
                   Mark complete
                 </Button>
               )}
+              {initial.status === "completed" && (
+                <Button type="button" variant="secondary" disabled={saving} onClick={() => act(reopenActivityAction)}>
+                  Reopen — mark scheduled again
+                </Button>
+              )}
               <Button type="button" variant="secondary" disabled={saving} onClick={() => act(duplicateActivityAction)}>
                 Duplicate
               </Button>
@@ -885,16 +1000,21 @@ function SchedulePanel({
                   Cancel activity
                 </Button>
               )}
-              {initial.status !== "completed" && (
-                <Button
-                  type="button"
-                  variant="danger"
-                  disabled={saving}
-                  onClick={() => act(deleteActivityAction, "Delete this activity? This cannot be undone.")}
-                >
-                  Delete
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="danger"
+                disabled={saving}
+                onClick={() =>
+                  act(
+                    deleteActivityAction,
+                    initial.status === "completed"
+                      ? "Delete this completed activity? The delete is recorded in the audit log, but the activity itself will be gone."
+                      : "Delete this activity? This cannot be undone.",
+                  )
+                }
+              >
+                Delete
+              </Button>
             </div>
           </div>
         )}

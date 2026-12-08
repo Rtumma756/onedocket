@@ -1,6 +1,7 @@
 // OneDocket Phase 4d — Calendar: interactive time grid over the
 // firm's scheduled activities (CalendarActivity) plus its deadlines
-// (DocketEntry, read-only, amber) and court events. Day / Work week /
+// (DocketEntry, amber — draggable under Gate G3 with a preview + lawyer
+// re-confirmation) and court events. Day / Work week /
 // Week / Month views; click-to-schedule, drag-to-move and resize live
 // in the client component; the server owns the range query, matter
 // scoping (visibleMattersWhere — an unassigned lawyer sees only their

@@ -14,7 +14,7 @@ import { fmtMoneyWhole } from "@/lib/utils";
 import { Card, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { Avatar } from "@/components/ui/avatar";
-import { TRUST_NOT_VALIDATED } from "@/lib/services/trust";
+import { TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 import { getPortalMatterOrNull } from "@/lib/services/portal";
 import { DocketStatusPill, MatterStatusPill, PortalNote, ProgressBar, formatActivityTime } from "@/components/portal";
 
@@ -197,7 +197,7 @@ export default async function MyCaseDetailPage({ params }: { params: Promise<{ i
                 ? "Your retainer balance is below the threshold your lawyer set — they will be in touch about topping it up."
                 : "Your retainer is funded. Money held in trust is separate from fees — it is never treated as earned revenue."}
             </p>
-            <p className="mt-2 text-[13px] text-[#5b6577]">{TRUST_NOT_VALIDATED}.</p>
+            <p className="mt-2 text-[13px] text-[#5b6577]">{TRUST_VALIDATION_NOTE}.</p>
           </Card>
 
           {/* Issued invoices */}

@@ -10,7 +10,7 @@ import { guardPage, requireOrgPermission, visibleMattersWhere } from "@/lib/acce
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Callout, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { listRetainers, TRUST_NOT_VALIDATED } from "@/lib/services/trust";
+import { listRetainers, TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 import { isClientActor } from "@/lib/services/portal";
 import { CreateRetainerCard } from "./create-retainer";
 import { ClientRetainerView } from "./client-view";
@@ -37,7 +37,9 @@ async function RetainerPageContent() {
   return (
     <div>
       <div className="mb-3">
-        <h1>Retainers</h1>
+        <h1>
+          Retainers <Pill tone="amber">Beta</Pill>
+        </h1>
         <p className="text-[#5b6577]">
           One retainer per matter. The balance is derived from the trust ledger — never stored — and the alert fires
           when it falls below the threshold you set.
@@ -46,8 +48,8 @@ async function RetainerPageContent() {
 
       <div className="mb-4">
         <Callout tone="amber">
-          <strong>{TRUST_NOT_VALIDATED}.</strong> Retainer balances come from the trust ledger; the ledger has not
-          been reviewed by an Ontario lawyer for legal-accounting rules.
+          <strong>{TRUST_VALIDATION_NOTE}.</strong> Retainer balances come from the trust ledger — high-level
+          validation by Ana, Ontario lawyer; one more review round pending.
         </Callout>
       </div>
 

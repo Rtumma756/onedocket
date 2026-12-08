@@ -4,10 +4,11 @@
 // table (see the schema comment) and is never routed through
 // escalateOverdueEntries or assertApplicableForAction — a 10:00–10:30
 // call must never inherit deadline behaviour. Moving a block never
-// moves a deadline: deadline drag-apply is NOT built in 4d (Gate G3 —
-// a confirmed deadline's legal date changes only on lawyer
-// re-confirmation), and a block that points at a DocketEntry
-// (docketEntryId) is only a link, never a move.
+// moves a deadline: deadline drag-apply lives in
+// src/lib/services/docket.ts (preview + apply under Gate G3 — a
+// confirmed deadline's legal date changes only with a preview, a user
+// confirm, and lawyer re-confirmation), and a block that points at a
+// DocketEntry (docketEntryId) is only a link, never a move.
 //
 // Permissions: docket.read to see, docket.write to mutate (the calendar
 // nav is already resource "docket"). Matter visibility
@@ -21,6 +22,13 @@
 // interpreted in the org zone (src/lib/timezone.ts) — the server never
 // trusts the browser's zone. Duration is DERIVED from startsAt/endsAt,
 // never stored.
+//
+// Deadline drag-apply lives in src/lib/services/docket.ts
+// (previewDeadlineDrag / applyDeadlineDragMove, Gate G3): a drag shows
+// a preview first and applies only on confirm; a moved confirmed
+// deadline drops to pending-confirmation for lawyer re-confirmation.
+// A CalendarActivity that points at a DocketEntry (docketEntryId) is
+// only a link, never a move.
 //
 // Conflicts are WARNINGS, never blocks: create/update return the
 // warnings, and the caller re-submits with override=true to save
@@ -545,6 +553,33 @@ export async function completeActivity(db: Db, actor: Actor, activityId: string)
   return updated;
 }
 
+/** Reopen a completed activity (completed → scheduled, "mark scheduled
+ *  again"). The 4d BUG-2 gap: a mistakenly-completed activity could only
+ *  be duplicated — the original could never be un-completed. Same
+ *  permission checks as every other activity edit (docket.write +
+ *  matter access). Move/resize of a completed activity stays refused
+ *  (moveActivity above) — a completed activity stays history for
+ *  timing purposes; only delete/reopen are added. */
+export async function reopenActivity(db: Db, actor: Actor, activityId: string) {
+  requireOrgPermission(actor, "docket", "write");
+  const existing = await db.calendarActivity.findFirst({
+    where: { id: activityId, organizationId: actor.organizationId },
+  });
+  if (!existing) throw new ValidationError("That activity does not exist in your firm.");
+  if (existing.matterId) await matterAccessFor(db, actor, existing.matterId);
+  if (existing.status !== "completed") {
+    throw new ValidationError(`Only a completed activity can be reopened (this one is ${existing.status}).`);
+  }
+  const updated = await db.calendarActivity.update({ where: { id: existing.id }, data: { status: "scheduled" } });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId,
+    action: "calendar.reopen", entityType: "CalendarActivity", entityId: existing.id,
+    before: { title: existing.title, status: "completed" },
+    after: { title: existing.title, status: "scheduled" },
+  });
+  return updated;
+}
+
 export async function cancelActivity(db: Db, actor: Actor, activityId: string) {
   requireOrgPermission(actor, "docket", "write");
   const existing = await db.calendarActivity.findFirst({
@@ -569,9 +604,10 @@ export async function deleteActivity(db: Db, actor: Actor, activityId: string): 
   });
   if (!existing) throw new ValidationError("That activity does not exist in your firm.");
   if (existing.matterId) await matterAccessFor(db, actor, existing.matterId);
-  if (existing.status === "completed") {
-    throw new ValidationError("A completed activity is part of the matter record and cannot be deleted — cancel it instead if it was scheduled in error.");
-  }
+  // BUG-2 fix (4d): completed activities CAN be deleted — with the same
+  // permission checks as every other edit, and an audit event, so the
+  // record is never silently destroyed. (Previously: "part of the
+  // record", no delete/reopen path anywhere in the UI.)
   await db.calendarActivity.delete({ where: { id: existing.id } });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,

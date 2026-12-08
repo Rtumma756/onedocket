@@ -12,8 +12,9 @@ import { revalidatePath } from "next/cache";
 import { getActor, toActionState, db, formStr, formOpt, type ActionState } from "@/lib/action-helpers";
 import {
   cancelActivity, completeActivity, createActivity, deleteActivity, duplicateActivity,
-  moveActivity, updateActivity, type ActivityInput,
+  moveActivity, reopenActivity, updateActivity, type ActivityInput,
 } from "@/lib/services/calendar";
+import { applyDeadlineDragMove, previewDeadlineDrag } from "@/lib/services/docket";
 
 function readActivityInput(fd: FormData): ActivityInput {
   return {
@@ -113,12 +114,83 @@ export async function deleteActivityAction(activityId: string): Promise<ActionSt
   }
 }
 
+export async function reopenActivityAction(activityId: string): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await reopenActivity(db(), actor, activityId);
+    revalidatePath("/app/calendar");
+    return { ok: true, message: "Reopened — scheduled again." };
+  } catch (e) {
+    return toActionState(e);
+  }
+}
+
 export async function duplicateActivityAction(activityId: string): Promise<ActionState> {
   try {
     const actor = await getActor();
     const copy = await duplicateActivity(db(), actor, activityId);
     revalidatePath("/app/calendar");
     return { ok: true, message: `Duplicated as “${copy.title}”. Drag the copy to its new time.` };
+  } catch (e) {
+    return toActionState(e);
+  }
+}
+
+// ---------- Deadline drag-apply (Gate G3) ----------
+// Preview first: the drag shows what moves (moved deadline + every
+// dependent) and applies ONLY after the user confirms in the dialog.
+// A confirmed deadline moved this way drops to pending-confirmation
+// and needs a lawyer to confirm it again — see docket.ts.
+export interface DeadlineDragPreviewState extends ActionState {
+  preview?: {
+    entryId: string;
+    title: string;
+    matterId: string;
+    oldDateISO: string;
+    newDateISO: string;
+    wasConfirmed: boolean;
+    affected: {
+      id: string;
+      lineId: string | null;
+      name: string;
+      oldDateISO: string;
+      newDateISO: string;
+      moved: boolean;
+      wasConfirmed: boolean;
+      steps: string[] | null;
+      holidaysSkipped: { date: string; name: string }[];
+    }[];
+  };
+}
+
+export async function previewDeadlineDragAction(entryId: string, newDateISO: string): Promise<DeadlineDragPreviewState> {
+  try {
+    const actor = await getActor();
+    const preview = await previewDeadlineDrag(db(), actor, entryId, newDateISO);
+    return { ok: true, preview };
+  } catch (e) {
+    return toActionState(e);
+  }
+}
+
+export async function applyDeadlineDragAction(entryId: string, newDateISO: string): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    const result = await applyDeadlineDragMove(db(), actor, entryId, newDateISO);
+    revalidatePath("/app/calendar");
+    revalidatePath("/app/docket");
+    if (result.matterId) revalidatePath(`/app/matters/${result.matterId}`);
+    const reconfirm = result.moved.filter((m) => m.needsReconfirmation);
+    const dependents = result.moved.length - 1;
+    return {
+      ok: true,
+      message:
+        `Moved “${result.title}” to ${result.moved[0]?.newDateISO ?? newDateISO}` +
+        (dependents > 0 ? ` — ${dependents} dependent ${dependents === 1 ? "deadline" : "deadlines"} moved with it` : "") +
+        (reconfirm.length > 0
+          ? `. ${reconfirm.length === 1 ? "It needs" : "They need"} a lawyer to confirm ${reconfirm.length === 1 ? "it" : "them"} again before ${reconfirm.length === 1 ? "it counts" : "they count"}.`
+          : "."),
+    };
   } catch (e) {
     return toActionState(e);
   }

@@ -40,7 +40,7 @@ import {
   ACTIVITY_CATEGORIES, CATEGORY_META, WORKING_HOURS, cancelActivity, completeActivity,
   createActivity, deleteActivity, duplicateActivity, expandOccurrences, findConflicts,
   formatDuration, durationMinutes, isWithinWorkingHours, listActivities,
-  listActivitiesForMatter, moveActivity, presetRecurrenceRule, updateActivity,
+  listActivitiesForMatter, moveActivity, presetRecurrenceRule, reopenActivity, updateActivity,
   validateRecurrenceRule,
 } from "../src/lib/services/calendar";
 import { createClient, runConflictCheck } from "../src/lib/services/clients";
@@ -498,9 +498,35 @@ describe.skipIf(!TEST_DB)("phase 4d — calendar service (real Postgres)", () =>
     expect(copy.title).toBe("Weekly review (copy)");
     expect(copy.recurrenceRule).toBeNull();
     expect(copy.startsAt.getTime()).toBe(weekly.startsAt.getTime());
-    // Complete the copy, then it cannot be deleted (part of the record).
+    // Complete the copy, then it CAN be deleted (BUG-2 fix: completed
+    // activities have a delete path, audited, same permission checks) —
+    // and a completed activity can be reopened instead.
     await completeActivity(db!, lawyer, copy.id);
-    await expect(deleteActivity(db!, lawyer, copy.id)).rejects.toThrow(/cannot be deleted/);
+    // A completed activity stays history for timing: it cannot be
+    // moved or edited.
+    await expect(moveActivity(db!, lawyer, copy.id,
+      wallTimeToUtc(`${s1.date}T16:00`, TZ).toISOString(),
+      wallTimeToUtc(`${s1.date}T17:00`, TZ).toISOString(),
+    )).rejects.toThrow(/Only a scheduled activity can be moved/);
+    await expect(updateActivity(db!, lawyer, copy.id, {
+      title: "Nope", startDate: s1.date, startTime: "15:00", endDate: s1.date, endTime: "16:00",
+    })).rejects.toThrow(/part of the record/);
+    // Reopen it, then complete it again and delete it — the delete is
+    // audited, so the record is never silently destroyed.
+    const reopened = await reopenActivity(db!, lawyer, copy.id);
+    expect(reopened.status).toBe("scheduled");
+    await completeActivity(db!, lawyer, copy.id);
+    await deleteActivity(db!, lawyer, copy.id);
+    expect(await db!.calendarActivity.findUnique({ where: { id: copy.id } })).toBeNull();
+    const copyEvents = await db!.auditEvent.findMany({
+      where: { organizationId: ORG_ID, entityType: "CalendarActivity", entityId: copy.id, action: { in: ["calendar.reopen", "calendar.delete"] } },
+    });
+    expect(copyEvents.map((e) => e.action).sort()).toEqual(["calendar.delete", "calendar.reopen"]);
+    // Reopen refuses a scheduled activity; delete/reopen refuse a
+    // docket.read-only actor.
+    await expect(reopenActivity(db!, lawyer, weekly.id)).rejects.toThrow(/Only a completed activity can be reopened/);
+    await expect(deleteActivity(db!, legalAssistant, weekly.id)).rejects.toThrow(/does not allow|Permission denied/);
+    await expect(reopenActivity(db!, legalAssistant, weekly.id)).rejects.toThrow(/does not allow|Permission denied/);
     // Cancel the original series, then it disappears from the list.
     await cancelActivity(db!, lawyer, weekly.id);
     const after = await listActivities(db!, lawyer, {

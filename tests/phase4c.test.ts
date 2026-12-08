@@ -22,6 +22,7 @@ import { createTask, completeTask } from "../src/lib/services/tasks";
 import {
   approveTrustWithdrawal, createRetainer, listPendingWithdrawals, listRetainers,
   listTrustOverview, recordTrustReceipt, rejectTrustWithdrawal, requestTrustWithdrawal,
+  TRUST_VALIDATION_NOTE,
 } from "../src/lib/services/trust";
 import { loadReports } from "../src/lib/services/reports";
 import type { Actor } from "../src/lib/access";
@@ -227,5 +228,19 @@ describe.skipIf(!TEST_DB)("phase 4c — trust, retainers, reports, outline (real
     expect(outline.total).toBe(3);
     void t2;
     void t3;
+  });
+});
+
+// Gate G1 (Dec 8, 2026) — the trust label says the validation state
+// honestly: high-level validation by Ana, one more round pending, Beta.
+// It must never claim full validation and never say no validation has
+// happened. Pure test — no database.
+describe("G1 trust label (no database)", () => {
+  it("names Ana, says one more round is pending, and marks Beta", () => {
+    expect(TRUST_VALIDATION_NOTE).toContain("Ana");
+    expect(TRUST_VALIDATION_NOTE).toContain("One more review round pending");
+    expect(TRUST_VALIDATION_NOTE).toContain("Beta");
+    expect(TRUST_VALIDATION_NOTE).not.toMatch(/not yet validated|not validated/i);
+    expect(TRUST_VALIDATION_NOTE).not.toMatch(/fully validated/i);
   });
 });

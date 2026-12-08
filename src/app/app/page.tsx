@@ -10,7 +10,7 @@ import { loadFirmProof } from "@/lib/firm";
 import { countMatterAuditEvents } from "@/lib/audit";
 import { visibleMattersWhere } from "@/lib/access";
 import { fmtMoneyWhole, plural } from "@/lib/utils";
-import { TRUST_NOT_VALIDATED } from "@/lib/services/trust";
+import { TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 import { Button, Callout, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 
 export const dynamic = "force-dynamic";
@@ -110,9 +110,10 @@ export default async function AppHome() {
             action={hasPermission(user.roles, "reports", "read") ? <Link href="/app/reports">Reports →</Link> : undefined}
           />
         </div>
-        {/* BUG-2: the trust figure above carries the G1 label — the
-            ledger is not yet validated for Ontario legal accounting. */}
-        <p className="mb-6 -mt-3 text-[13px] text-[#5b6577]">{TRUST_NOT_VALIDATED}.</p>
+        {/* BUG-2: the trust figure above carries the G1 label — high-level
+            validation by Ana, Ontario lawyer; one more review round pending
+            (Gate G1 open). */}
+        <p className="mb-6 -mt-3 text-[13px] text-[#5b6577]">{TRUST_VALIDATION_NOTE}.</p>
         </>
       ) : (
         <EmptyState
