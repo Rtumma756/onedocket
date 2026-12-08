@@ -75,6 +75,15 @@ export function fmtTimeInZone(d: Date, timeZone: string): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone, hour: "numeric", minute: "2-digit" }).format(d);
 }
 
+/** Two UTC instants → "10:00 a.m. – 10:15 a.m." in `timeZone` — the
+ *  time-range label for a calendar event. Always pass an explicit
+ *  `timeZone`: formatting with the runtime's local zone is what made
+ *  the server (UTC) and the browser (America/Toronto) disagree on
+ *  event times and throw React hydration #418 (Phase 4d BUG-1). */
+export function fmtTimeRangeInZone(start: Date, end: Date, timeZone: string): string {
+  return `${fmtTimeInZone(start, timeZone)} – ${fmtTimeInZone(end, timeZone)}`;
+}
+
 /** "2026-12-08" (a date in `timeZone`) at midnight → UTC instant. */
 export function wallDateStartToUtc(dateStr: string, timeZone: string): Date {
   return wallTimeToUtc(`${dateStr}T00:00`, timeZone);

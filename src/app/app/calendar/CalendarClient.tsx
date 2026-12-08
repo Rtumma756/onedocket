@@ -16,15 +16,14 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Calendar, dateFnsLocalizer, type View } from "react-big-calendar";
+import { Calendar, type View } from "react-big-calendar";
 import withDragAndDrop, { type EventInteractionArgs } from "react-big-calendar/lib/addons/dragAndDrop";
-import { format, parse, startOfWeek, getDay } from "date-fns";
-import { enCA } from "date-fns/locale";
 import { DndProvider } from "react-dnd";
 import { HTML5Backend } from "react-dnd-html5-backend";
 import { Button, Callout, Field, Input, Pill, Textarea } from "@/components/ui/primitives";
 import { CATEGORY_META, formatDuration, type ActivityCategory } from "@/lib/services/calendar";
-import { utcToWallDate, utcToWallTime } from "@/lib/timezone";
+import { utcToWallDate, utcToWallTime, fmtTimeInZone, fmtTimeRangeInZone } from "@/lib/timezone";
+import { createOrgZoneLocalizer } from "@/lib/calendar-localizer";
 import type { ActionState } from "@/lib/action-helpers";
 // NOTE: action-helpers is imported as a TYPE only. A runtime import
 // would bundle src/lib/session.ts (next/headers) into this client
@@ -39,8 +38,6 @@ import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
 import "./calendar.css";
 
-const locales = { "en-CA": enCA };
-const localizer = dateFnsLocalizer({ format, parse, startOfWeek, getDay, locales });
 const DnDCalendar = withDragAndDrop<CalEvent, object>(Calendar);
 
 export interface CalendarEventInput {
@@ -110,17 +107,18 @@ function toTimeInput(d: Date): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-function fmtTime(d: Date): string {
-  return d.toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit" });
-}
-
 function fmtDay(d: Date): string {
   return d.toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric" });
 }
 
 /** Event block: title + time + matter ref + assignee, with the
- *  category label — never colour alone. */
-function EventBlock({ event }: { event: CalEvent }) {
+ *  category label — never colour alone. Times are rendered with an
+ *  explicit org zone (fmtTimeInZone): the previous fmtTime used the
+ *  runtime's local zone, so the server (UTC) and the browser
+ *  (America/Toronto) rendered different text for the same event and
+ *  React threw hydration #418 on every event-bearing load (Phase 4d
+ *  BUG-1). */
+function EventBlock({ event, timezone }: { event: CalEvent; timezone: string }) {
   const r = event.resource;
   if (r.isDeadline) {
     return (
@@ -135,7 +133,7 @@ function EventBlock({ event }: { event: CalEvent }) {
     <div className="px-1 py-0.5 text-[12px] leading-tight">
       <div className="truncate font-semibold">{event.title}</div>
       <div className="truncate">
-        {event.allDay ? "All day" : `${fmtTime(event.start)}–${fmtTime(event.end)}`}
+        {event.allDay ? "All day" : `${fmtTimeInZone(event.start, timezone)}–${fmtTimeInZone(event.end, timezone)}`}
         {r.matterReference ? ` · ${r.matterReference}` : ""}
       </div>
       <div className="truncate">
@@ -183,6 +181,46 @@ export default function CalendarClient({
   );
 
   const anchorDate = useMemo(() => new Date(`${anchor}T12:00:00`), [anchor]);
+
+  // BUG-1 (Phase 4d): react-big-calendar builds each event's tooltip
+  // (`title="10:00 a.m. – 10:15 a.m.: …"`) from its localizer's
+  // eventTimeRangeFormat, which uses date-fns `format` — local getters,
+  // so the server (UTC) and the browser (America/Toronto) rendered
+  // different text for the same event and React threw hydration #418
+  // on every load with events. The `formats` prop is RBC's supported
+  // override: the time-range formats render in the org zone, so SSR
+  // and the browser produce identical text. Only the event time-range
+  // formats are overridden — the time gutter keeps the localizer's
+  // default, because its labels are built from local-midnight slots
+  // and already agree on both sides; formatting them in the org zone
+  // would CREATE a mismatch. (The start/end-only variants render
+  // "10:00 a.m." like every other time label in the app; date-fns
+  // used "10:00AM" there — same instant, tooltip text only.)
+  const calendarFormats = useMemo(
+    () => ({
+      eventTimeRangeFormat: ({ start, end }: { start: Date; end: Date }) =>
+        fmtTimeRangeInZone(start, end, timezone),
+      eventTimeRangeStartFormat: ({ start }: { start: Date }) => `${fmtTimeInZone(start, timezone)} – `,
+      eventTimeRangeEndFormat: ({ end }: { end: Date }) => ` – ${fmtTimeInZone(end, timezone)}`,
+      selectRangeFormat: ({ start, end }: { start: Date; end: Date }) =>
+        fmtTimeRangeInZone(start, end, timezone),
+    }),
+    [timezone],
+  );
+
+  // EventBlock needs the org zone too; memoised so the component
+  // identity stays stable across renders (RBC remounts event cells
+  // when the component type changes).
+  const calendarComponents = useMemo(
+    () => ({ event: (props: { event: CalEvent }) => <EventBlock {...props} timezone={timezone} /> }),
+    [timezone],
+  );
+
+  // Day arithmetic in the org zone (BUG-1, second half): the plain
+  // date-fns localizer buckets days in the runtime's local zone, so a
+  // UTC server and a Toronto browser assign all-day blocks to
+  // different levels (see src/lib/calendar-localizer.ts).
+  const orgLocalizer = useMemo(() => createOrgZoneLocalizer(timezone), [timezone]);
 
   const go = (date: Date, v: View, matterId: string) => {
     const params = new URLSearchParams({ view: v, date: isoDay(date) });
@@ -367,7 +405,7 @@ export default function CalendarClient({
       <div className="hidden min-[600px]:block">
         <DndProvider backend={HTML5Backend}>
           <DnDCalendar
-            localizer={localizer}
+            localizer={orgLocalizer}
             culture="en-CA"
             events={events}
             view={view}
@@ -388,7 +426,8 @@ export default function CalendarClient({
               canWrite && !event.resource.isDeadline && !event.resource.readOnly && event.resource.status === "scheduled"
             }
             eventPropGetter={eventPropGetter}
-            components={{ event: EventBlock }}
+            components={calendarComponents}
+            formats={calendarFormats}
             views={["day", "work_week", "week", "month"]}
             step={30}
             timeslots={2}
@@ -425,7 +464,7 @@ export default function CalendarClient({
               <li key={e.id} className="px-3 py-3">
                 <span className="font-semibold">Court: {e.title}</span>
                 <span className="block text-[13px] text-[#5b6577]">
-                  {e.allDay ? "All day" : `${fmtTime(e.start)}–${fmtTime(e.end)}`}
+                  {e.allDay ? "All day" : `${fmtTimeInZone(e.start, timezone)}–${fmtTimeInZone(e.end, timezone)}`}
                   {e.resource.matterReference ? ` · ${e.resource.matterReference}` : ""}
                   {e.resource.description ? ` · ${e.resource.description}` : ""}
                 </span>
@@ -440,7 +479,7 @@ export default function CalendarClient({
                     <span className="font-semibold">{e.title}</span>{" "}
                     <Pill tone={r.status === "completed" ? "green" : "info"}>{r.status}</Pill>
                     <span className="block text-[13px] text-[#5b6577]">
-                      {e.allDay ? "All day" : `${fmtTime(e.start)}–${fmtTime(e.end)} · ${formatDuration(e.start, e.end)}`}
+                      {e.allDay ? "All day" : `${fmtTimeInZone(e.start, timezone)}–${fmtTimeInZone(e.end, timezone)} · ${formatDuration(e.start, e.end)}`}
                       {r.matterReference ? ` · ${r.matterReference}` : ""}
                     </span>
                     <span className="block text-[13px] text-[#5b6577]">

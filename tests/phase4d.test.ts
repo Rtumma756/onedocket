@@ -16,7 +16,15 @@ import { execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { ROLE_PERMISSION_MATRIX } from "../src/lib/permissions";
-import { wallTimeToUtc, utcToWallDate, utcToWallTime } from "../src/lib/timezone";
+import { wallTimeToUtc, utcToWallDate, utcToWallTime, fmtTimeInZone, fmtTimeRangeInZone } from "../src/lib/timezone";
+import { createOrgZoneLocalizer } from "../src/lib/calendar-localizer";
+// RBC's own segment/level code, used to pin the all-day-row ordering
+// (the test runs in this VM's UTC zone — the server's zone).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { eventSegments, eventLevels } = require("react-big-calendar/lib/utils/eventLevels") as {
+  eventSegments: (event: { start: Date; end: Date }, range: Date[], accessors: { start: (e: { start: Date }) => Date; end: (e: { end: Date }) => Date }, localizer: unknown) => { span: number; left: number; right: number; event: { start: Date; end: Date } };
+  eventLevels: (segments: { span: number; left: number; right: number; event: { start: Date; end: Date } }[]) => { levels: { event: { start: Date; end: Date } }[][] };
+};
 import {
   ACTIVITY_CATEGORIES, CATEGORY_META, WORKING_HOURS, cancelActivity, completeActivity,
   createActivity, deleteActivity, duplicateActivity, expandOccurrences, findConflicts,
@@ -62,6 +70,65 @@ describe("phase 4d — pure helpers (no database)", () => {
     expect(wallTimeToUtc("2026-03-08T10:00", TZ).toISOString()).toBe("2026-03-08T14:00:00.000Z");
     // Fall back 2026-11-01: 10:00 Toronto is EST again = 15:00 UTC.
     expect(wallTimeToUtc("2026-11-01T10:00", TZ).toISOString()).toBe("2026-11-01T15:00:00.000Z");
+  });
+
+  it("BUG-1 (4d fix): event time labels render in org-zone wall time, never server-local time", () => {
+    // 10:00 Toronto in December (EST, UTC-5) is 15:00 UTC. A server in
+    // UTC formatting with local getters would say "3:00 p.m." — that
+    // server/client disagreement is what threw React hydration #418
+    // on every event-bearing calendar load. The calendar's event
+    // blocks, agenda rows and RBC time-range tooltips all format
+    // through these helpers with an explicit zone, so SSR and the
+    // browser agree regardless of where the server runs.
+    const start = new Date("2026-12-08T15:00:00.000Z");
+    const end = new Date("2026-12-08T15:15:00.000Z");
+    expect(fmtTimeInZone(start, TZ)).toBe("10:00 a.m.");
+    expect(fmtTimeInZone(end, TZ)).toBe("10:15 a.m.");
+    expect(fmtTimeRangeInZone(start, end, TZ)).toBe("10:00 a.m. – 10:15 a.m.");
+    // Summer (EDT, UTC-4): 14:00 UTC is 10:00 Toronto.
+    expect(fmtTimeRangeInZone(new Date("2026-07-08T14:00:00.000Z"), new Date("2026-07-08T17:00:00.000Z"), TZ))
+      .toBe("10:00 a.m. – 1:00 p.m.");
+  });
+
+  it("BUG-1 (4d fix, second half): all-day blocks segment in org-zone days, so server and browser order them identically", () => {
+    // The plain date-fns localizer buckets days in the runtime's local
+    // zone: an all-day block [Toronto 00:00, next Toronto 00:00)
+    // spans 2 days on a UTC server (ceil(end) bumps to the next UTC
+    // midnight) but 1 day in a Toronto browser, so the all-day row's
+    // levels — and therefore the document order — differ and React
+    // throws hydration #418 on week views with all-day events. The
+    // org-zone localizer must give the browser's answer even when the
+    // process runs in UTC (this test runs in UTC, the server's zone).
+    const localizer = createOrgZoneLocalizer(TZ);
+    const oneDay = { start: new Date("2026-12-10T05:00:00.000Z"), end: new Date("2026-12-11T05:00:00.000Z") };
+    // startOf/ceil/diff in org-zone wall days, not UTC days.
+    expect(localizer.startOf(oneDay.start, "day").toISOString()).toBe("2026-12-10T05:00:00.000Z");
+    expect(localizer.ceil(oneDay.end, "day").toISOString()).toBe("2026-12-11T05:00:00.000Z");
+    expect(localizer.diff(oneDay.start, oneDay.end, "day")).toBe(1);
+    expect(localizer.endOf(oneDay.start, "day").toISOString()).toBe("2026-12-11T04:59:59.999Z");
+    // The five seeded all-day blocks of the Dec 7 week, as RBC segments
+    // them: each spans exactly 1 day, and the two Thursday deadlines
+    // share level 0/1 — the browser's order, not the UTC server's
+    // (which put the Friday trial on level 0 ahead of the Thursday
+    // deadlines and swapped the document order).
+    const range: Date[] = [];
+    for (let d = 6; d <= 12; d++) range.push(new Date(Date.UTC(2026, 11, d)));
+    const accessors = { start: (e: { start: Date }) => e.start, end: (e: { end: Date }) => e.end };
+    const events = [
+      { title: "Firm rule (Adeyemi)", start: new Date("2026-12-07T05:00:00.000Z"), end: new Date("2026-12-08T05:00:00.000Z") },
+      { title: "Firm rule (Rossi)", start: new Date("2026-12-09T05:00:00.000Z"), end: new Date("2026-12-10T05:00:00.000Z") },
+      { title: "Serve (Chen)", start: new Date("2026-12-10T05:00:00.000Z"), end: new Date("2026-12-11T05:00:00.000Z") },
+      { title: "Serve (Singh)", start: new Date("2026-12-10T05:00:00.000Z"), end: new Date("2026-12-11T05:00:00.000Z") },
+      { title: "Trial preparation", start: new Date("2026-12-11T05:00:00.000Z"), end: new Date("2026-12-12T05:00:00.000Z") },
+    ];
+    const segs = events.map((e) => ({ ...eventSegments(e, range, accessors, localizer), title: e.title }));
+    for (const s of segs) expect(s.span).toBe(1);
+    expect(segs.map((s) => s.left)).toEqual([2, 4, 5, 5, 6]);
+    const { levels } = eventLevels(segs);
+    expect(levels[0].map((s) => (s as unknown as { title: string }).title)).toEqual([
+      "Firm rule (Adeyemi)", "Firm rule (Rossi)", "Serve (Chen)", "Trial preparation",
+    ]);
+    expect(levels[1].map((s) => (s as unknown as { title: string }).title)).toEqual(["Serve (Singh)"]);
   });
 
   it("isWithinWorkingHours: weekday 10:00 in, 19:00 out, Saturday out", () => {
