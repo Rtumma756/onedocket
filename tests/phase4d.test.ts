@@ -16,7 +16,7 @@ import { execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { ROLE_PERMISSION_MATRIX } from "../src/lib/permissions";
-import { wallTimeToUtc, utcToWallDate, utcToWallTime, fmtTimeInZone, fmtTimeRangeInZone } from "../src/lib/timezone";
+import { wallTimeToUtc, utcToWallDate, utcToWallTime, fmtTimeInZone, fmtTimeRangeInZone, fmtGutterInZone, wallDateStartToUtc } from "../src/lib/timezone";
 import { createOrgZoneLocalizer } from "../src/lib/calendar-localizer";
 // RBC's own segment/level code, used to pin the all-day-row ordering
 // (the test runs in this VM's UTC zone — the server's zone).
@@ -24,6 +24,16 @@ import { createOrgZoneLocalizer } from "../src/lib/calendar-localizer";
 const { eventSegments, eventLevels } = require("react-big-calendar/lib/utils/eventLevels") as {
   eventSegments: (event: { start: Date; end: Date }, range: Date[], accessors: { start: (e: { start: Date }) => Date; end: (e: { end: Date }) => Date }, localizer: unknown) => { span: number; left: number; right: number; event: { start: Date; end: Date } };
   eventLevels: (segments: { span: number; left: number; right: number; event: { start: Date; end: Date } }[]) => { levels: { event: { start: Date; end: Date } }[][] };
+};
+// RBC's time-grid slot metrics, used to pin the within-day offset
+// (the test runs in UTC — the server's zone — so a top computed here
+// is the SSR top; it must equal the Toronto browser's top).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { getSlotMetrics } = require("react-big-calendar/lib/utils/TimeSlots") as {
+  getSlotMetrics: (args: { min: Date; max: Date; step: number; timeslots: number; localizer: unknown }) => {
+    groups: Date[][];
+    getRange: (start: Date, end: Date) => { top: number; height: number; start: number; end: number };
+  };
 };
 import {
   ACTIVITY_CATEGORIES, CATEGORY_META, WORKING_HOURS, cancelActivity, completeActivity,
@@ -110,9 +120,13 @@ describe("phase 4d — pure helpers (no database)", () => {
     // them: each spans exactly 1 day, and the two Thursday deadlines
     // share level 0/1 — the browser's order, not the UTC server's
     // (which put the Friday trial on level 0 ahead of the Thursday
-    // deadlines and swapped the document order).
+    // deadlines and swapped the document order). The range is built
+    // from org-zone midnights, as RBC's own range generation does
+    // once the localizer is org-zone (BUG-1R); UTC-midnight range
+    // dates would map to the previous wall date under org-zone
+    // `isSameDate` and shift every `left` by one.
     const range: Date[] = [];
-    for (let d = 6; d <= 12; d++) range.push(new Date(Date.UTC(2026, 11, d)));
+    for (let d = 6; d <= 12; d++) range.push(wallDateStartToUtc(`2026-12-${String(d).padStart(2, "0")}`, TZ));
     const accessors = { start: (e: { start: Date }) => e.start, end: (e: { end: Date }) => e.end };
     const events = [
       { title: "Firm rule (Adeyemi)", start: new Date("2026-12-07T05:00:00.000Z"), end: new Date("2026-12-08T05:00:00.000Z") },
@@ -129,6 +143,92 @@ describe("phase 4d — pure helpers (no database)", () => {
       "Firm rule (Adeyemi)", "Firm rule (Rossi)", "Serve (Chen)", "Trial preparation",
     ]);
     expect(levels[1].map((s) => (s as unknown as { title: string }).title)).toEqual(["Serve (Singh)"]);
+  });
+
+  it("BUG-1R (4d fix): late-evening events land in the org-zone day column at the org-zone top, SSR and browser alike", () => {
+    // A 21:00–23:59 Toronto event is 02:00–04:59 UTC the NEXT day, so
+    // the plain date-fns localizer put it in Tuesday's column at top
+    // 8.70% on the UTC server while the Toronto browser put it in
+    // Monday's column at top 91.30% — and even a 10:00 event sat at
+    // 65.22% server-side vs 43.48% in the browser. Every one of those
+    // numbers is a hydration #418. This test runs in UTC (the server's
+    // zone) and pins the Toronto answers, so a regression fails here
+    // instead of on a user's load.
+    const localizer = createOrgZoneLocalizer(TZ);
+    // @types/react-big-calendar types several localizer methods more
+    // narrowly than the RBC runtime calls them (single-object args,
+    // "week" unit) — cast once here; the assertions below exercise
+    // the runtime calling conventions.
+    const loc = localizer as unknown as {
+      inEventRange: (args: { event: { start: Date; end: Date }; range: { start: Date; end: Date } }) => boolean;
+      startOf: (d: Date, unit: string, firstOfWeek?: number) => Date;
+      endOf: (d: Date, unit: string, firstOfWeek?: number) => Date;
+      range: (a: Date, b: Date, unit?: string) => Date[];
+    };
+    const monday = wallDateStartToUtc("2026-12-28", TZ); // Mon Dec 28, 05:00Z
+    const tuesday = wallDateStartToUtc("2026-12-29", TZ);
+    const late = { start: wallTimeToUtc("2026-12-28T21:00", TZ), end: wallTimeToUtc("2026-12-28T23:59", TZ) };
+    const daytime = { start: wallTimeToUtc("2026-12-28T10:00", TZ), end: wallTimeToUtc("2026-12-28T10:30", TZ) };
+    // Day bucket: the late event belongs to Monday in the org zone even
+    // though both instants fall on Tuesday in UTC — so it is a
+    // time-grid event (same org day), not an all-day block.
+    expect(localizer.isSameDate(late.start, late.end)).toBe(true);
+    expect(localizer.inRange(monday, late.start, late.end, "day")).toBe(true);
+    expect(localizer.inRange(tuesday, late.start, late.end, "day")).toBe(false);
+    expect(loc.inEventRange({ event: late, range: { start: monday, end: tuesday } })).toBe(true);
+    expect(loc.inEventRange({ event: late, range: { start: tuesday, end: wallDateStartToUtc("2026-12-30", TZ) } })).toBe(false);
+    // Continues-after: the 23:59 end passes the 23:00 grid max (the
+    // DOM gains `rbc-event-continues-later`); a 10:30 end does not.
+    const max = new Date(monday.getTime() + 23 * 3600_000);
+    expect(localizer.continuesAfter(late.start, late.end, max)).toBe(true);
+    expect(localizer.continuesAfter(daytime.start, daytime.end, max)).toBe(false);
+    expect(localizer.continuesPrior(late.start, monday)).toBe(false);
+    // Slot metrics: tops/heights in org wall minutes. The grid is
+    // 00:00–23:00 (1,380 min); 21:00 is 1,260 min in → 91.30% top,
+    // 8.70% high (clamped at the 23:00 max); 10:00 → 43.48% top.
+    const metrics = getSlotMetrics({ min: monday, max, step: 30, timeslots: 2, localizer });
+    expect(localizer.getMinutesFromMidnight(monday)).toBe(0);
+    expect(localizer.getTotalMin(monday, max)).toBe(1380);
+    expect(metrics.groups[9]![0]!.toISOString()).toBe("2026-12-28T14:00:00.000Z"); // 09:00 Toronto
+    const lateRange = metrics.getRange(late.start, late.end);
+    expect(lateRange.top).toBeCloseTo(91.3043, 3);
+    expect(lateRange.height).toBeCloseTo(8.6957, 3);
+    const dayRange = metrics.getRange(daytime.start, daytime.end);
+    expect(dayRange.top).toBeCloseTo(43.4783, 3);
+    expect(dayRange.height).toBeCloseTo(2.1739, 3);
+    // Merge: a column's bounds are the org-zone midnight / 23:00.
+    expect(localizer.merge(monday, monday)!.toISOString()).toBe("2026-12-28T05:00:00.000Z");
+    expect(localizer.merge(monday, max)!.toISOString()).toBe("2026-12-29T04:00:00.000Z");
+    // Gutter labels render in the org zone ("9:00 AM", not "2:00 PM").
+    expect(fmtGutterInZone(new Date("2026-12-28T14:00:00.000Z"), TZ)).toBe("9:00 AM");
+    expect(fmtGutterInZone(monday, TZ)).toBe("12:00 AM");
+    // Week range and month grid iterate org-zone wall days.
+    const noonDec9 = new Date("2026-12-09T17:00:00.000Z"); // noon Toronto
+    expect(loc.startOf(noonDec9, "week").toISOString()).toBe("2026-12-06T05:00:00.000Z");
+    const weekRange = loc.range(loc.startOf(noonDec9, "week"), loc.endOf(noonDec9, "week"));
+    expect(weekRange).toHaveLength(7);
+    expect(weekRange[0]!.toISOString()).toBe("2026-12-06T05:00:00.000Z");
+    expect(weekRange[6]!.toISOString()).toBe("2026-12-12T05:00:00.000Z");
+    const visible = (localizer as unknown as { visibleDays: (d: Date, l: unknown) => Date[] }).visibleDays(noonDec9, localizer);
+    expect(visible[0]!.toISOString()).toBe("2026-11-29T05:00:00.000Z");
+    expect(visible[visible.length - 1]!.toISOString()).toBe("2027-01-02T05:00:00.000Z");
+    expect(visible).toHaveLength(35);
+    // Day spans and date-only detection in org terms: a midnight
+    // spanner (23:00 Mon → 01:00 Tue Toronto) spans 1 org day, the
+    // late event spans 0, and an org-midnight deadline anchor is
+    // date-only while the late event is not.
+    const span = { start: wallTimeToUtc("2026-12-28T23:00", TZ), end: wallTimeToUtc("2026-12-29T01:00", TZ) };
+    const daySpan = (localizer as unknown as { daySpan: (a: Date, b: Date) => number }).daySpan;
+    expect(daySpan(span.start, span.end)).toBe(1);
+    expect(daySpan(late.start, late.end)).toBe(0);
+    expect(localizer.startAndEndAreDateOnly(new Date("2026-12-11T05:00:00.000Z"), new Date("2026-12-12T05:00:00.000Z"))).toBe(true);
+    expect(localizer.startAndEndAreDateOnly(late.start, late.end)).toBe(false);
+    // DST: on the spring-forward day the grid still spans the wall
+    // day (23:00 wall = 1,380 wall minutes from midnight).
+    const dstStart = wallDateStartToUtc("2026-03-08", TZ);
+    const dstMax = wallTimeToUtc("2026-03-08T23:00", TZ);
+    expect(localizer.getTotalMin(dstStart, dstMax)).toBe(1380);
+    expect(localizer.getMinutesFromMidnight(dstMax)).toBe(1380);
   });
 
   it("isWithinWorkingHours: weekday 10:00 in, 19:00 out, Saturday out", () => {

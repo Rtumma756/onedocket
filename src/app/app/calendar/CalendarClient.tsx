@@ -4,8 +4,10 @@
 // only), category-coloured blocks, deadlines shown read-only in amber.
 // Below 600px the time grid is hidden and an agenda list takes over
 // (tap-to-schedule, no drag — touch drag is poor and the grid is
-// unusable at 390px). Times render in the browser's local zone, which
-// for the demo firm is the org zone (America/Toronto); the server
+// unusable at 390px). Times render in the ORG zone (America/Toronto)
+// on both the server and the browser — the org-zone localizer
+// (src/lib/calendar-localizer.ts) makes the UTC server place events
+// exactly where the Toronto browser does (BUG-1 / BUG-1R); the server
 // stores UTC instants and interprets every submitted wall time in the
 // org zone, never the browser's.
 //
@@ -22,7 +24,7 @@ import { DndProvider } from "react-dnd";
 import { HTML5Backend } from "react-dnd-html5-backend";
 import { Button, Callout, Field, Input, Pill, Textarea } from "@/components/ui/primitives";
 import { CATEGORY_META, formatDuration, type ActivityCategory } from "@/lib/services/calendar";
-import { utcToWallDate, utcToWallTime, fmtTimeInZone, fmtTimeRangeInZone } from "@/lib/timezone";
+import { utcToWallDate, utcToWallTime, fmtTimeInZone, fmtTimeRangeInZone, fmtGutterInZone, wallDateStartToUtc } from "@/lib/timezone";
 import { createOrgZoneLocalizer } from "@/lib/calendar-localizer";
 import type { ActionState } from "@/lib/action-helpers";
 // NOTE: action-helpers is imported as a TYPE only. A runtime import
@@ -189,13 +191,14 @@ export default function CalendarClient({
   // different text for the same event and React threw hydration #418
   // on every load with events. The `formats` prop is RBC's supported
   // override: the time-range formats render in the org zone, so SSR
-  // and the browser produce identical text. Only the event time-range
-  // formats are overridden — the time gutter keeps the localizer's
-  // default, because its labels are built from local-midnight slots
-  // and already agree on both sides; formatting them in the org zone
-  // would CREATE a mismatch. (The start/end-only variants render
-  // "10:00 a.m." like every other time label in the app; date-fns
-  // used "10:00AM" there — same instant, tooltip text only.)
+  // and the browser produce identical text. (The start/end-only
+  // variants render "10:00 a.m." like every other time label in the
+  // app; date-fns used "10:00AM" there — same instant, tooltip text
+  // only.) BUG-1R extends the override to the time gutter: the
+  // org-zone localizer emits slot instants as org-zone instants, so
+  // the gutter labels must be formatted in the org zone too — with
+  // the localizer's default, the UTC server would label the 09:00
+  // slot "2:00 PM" while the browser labels it "9:00 AM".
   const calendarFormats = useMemo(
     () => ({
       eventTimeRangeFormat: ({ start, end }: { start: Date; end: Date }) =>
@@ -204,6 +207,13 @@ export default function CalendarClient({
       eventTimeRangeEndFormat: ({ end }: { end: Date }) => ` – ${fmtTimeInZone(end, timezone)}`,
       selectRangeFormat: ({ start, end }: { start: Date; end: Date }) =>
         fmtTimeRangeInZone(start, end, timezone),
+      // BUG-1R: the time gutter labels are built from the slot instants,
+      // which the org-zone localizer now emits as org-zone instants
+      // (09:00 Toronto = 14:00Z). date-fns `format` with local getters
+      // would render those as "2:00 PM" on the UTC server and "9:00 AM"
+      // in the browser — so the gutter is formatted in the org zone
+      // too, in the same "9:00 AM" shape date-fns `p` renders.
+      timeGutterFormat: (date: Date) => fmtGutterInZone(date, timezone),
     }),
     [timezone],
   );
@@ -216,10 +226,29 @@ export default function CalendarClient({
     [timezone],
   );
 
-  // Day arithmetic in the org zone (BUG-1, second half): the plain
+  // BUG-1R: the grid's day bounds are org-zone instants, not
+  // runtime-local wall times. `min`/`max`/`scrollToTime` were built
+  // with `new Date(y, m, d, …)` — local getters — so the UTC server
+  // built 00:00–23:00 UTC while the browser built 00:00–23:00
+  // Toronto, and every slot position (top %) differed by the zone
+  // offset. They are now the org zone's midnight / 23:00 / 09:00 on
+  // the anchor wall date, the same instants on both sides; the
+  // org-zone localizer's `merge` then derives each column's bounds
+  // from them. (The `date` prop stays the noon-local anchorDate:
+  // noon is safely inside the day in every zone, and navigation
+  // below uses its local getters client-side only.)
+  const gridBounds = useMemo(() => {
+    const min = wallDateStartToUtc(anchor, timezone);
+    const max = new Date(min.getTime() + 23 * 3600_000);
+    const scrollToTime = new Date(min.getTime() + 9 * 3600_000);
+    return { min, max, scrollToTime };
+  }, [anchor, timezone]);
+
+  // Day arithmetic in the org zone (BUG-1, second half; BUG-1R: the
+  // whole time grid — see src/lib/calendar-localizer.ts): the plain
   // date-fns localizer buckets days in the runtime's local zone, so a
   // UTC server and a Toronto browser assign all-day blocks to
-  // different levels (see src/lib/calendar-localizer.ts).
+  // different levels and time-grid events to different columns/tops.
   const orgLocalizer = useMemo(() => createOrgZoneLocalizer(timezone), [timezone]);
 
   const go = (date: Date, v: View, matterId: string) => {
@@ -323,21 +352,25 @@ export default function CalendarClient({
 
   // Agenda (mobile): activities on the anchor day only. Read-only
   // blocks (court events) are listed separately, never opened in the
-  // edit panel.
+  // edit panel. The day match is the ORG-zone wall date (BUG-1R):
+  // `isoDay` uses the runtime's local getters, so a 21:00 Toronto
+  // event (02:00 UTC the next day) fell on the anchor day in the
+  // browser but the next day in SSR — the agenda lists disagreed and
+  // React threw hydration #418 on mobile loads.
   const dayEvents = useMemo(
     () =>
       events
-        .filter((e) => !e.resource.isDeadline && !e.resource.readOnly && isoDay(e.start) === anchor)
+        .filter((e) => !e.resource.isDeadline && !e.resource.readOnly && utcToWallDate(e.start, timezone) === anchor)
         .sort((a, b) => a.start.getTime() - b.start.getTime()),
-    [events, anchor],
+    [events, anchor, timezone],
   );
   const dayDeadlines = useMemo(
-    () => events.filter((e) => e.resource.isDeadline && isoDay(e.start) === anchor),
-    [events, anchor],
+    () => events.filter((e) => e.resource.isDeadline && utcToWallDate(e.start, timezone) === anchor),
+    [events, anchor, timezone],
   );
   const dayCourt = useMemo(
-    () => events.filter((e) => e.resource.readOnly && !e.resource.isDeadline && isoDay(e.start) === anchor),
-    [events, anchor],
+    () => events.filter((e) => e.resource.readOnly && !e.resource.isDeadline && utcToWallDate(e.start, timezone) === anchor),
+    [events, anchor, timezone],
   );
 
   return (
@@ -431,9 +464,9 @@ export default function CalendarClient({
             views={["day", "work_week", "week", "month"]}
             step={30}
             timeslots={2}
-            min={new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate(), 0, 0, 0)}
-            max={new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate(), 23, 0, 0)}
-            scrollToTime={new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate(), 9, 0, 0)}
+            min={gridBounds.min}
+            max={gridBounds.max}
+            scrollToTime={gridBounds.scrollToTime}
             style={{ height: 720 }}
           />
         </DndProvider>

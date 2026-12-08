@@ -88,3 +88,78 @@ export function fmtTimeRangeInZone(start: Date, end: Date, timeZone: string): st
 export function wallDateStartToUtc(dateStr: string, timeZone: string): Date {
   return wallTimeToUtc(`${dateStr}T00:00`, timeZone);
 }
+
+/** Org-zone wall parts of a UTC instant: wall date + wall clock fields.
+ *  `hour` is normalised 0–23 (Intl with hour12:false can report 24). */
+export function wallParts(d: Date, timeZone: string): { date: string; hour: number; minute: number; second: number; ms: number } {
+  const dtf = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  const parts = dtf.formatToParts(d);
+  const get = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const y = get("year");
+  const mo = String(get("month")).padStart(2, "0");
+  const day = String(get("day")).padStart(2, "0");
+  return {
+    date: `${y}-${mo}-${day}`,
+    hour: get("hour") % 24,
+    minute: get("minute"),
+    second: get("second"),
+    ms: d.getMilliseconds(),
+  };
+}
+
+/** Wall-calendar date arithmetic: "2026-12-08" plus `days` wall days.
+ *  Pure UTC-date math on the wall date, so it never depends on the
+ *  runtime's local zone. */
+export function addWallDays(dateStr: string, days: number): string {
+  const [y, mo, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, mo - 1, d + days));
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${p(dt.getUTCMonth() + 1)}-${p(dt.getUTCDate())}`;
+}
+
+/** A wall date + wall clock ("2026-12-08", 21, 30, 0, 0 in `timeZone`)
+ *  → the UTC instant to store. Wall-clock construction, so a time on a
+ *  DST-transition day lands on the wall time the user sees (unlike
+ *  adding absolute milliseconds to midnight, which is an hour off
+ *  across a spring-forward / fall-back). */
+export function wallDateTimeToUtc(
+  dateStr: string,
+  hour: number,
+  minute: number,
+  second: number,
+  ms: number,
+  timeZone: string,
+): Date {
+  const p = (n: number) => String(n).padStart(2, "0");
+  const base = wallTimeToUtc(`${dateStr}T${p(hour)}:${p(minute)}`, timeZone);
+  return new Date(base.getTime() + second * 1000 + ms);
+}
+
+/** True when the instant's org-zone wall clock reads exactly 00:00:00.000. */
+export function isMidnightInZone(d: Date, timeZone: string): boolean {
+  const w = wallParts(d, timeZone);
+  return w.hour === 0 && w.minute === 0 && w.second === 0 && w.ms === 0;
+}
+
+/** A UTC instant → "9:00 AM" in `timeZone` — the time-gutter label
+ *  format (date-fns `p` in the en-CA locale renders the same shape).
+ *  Always pass an explicit `timeZone`: formatting a slot instant with
+ *  the runtime's local zone is what made the server (UTC) and the
+ *  browser (America/Toronto) disagree on the gutter and throw React
+ *  hydration #418 (Phase 4d BUG-1R). */
+export function fmtGutterInZone(d: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(d);
+}
