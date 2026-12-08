@@ -15,8 +15,9 @@ import { Card, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { Avatar } from "@/components/ui/avatar";
 import { TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
-import { getPortalMatterOrNull } from "@/lib/services/portal";
-import { DocketStatusPill, MatterStatusPill, PortalNote, ProgressBar, formatActivityTime } from "@/components/portal";
+import { getPortalMatterOrNull, nextBestAction, listUpdatesFeed } from "@/lib/services/portal";
+import { listMyRequests } from "@/lib/services/requests";
+import { DocketStatusPill, MatterStatusPill, PortalNote, ProgressBar, formatActivityTime, NextBestAction, UpdatesFeed } from "@/components/portal";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +32,10 @@ export default async function MyCaseDetailPage({ params }: { params: Promise<{ i
   const orgTimezone =
     (await db.organization.findUnique({ where: { id: ctx.user.organizationId }, select: { timezone: true } }))
       ?.timezone ?? "America/Toronto";
+  const nba = await nextBestAction(db, actor, matter.id);
+  const updates = await listUpdatesFeed(db, actor, matter.id);
+  const myRequests = (await listMyRequests(db, actor)).filter((r) => r.matterId === matter.id);
+  const openRequests = myRequests.filter((r) => r.status === "open" || r.status === "submitted");
 
   return (
     <div>
@@ -53,8 +58,27 @@ export default async function MyCaseDetailPage({ params }: { params: Promise<{ i
         </div>
       </Card>
 
+      {nba && (
+        <div className="mb-6"><NextBestAction text={nba.text} href={nba.href} /></div>
+      )}
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="grid min-w-0 gap-6">
+          {/* Updates feed */}
+          <Card>
+            <h2>Updates</h2>
+            <UpdatesFeed entries={updates} />
+          </Card>
+
+          {/* Requests from your lawyer */}
+          <Card>
+            <h2>Things your lawyer needs from you</h2>
+            {openRequests.length === 0 ? (
+              <p className="mt-2 text-[15px] text-[#5b6577]">Nothing needed right now.</p>
+            ) : (
+              <p className="mt-2 text-[15px]">{openRequests.length} open {openRequests.length === 1 ? "request" : "requests"} — <Link href="/app/my-tasks">Open Tasks &amp; Requests</Link></p>
+            )}
+          </Card>
+
           {/* Progress */}
           <Card>
             <div className="flex flex-wrap items-start justify-between gap-2">

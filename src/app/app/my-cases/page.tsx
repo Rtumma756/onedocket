@@ -10,8 +10,9 @@ import { guardPage, fmtDateLong } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Card, EmptyState } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { listPortalMatters } from "@/lib/services/portal";
-import { MatterStatusPill, PortalNote, ProgressBar } from "@/components/portal";
+import { listPortalMatters, getPortalDashboard } from "@/lib/services/portal";
+import { MatterStatusPill, PortalNote, ProgressBar, IntakeStagePill } from "@/components/portal";
+import { mailProviderConnected } from "@/lib/services/mail";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,44 @@ async function MyCasesContent() {
   const ctx = await requireSession();
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
+  const dashboard = await getPortalDashboard(getDb(), actor);
+  if (dashboard.pending) {
+    const mailConnected = await mailProviderConnected(getDb(), actor.organizationId);
+    return (
+      <div>
+        <div className="mb-3">
+          <h1>My Cases</h1>
+          <p className="text-[#5b6577]">Your registration is received — the firm is reviewing it.</p>
+        </div>
+        {!dashboard.emailVerified && !mailConnected && (
+          <Card className="mb-6">
+            <p className="text-[15px]">Email verification isn&apos;t set up yet — the firm will confirm your identity when it reviews your case.</p>
+          </Card>
+        )}
+        <Card className="mb-6">
+          <h2>Your requests</h2>
+          {dashboard.intakes.length === 0 ? (
+            <p className="mt-2 text-[15px] text-[#5b6577]">
+              No case request yet. <Link href="/app/intake">Start a case</Link> — or <Link href="/app/profile">edit your profile</Link>.
+            </p>
+          ) : (
+            <ul className="mt-2 divide-y divide-[#d9dee6]">
+              {dashboard.intakes.map((i) => (
+                <li key={i.id} className="py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Link href={`/app/intake/${i.id}`} className="font-semibold">{i.title}</Link>
+                    <IntakeStagePill stage={i.status} />
+                  </div>
+                  <p className="text-[13px] text-[#5b6577]">{i.nextStep}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+        <PortalNote />
+      </div>
+    );
+  }
   const matters = await listPortalMatters(getDb(), actor);
 
   return (

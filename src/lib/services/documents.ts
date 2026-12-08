@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { writeAuditEvent } from "../audit";
 import { matterAccessFor, requireOrgPermission, ValidationError, type Actor, type Db } from "../access";
 import { canSeeDocument } from "../permissions";
+import { notifyUser } from "./notifications";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per version
 export const DOCUMENT_FOLDERS = ["General", "Pleadings", "Disclosure", "Correspondence", "Evidence", "Internal"] as const;
@@ -126,6 +127,18 @@ export async function setDocumentClientVisible(db: Db, actor: Actor, documentId:
     action: "document.share", entityType: "Document", entityId: doc.id,
     before: { clientVisible: doc.clientVisible }, after: { clientVisible },
   });
+  // Client portal (§5.1): sharing a document notifies the client.
+  if (clientVisible) {
+    const participant = await db.matterParticipant.findFirst({
+      where: { matterId: doc.matterId, role: "client" }, select: { userId: true },
+    });
+    if (participant?.userId) {
+      await notifyUser(db, {
+        userId: participant.userId, actorUserId: actor.userId, matterId: doc.matterId,
+        type: "document.shared", title: `New document: ${doc.name}`, actionRef: `document:${doc.id}`,
+      });
+    }
+  }
   return updated;
 }
 

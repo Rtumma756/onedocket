@@ -126,7 +126,12 @@ export async function signIn(
   opts: { userAgent?: string; ipAddress?: string } = {},
 ): Promise<SignInResult> {
   const user = await db.user.findUnique({ where: { email: email.trim().toLowerCase() } });
-  if (!user || user.status !== "active") return { ok: false, error: "Invalid email or password." };
+  // Pending users (self-registered, not yet accepted — spec §2.3) sign
+  // in normally and land in the waiting room; they see no firm data.
+  // Suspended (and invited) users still get the generic refusal.
+  if (!user || (user.status !== "active" && user.status !== "pending")) {
+    return { ok: false, error: "Invalid email or password." };
+  }
   if (!verifyPassword(password, user.passwordHash)) return { ok: false, error: "Invalid email or password." };
   const { token } = await createSession(db, user.id, opts);
   if (user.mfaEnabled) {

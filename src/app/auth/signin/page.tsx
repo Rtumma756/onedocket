@@ -82,6 +82,11 @@ export default function SignInPage() {
             </Button>
           </form>
           <p className="mt-4 text-[13px] text-[#5b6577]">
+            <Link href="/auth/forgot">Forgot password?</Link>
+            {" · "}
+            New client? Ask the firm for its registration link.
+          </p>
+          <p className="mt-4 text-[13px] text-[#5b6577]">
             Demo firm: any <span className="font-mono">@harbourlaw.example</span> user — for example{" "}
             <span className="font-mono">tremblay@harbourlaw.example</span> — with the demo password. Firm users are
             asked to set up MFA on first sign-in.

@@ -369,6 +369,19 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
           )}
         </Card>
 
+        {/* Client portal */}
+        <Card>
+          <h2>Client portal</h2>
+          <p className="mt-2 text-[15px] text-[#5b6577]">
+            The client sees this case in their portal — shared documents, messages, requests and updates only.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-4 text-[15px]">
+            <Link href={`/app/messages/${matter.id}`}>Messages with the client →</Link>
+            <Link href="/app/intake">Intake queue →</Link>
+            <Link href={`/app/my-tasks`}>Requests on this case →</Link>
+          </div>
+        </Card>
+
         {/* Documents */}
         <Card>
           <h2>Documents</h2>

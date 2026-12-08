@@ -32,7 +32,7 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
     // client, including ones the viewer cannot see. Only visible matters
     // are listed — the client profile itself is not matter-scoped, so the
     // page still renders (with zero matters for a viewer who sees none).
-    include: { contacts: { orderBy: { name: "asc" } }, matters: { where: visibleMattersWhere(actor), orderBy: { createdAt: "desc" }, include: { responsibleLawyer: { select: { name: true } } } } },
+    include: { contacts: { orderBy: { name: "asc" } }, matters: { where: visibleMattersWhere(actor), orderBy: { createdAt: "desc" }, include: { responsibleLawyer: { select: { name: true } } } }, user: { select: { id: true, name: true, email: true, status: true } } },
   });
   if (!client) notFound();
   const canWrite = hasPermission(ctx.user.roles, "clients", "write");
@@ -58,6 +58,20 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
           </Link>
         )}
       </div>
+
+      {/* Portal account (self-registration build) */}
+      <Card className="mb-6">
+        <h2>Portal account</h2>
+        <p className="text-[15px]">
+          Registration source: {client.source === "self_registered" ? "Self-registered" : "Firm-created"}
+          {client.user ? (
+            <> · Portal user: {client.user.name} ({client.user.email}) — status {client.user.status}</>
+          ) : (
+            <> · No portal account linked yet.</>
+          )}
+        </p>
+        <p className="mt-2 text-[13px] text-[#5b6577]">Suspending the portal account blocks sign-in (the user sees the generic &ldquo;Invalid email or password&rdquo;). Ask the user before suspending — it ends their portal access.</p>
+      </Card>
 
       {/* Conflict check — the gate before any matter opens. */}
       <Card className="mb-6">

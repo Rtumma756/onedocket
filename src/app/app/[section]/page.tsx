@@ -15,9 +15,8 @@ const SECTIONS: Record<string, { title: string; phase: string; blurb: string }> 
   // My Cases, My Documents, Appointments and Billing are real pages in
   // Phase 4e (the client portal) — they no longer route here either.
   admin: { title: "Administration", phase: "a later phase", blurb: "Staff, roles and permissions, financial controls and compliance." },
-  messages: { title: "Messages", phase: "a later phase", blurb: "Messages with your lawyer." },
-  "my-tasks": { title: "Tasks & Requests", phase: "a later phase", blurb: "Things your lawyer needs from you." },
-  profile: { title: "Profile", phase: "a later phase", blurb: "Your contact details and notification preferences." },
+  // Messages, Tasks & Requests, Profile and Intake are real pages
+  // (client portal, self-registration build) — they no longer route here.
 };
 
 export default async function NotBuiltPage({ params }: { params: Promise<{ section: string }> }) {

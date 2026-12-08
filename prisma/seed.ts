@@ -43,6 +43,14 @@ async function main(): Promise<void> {
     // clears docket/time/invoices/documents/tasks/retainers), then the
     // trust ledger (Restrict on the trust account), then clients
     // (Restrict on matters/retainers — both already gone), users, roles.
+    // Client-portal tables (self-registration build): clear before the
+    // client/matter wipes below (PortalPayment.clientId is Restrict).
+    await tx.portalPayment.deleteMany({ where: { matter: { organizationId: SEED_ORG.id } } });
+    await tx.clientRequest.deleteMany({ where: { organizationId: SEED_ORG.id } });
+    await tx.intakeRequest.deleteMany({ where: { organizationId: SEED_ORG.id } });
+    await tx.messageRead.deleteMany({ where: { user: { organizationId: SEED_ORG.id } } });
+    await tx.verificationToken.deleteMany({ where: { user: { organizationId: SEED_ORG.id } } });
+    await tx.registrationAttempt.deleteMany({});
     await tx.calendarActivity.deleteMany({ where: { organizationId: SEED_ORG.id } });
     await tx.matter.deleteMany({ where: { organizationId: SEED_ORG.id } });
     await tx.trustTransaction.deleteMany({ where: { trustAccount: { organizationId: SEED_ORG.id } } });
@@ -62,8 +70,8 @@ async function main(): Promise<void> {
 
     const org = await tx.organization.upsert({
       where: { id: SEED_ORG.id },
-      create: { id: SEED_ORG.id, name: SEED_ORG.name, province: SEED_ORG.province, timezone: SEED_ORG.timezone },
-      update: { name: SEED_ORG.name, province: SEED_ORG.province, timezone: SEED_ORG.timezone },
+      create: { id: SEED_ORG.id, name: SEED_ORG.name, province: SEED_ORG.province, timezone: SEED_ORG.timezone, slug: "harbour-law" },
+      update: { name: SEED_ORG.name, province: SEED_ORG.province, timezone: SEED_ORG.timezone, slug: "harbour-law" },
     });
 
     // Roles + permissions from the matrix.

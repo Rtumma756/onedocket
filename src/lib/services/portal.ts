@@ -408,3 +408,316 @@ export async function listPortalAppointments(db: Db, actor: Actor): Promise<Port
   out.sort((x, y) => x.at.getTime() - y.at.getTime());
   return out;
 }
+
+// ---------- Client portal — self-registration extension (spec §5–§9) ----------
+
+import { createHash } from "node:crypto";
+import { MAX_FILE_BYTES, isInternalClassification, resolveClientVisible } from "./documents";
+import { notifyUser } from "./notifications";
+import { listMyIntakes, clientStageLabel } from "./intake";
+import { listMyRequests, isOverdue } from "./requests";
+import { unreadMessageCount } from "./messages";
+import { unreadNotificationCount } from "./notifications";
+
+export { clientStageLabel };
+
+/** Is this user pending (registered, not yet accepted)? The waiting
+ *  room is the only render for them (§2.6). */
+export async function isPendingUser(db: Db, userId: string): Promise<boolean> {
+  const u = await db.user.findUnique({ where: { id: userId }, select: { status: true } });
+  return u?.status === "pending";
+}
+
+/** Waiting-room + dashboard read: the client's intakes with
+ *  client-facing stages, unread counts, Next Best Action — one read,
+ *  matter-scoped, no firm data for pending users. */
+export async function getPortalDashboard(db: Db, actor: Actor) {
+  requireClientActor(actor);
+  const user = await db.user.findUnique({
+    where: { id: actor.userId },
+    select: { status: true, emailVerifiedAt: true, name: true, email: true },
+  });
+  const pending = user?.status === "pending";
+  const intakes = await listMyIntakes(db, actor);
+  const matters = pending ? [] : await listPortalMatters(db, actor);
+  const unreadNotifications = await unreadNotificationCount(db, actor);
+  let unreadMessages = 0;
+  for (const m of matters) unreadMessages += await unreadMessageCount(db, actor, m.id);
+  return {
+    pending,
+    userName: user?.name ?? "",
+    userEmail: user?.email ?? "",
+    emailVerified: user?.emailVerifiedAt != null,
+    intakes,
+    matters,
+    unreadNotifications,
+    unreadMessages,
+  };
+}
+
+/** Client upload (§5.2): client actor + matter access, then the
+ *  existing upload rules — folder "Client uploads", classification
+ *  from the linked request or "Disclosure", clientVisible = true.
+ *  Internal classifications are refused outright (G4). The upload
+ *  is written directly here (not via uploadDocument) because that
+ *  service requires documents.write, which no client role holds —
+ *  the same 10 MB limit, immutable versions and sha256 apply. */
+export async function uploadClientDocument(
+  db: Db, actor: Actor,
+  input: { matterId: string; documentId?: string; name: string; classification?: string; requestId?: string; bytes: Buffer; mimeType: string },
+) {
+  requireClientActor(actor);
+  const access = await matterAccessFor(db, actor, input.matterId);
+  if (access.matter.status === "closed") throw new Error("This case is closed — uploads are closed too.");
+  const classification = input.classification || "Disclosure";
+  if (isInternalClassification(classification)) {
+    throw new Error(`"${classification}" documents are internal by definition and can never be uploaded by a client.`);
+  }
+  if (input.bytes.length === 0) throw new Error("The file is empty.");
+  if (input.bytes.length > MAX_FILE_BYTES) {
+    throw new Error(`That file is ${(input.bytes.length / 1024 / 1024).toFixed(1)} MB — the limit is 10 MB per version.`);
+  }
+  const name = input.name.trim();
+  if (!name) throw new Error("The document needs a name.");
+  const clientVisible = resolveClientVisible(classification, true);
+  const hash = createHash("sha256").update(input.bytes).digest("hex");
+  let documentId = input.documentId;
+  let versionNumber = 1;
+  if (documentId) {
+    const existing = await db.document.findFirst({ where: { id: documentId, matterId: access.matter.id } });
+    if (!existing) throw new Error("That document does not exist on this case.");
+    if (!existing.clientVisible) throw new Error("That document is not shared with you.");
+    const last = await db.documentVersion.findFirst({ where: { documentId }, orderBy: { version: "desc" } });
+    versionNumber = (last?.version ?? 0) + 1;
+  } else {
+    const created = await db.document.create({
+      data: {
+        matterId: access.matter.id, folder: "Client uploads", classification,
+        name, clientVisible, uploadedById: actor.userId,
+      },
+    });
+    documentId = created.id;
+  }
+  const version = await db.documentVersion.create({
+    data: {
+      documentId: documentId as string, version: versionNumber,
+      content: input.bytes as unknown as Uint8Array<ArrayBuffer>,
+      sizeBytes: input.bytes.length, mimeType: input.mimeType, hash, uploadedById: actor.userId,
+    },
+  });
+  await db.document.update({ where: { id: documentId as string }, data: { currentVersionId: version.id } });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId, action: "document.client_upload",
+    entityType: "Document", entityId: documentId,
+    after: { matterId: access.matter.id, name, version: versionNumber, sizeBytes: input.bytes.length, hash, clientVisible },
+  });
+  const matterRow = await db.matter.findUnique({ where: { id: access.matter.id }, select: { responsibleLawyerId: true } });
+  const lawyerId = matterRow?.responsibleLawyerId ?? null;
+  if (lawyerId) {
+    await notifyUser(db, {
+      userId: lawyerId, actorUserId: actor.userId, matterId: access.matter.id,
+      type: "document.uploaded", title: `${actor.userId === lawyerId ? "A client" : "Your client"} uploaded: ${name}`,
+      actionRef: `document:${documentId}`,
+    });
+  }
+  return { documentId: documentId as string, version };
+}
+
+/** A client download writes portal.document.view (mirrors
+ *  portal.matter.view). The "New" badge is derived from these events:
+ *  a shared document is New until the client downloads it. */
+export async function recordPortalDocumentView(db: Db, actor: Actor, documentId: string): Promise<void> {
+  requireClientActor(actor);
+  const doc = await db.document.findFirst({ where: { id: documentId }, select: { matterId: true, clientVisible: true } });
+  if (!doc || !doc.clientVisible) return;
+  try {
+    await matterAccessFor(db, actor, doc.matterId);
+  } catch {
+    return;
+  }
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId, action: "portal.document.view",
+    entityType: "Document", entityId: documentId, after: { portal: true },
+  });
+}
+
+/** "New" document ids for the client (shared, never downloaded). */
+export async function newPortalDocumentIds(db: Db, actor: Actor): Promise<Set<string>> {
+  requireClientActor(actor);
+  const ids = await visibleMatterIds(db, actor);
+  const docs = await db.document.findMany({
+    where: { matterId: { in: ids }, clientVisible: true }, select: { id: true },
+  });
+  const viewed = await db.auditEvent.findMany({
+    where: { organizationId: actor.organizationId, actorId: actor.userId, action: "portal.document.view" },
+    select: { entityId: true },
+  });
+  const viewedIds = new Set(viewed.map((v) => v.entityId));
+  return new Set(docs.filter((d) => !viewedIds.has(d.id)).map((d) => d.id));
+}
+
+/** Next Best Action (§7.1) — derived, never stored. Priority:
+ *  (1) oldest overdue request, (2) oldest open request,
+ *  (3) unread lawyer message, (4) next shared deadline, else
+ *  "No action needed right now…". Never shows internal work. */
+export async function nextBestAction(db: Db, actor: Actor, matterId: string): Promise<{ text: string; href: string } | null> {
+  requireClientActor(actor);
+  const access = await matterAccessFor(db, actor, matterId);
+  const requests = await listMyRequests(db, actor);
+  const mine = requests.filter((r) => r.matterId === access.matter.id);
+  const overdue = mine.filter((r) => r.overdue).sort((a, b) => (a.dueAt?.getTime() ?? 0) - (b.dueAt?.getTime() ?? 0))[0];
+  if (overdue) {
+    return {
+      text: `${overdue.title} — overdue since ${overdue.dueAt ? overdue.dueAt.toISOString().slice(0, 10) : ""}`,
+      href: `/app/my-tasks`,
+    };
+  }
+  const open = mine.filter((r) => r.status === "open").sort((a, b) => (a.dueAt?.getTime() ?? Infinity) - (b.dueAt?.getTime() ?? Infinity))[0];
+  if (open) {
+    return {
+      text: `${open.title}${open.dueAt ? ` — due ${open.dueAt.toISOString().slice(0, 10)}` : ""}`,
+      href: `/app/my-tasks`,
+    };
+  }
+  const unread = await unreadMessageCount(db, actor, access.matter.id);
+  if (unread > 0) {
+    return { text: "New message from your lawyer", href: `/app/messages/${access.matter.id}` };
+  }
+  const detail = await getPortalMatter(db, actor, access.matter.id).catch(() => null);
+  const next = detail?.deadlines?.[0];
+  if (next) {
+    return { text: `${next.title} due ${next.dueAt.toISOString().slice(0, 10)}`, href: `/app/my-cases/${access.matter.id}` };
+  }
+  return { text: "No action needed right now — your lawyer will update you when there is news.", href: `/app/my-cases/${access.matter.id}` };
+}
+
+export interface UpdateFeedEntry {
+  kind: "message" | "document" | "request" | "stage" | "invoice";
+  text: string;
+  at: Date;
+  href: string;
+}
+
+/** Updates feed (§7.1) — built ONLY from client-safe records
+ *  (sent client-audience messages, shared documents, requests,
+ *  matter stage, issued invoices) through fixed templates. It never
+ *  queries an audit row. */
+export async function listUpdatesFeed(db: Db, actor: Actor, matterId: string): Promise<UpdateFeedEntry[]> {
+  requireClientActor(actor);
+  const access = await matterAccessFor(db, actor, matterId);
+  const [messages, documents, requests, invoices, matter] = await Promise.all([
+    db.communication.findMany({
+      where: { matterId: access.matter.id, channel: "portal message", audience: "client", status: "sent", hiddenAt: null },
+      orderBy: { createdAt: "desc" }, take: 20,
+    }),
+    db.document.findMany({
+      where: { matterId: access.matter.id, clientVisible: true },
+      orderBy: { createdAt: "desc" }, take: 20,
+    }),
+    db.clientRequest.findMany({
+      where: { matterId: access.matter.id, assigneeId: actor.userId },
+      orderBy: { createdAt: "desc" }, take: 20,
+    }),
+    db.invoice.findMany({
+      where: { matterId: access.matter.id, status: { in: ["Sent", "Paid"] } },
+      include: { items: { select: { amount: true } } },
+      orderBy: { issuedAt: "desc" }, take: 10,
+    }),
+    db.matter.findUnique({ where: { id: access.matter.id }, select: { stage: true, updatedAt: true } }),
+  ]);
+  const entries: UpdateFeedEntry[] = [];
+  for (const m of messages) {
+    entries.push({
+      kind: "message",
+      text: m.kind === "update" ? `Update from your lawyer: ${m.body.slice(0, 120)}` : "Your lawyer sent a message",
+      at: m.createdAt, href: `/app/messages/${access.matter.id}`,
+    });
+  }
+  for (const d of documents) {
+    entries.push({ kind: "document", text: `Document shared: ${d.name}`, at: d.createdAt, href: `/app/my-documents` });
+  }
+  for (const r of requests) {
+    entries.push({
+      kind: "request",
+      text: r.status === "completed" ? `Requirement completed: ${r.title}` : `Your lawyer asked for: ${r.title}`,
+      at: r.completedAt ?? r.createdAt, href: `/app/my-tasks`,
+    });
+  }
+  for (const inv of invoices) {
+    const total = inv.items.reduce((a, i) => a + i.amount, 0);
+    entries.push({
+      kind: "invoice",
+      text: `Invoice ${inv.number} issued — $${total.toLocaleString()}${inv.dueAt ? ` due ${inv.dueAt.toISOString().slice(0, 10)}` : ""}`,
+      at: inv.issuedAt ?? inv.createdAt, href: `/app/billing`,
+    });
+  }
+  if (matter?.stage) {
+    entries.push({ kind: "stage", text: `Your case moved to: ${matter.stage}`, at: matter.updatedAt, href: `/app/my-cases/${access.matter.id}` });
+  }
+  entries.sort((a, b) => b.at.getTime() - a.at.getTime());
+  return entries.slice(0, 20);
+}
+
+/** Client profile read: own contact details + preferences. */
+export async function getClientProfile(db: Db, actor: Actor) {
+  requireClientActor(actor);
+  const user = await db.user.findUnique({
+    where: { id: actor.userId },
+    select: { id: true, name: true, email: true, status: true, emailVerifiedAt: true, mfaEnabled: true, notificationPrefs: true },
+  });
+  const client = await db.client.findFirst({
+    where: { userId: actor.userId, organizationId: actor.organizationId },
+    select: { id: true, phone: true, type: true },
+  });
+  return { user, client };
+}
+
+/** Client edits their own contact details (name/phone). Email change
+ *  triggers re-verification (emailVerifiedAt cleared). */
+export async function updateClientProfile(
+  db: Db, actor: Actor, input: { name: string; phone?: string; email?: string },
+) {
+  requireClientActor(actor);
+  const name = input.name.trim();
+  if (!name) throw new Error("Enter your name.");
+  const user = await db.user.findUnique({ where: { id: actor.userId } });
+  if (!user) throw new Error("We couldn't find your account.");
+  const emailChanged = input.email && input.email.trim().toLowerCase() !== user.email;
+  await db.user.update({
+    where: { id: actor.userId },
+    data: {
+      name,
+      ...(emailChanged ? { email: input.email!.trim().toLowerCase(), emailVerifiedAt: null } : {}),
+    },
+  });
+  await db.client.updateMany({
+    where: { userId: actor.userId, organizationId: actor.organizationId },
+    data: { name, phone: input.phone?.trim() || null, ...(emailChanged ? { email: input.email!.trim().toLowerCase() } : {}) },
+  });
+  return { emailChanged: Boolean(emailChanged) };
+}
+
+/** Sign out everywhere: destroys all the user's sessions except the
+ *  current one (spec §9.4). */
+export async function signOutEverywhere(db: Db, actor: Actor, currentTokenHash: string): Promise<number> {
+  requireClientActor(actor);
+  const result = await db.session.deleteMany({
+    where: { userId: actor.userId, tokenHash: { not: currentTokenHash } },
+  });
+  return result.count;
+}
+
+/** Retainer requirement visible to the client for one matter: the
+ *  Retainer row, or the intake's stored requirement before the row
+ *  exists (E6: "Retainer required: $2,500" + Pay action). */
+export async function clientRetainerRequirement(db: Db, actor: Actor, matterId: string): Promise<number | null> {
+  requireClientActor(actor);
+  const access = await matterAccessFor(db, actor, matterId);
+  const retainer = await db.retainer.findFirst({ where: { matterId: access.matter.id }, select: { amount: true } });
+  if (retainer) return retainer.amount;
+  const intake = await db.intakeRequest.findFirst({
+    where: { matterId: access.matter.id, userId: actor.userId },
+    select: { retainerAmount: true },
+  });
+  return intake?.retainerAmount ?? null;
+}

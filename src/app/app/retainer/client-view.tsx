@@ -29,6 +29,9 @@ export async function ClientRetainerView({ actor }: { actor: Actor }) {
       </div>
 
       <div className="mb-4">
+        <p className="mb-3 text-[15px] text-[#5b6577]">
+          Online payment isn&apos;t set up yet — contact your lawyer to pay. When your lawyer sets a retainer, you can top it up here once payment is connected.
+        </p>
         <Callout tone="amber">
           <strong>{TRUST_VALIDATION_NOTE}.</strong> Retainer balances come from the trust ledger — high-level
           validation by Ana, Ontario lawyer; one more review round pending.

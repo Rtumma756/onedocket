@@ -4,6 +4,7 @@
 // is outstanding. The portal takes no payments: a client action never
 // writes to the firm ledger without a firm-side step (AUDIT.md §5.4),
 // so paying is a conversation with the lawyer, stated on the page.
+import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
@@ -11,6 +12,7 @@ import { fmtMoneyWhole } from "@/lib/utils";
 import { Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listPortalInvoices } from "@/lib/services/portal";
+import { stripeConnected, PAY_DISABLED_MESSAGE } from "@/lib/services/payments";
 import { PortalNote } from "@/components/portal";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +22,7 @@ async function BillingContent() {
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   const invoices = await listPortalInvoices(getDb(), actor);
+  const payConnected = await stripeConnected(getDb(), actor.organizationId);
 
   return (
     <div>
@@ -55,6 +58,9 @@ async function BillingContent() {
                   <tr key={inv.id} className="border-b border-[#d9dee6] last:border-0">
                     <td data-label="Invoice" className="py-3 pr-2 font-semibold">
                       <span className="font-mono">{inv.number}</span>
+                      {inv.outstanding > 0 && inv.status === "Sent" && (
+                        <div className="mt-1 text-[13px] font-normal"><Link href={`/app/billing/pay/${inv.id}`}>Pay now</Link></div>
+                      )}
                       <div className="text-[13px] font-normal text-[#5b6577]">
                         Issued {inv.issuedAt ? fmtDateLong(inv.issuedAt) : "—"}
                         {inv.dueAt ? ` · Due ${fmtDateLong(inv.dueAt)}` : ""}
@@ -80,7 +86,9 @@ async function BillingContent() {
         </>
       )}
       <p className="mt-4 text-[15px] text-[#5b6577]">
-        To pay an outstanding invoice, contact your lawyer — payments are recorded by the firm.
+        {payConnected
+          ? "To pay an outstanding invoice, open it and choose Pay now."
+          : PAY_DISABLED_MESSAGE}
       </p>
       <PortalNote />
     </div>

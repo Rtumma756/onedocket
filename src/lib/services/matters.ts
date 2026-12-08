@@ -135,6 +135,20 @@ export async function closeMatter(db: Db, actor: Actor, matterId: string) {
     action: "matter.close", entityType: "Matter", entityId: matter.id,
     before: { status: matter.status }, after: { status: "closed" },
   });
+  // Client portal (spec §6, edge 21): open requests on a closing
+  // matter are auto-cancelled with "Case closed" — the client is not
+  // left wondering where a requirement went.
+  const openRequests = await db.clientRequest.findMany({
+    where: { matterId: matter.id, status: { in: ["open", "submitted"] } },
+  });
+  for (const r of openRequests) {
+    await db.clientRequest.update({ where: { id: r.id }, data: { status: "cancelled", cancelReason: "Case closed" } });
+    await writeAuditEvent(db, {
+      organizationId: actor.organizationId, actorId: actor.userId,
+      action: "request.cancel", entityType: "ClientRequest", entityId: r.id,
+      after: { reason: "Case closed" },
+    });
+  }
   return updated;
 }
 

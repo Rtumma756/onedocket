@@ -37,6 +37,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     return NextResponse.json({ error: "Could not load that document." }, { status: 500 });
   }
   if (!result) return NextResponse.json({ error: "That document does not exist or you cannot see it." }, { status: 404 });
+  if (ctx.user.roles.includes("External Client")) {
+    try {
+      const { recordPortalDocumentView } = await import("@/lib/services/portal");
+      await recordPortalDocumentView(getDb(), actor, id);
+    } catch {
+      // View audit must never break a download.
+    }
+  }
   const body = new Uint8Array(result.version.content);
   return new NextResponse(body as BodyInit, {
     headers: {

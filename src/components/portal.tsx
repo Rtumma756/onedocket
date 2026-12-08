@@ -54,3 +54,53 @@ export function formatActivityTime(d: Date, timeZone: string): string {
   const time = new Intl.DateTimeFormat("en-CA", { hour: "numeric", minute: "2-digit", timeZone }).format(d);
   return `${date} · ${time}`;
 }
+
+/** Intake stage pill — client-facing label only, never the internal stage. */
+export function IntakeStagePill({ stage }: { stage: string }) {
+  const label =
+    stage === "submitted" ? "Received"
+    : stage === "in_review" ? "Under review"
+    : stage === "accepted" ? "Accepted"
+    : stage === "declined" ? "Not accepted"
+    : stage === "matter_created" ? "Case open"
+    : stage === "draft" ? "Draft"
+    : "Setting up your case";
+  const tone = stage === "declined" ? "red" : stage === "matter_created" || stage === "accepted" ? "green" : "amber";
+  return <Pill tone={tone as "red" | "green" | "amber"}>{label}</Pill>;
+}
+
+/** Request status pill — plain words, never colour alone. */
+export function RequestStatusPill({ status, overdue }: { status: string; overdue?: boolean }) {
+  if (status === "completed") return <Pill tone="green">Completed</Pill>;
+  if (status === "submitted") return <Pill tone="info">Submitted — waiting for review</Pill>;
+  if (status === "cancelled") return <Pill tone="info">No longer needed</Pill>;
+  if (overdue) return <Pill tone="amber">Overdue</Pill>;
+  return <Pill tone="amber">Open</Pill>;
+}
+
+/** Next Best Action — one line, derived (spec §7.1). */
+export function NextBestAction({ text, href }: { text: string; href: string }) {
+  return (
+    <div className="rounded-[8px] border border-[#d9dee6] bg-[#eef4ff] px-4 py-3 text-[15px]">
+      <strong>Next best action: </strong>
+      <a href={href}>{text}</a>
+    </div>
+  );
+}
+
+/** Updates feed — client-safe records only, fixed templates (spec §7.1). */
+export function UpdatesFeed({ entries }: { entries: { kind: string; text: string; at: Date; href: string }[] }) {
+  if (entries.length === 0) {
+    return <p className="mt-2 text-[15px] text-[#5b6577]">No updates yet — your lawyer will post one when there is news.</p>;
+  }
+  return (
+    <ul className="mt-2 divide-y divide-[#d9dee6]">
+      {entries.map((e, i) => (
+        <li key={i} className="py-2 text-[15px]">
+          <a href={e.href}>{e.text}</a>
+          <div className="text-[13px] text-[#5b6577]">{fmtDateLong(e.at)}</div>
+        </li>
+      ))}
+    </ul>
+  );
+}
