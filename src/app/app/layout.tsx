@@ -3,7 +3,10 @@
 // signed-in user lacks permission for are hidden, never shown disabled.
 // In Phase 4d, Home, Matters, Clients, Calendar, Docket, Documents,
 // Tasks, Time & Billing, Trust & Retainers, Reports, Retainer and AI
-// Assistant are real pages; Administration still says plainly
+// Assistant are real pages; in Phase 4e, My Cases, My Documents,
+// Appointments, Billing and Retainer Balance are real portal pages for
+// client-role users, and the proxy (src/proxy.ts) keeps those users off
+// the firm pages; Administration still says plainly
 // "Not built yet". Nothing is presented as working before it is.
 import Link from "next/link";
 import { redirect } from "next/navigation";

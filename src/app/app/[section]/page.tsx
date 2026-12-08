@@ -12,14 +12,12 @@ const SECTIONS: Record<string, { title: string; phase: string; blurb: string }> 
   // Trust, Reports and Retainer are real pages in Phase 4c
   // (/app/trust, /app/reports, /app/retainer) — they no longer route here.
   // AI Assistant is a real page in Phase 4d (/app/ai-assistant).
+  // My Cases, My Documents, Appointments and Billing are real pages in
+  // Phase 4e (the client portal) — they no longer route here either.
   admin: { title: "Administration", phase: "a later phase", blurb: "Staff, roles and permissions, financial controls and compliance." },
-  "my-cases": { title: "My Cases", phase: "Phase 4e", blurb: "The client portal — your cases in plain language." },
-  "my-documents": { title: "My Documents", phase: "Phase 4e", blurb: "Documents your lawyer has shared with you." },
-  messages: { title: "Messages", phase: "Phase 4e", blurb: "Messages with your lawyer." },
-  "my-tasks": { title: "Tasks & Requests", phase: "Phase 4e", blurb: "Things your lawyer needs from you." },
-  appointments: { title: "Appointments", phase: "Phase 4e", blurb: "Your court dates and meetings." },
-  billing: { title: "Billing & Payments", phase: "Phase 4e", blurb: "Your invoices and payments." },
-  profile: { title: "Profile", phase: "Phase 4e", blurb: "Your contact details and notification preferences." },
+  messages: { title: "Messages", phase: "a later phase", blurb: "Messages with your lawyer." },
+  "my-tasks": { title: "Tasks & Requests", phase: "a later phase", blurb: "Things your lawyer needs from you." },
+  profile: { title: "Profile", phase: "a later phase", blurb: "Your contact details and notification preferences." },
 };
 
 export default async function NotBuiltPage({ params }: { params: Promise<{ section: string }> }) {
