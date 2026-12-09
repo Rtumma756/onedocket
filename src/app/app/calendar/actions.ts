@@ -65,16 +65,24 @@ export async function updateActivityAction(_prev: ActionState, fd: FormData): Pr
 }
 
 /** Drag-to-move / resize. Applies the move and returns any warnings
- *  the new slot creates (the grid shows them; the move is not undone). */
-export async function moveActivityAction(activityId: string, startsAtISO: string, endsAtISO: string): Promise<ActionState> {
+ *  the new slot creates (the grid shows them; the move is not undone).
+ *  When a linked time entry no longer falls inside the block's new
+ *  window (§3.8.1), loggedTimeUnmatched is set so the notice can say
+ *  the entry was not moved. */
+export interface MoveActivityActionState extends ActionState {
+  loggedTimeUnmatched?: boolean;
+}
+
+export async function moveActivityAction(activityId: string, startsAtISO: string, endsAtISO: string): Promise<MoveActivityActionState> {
   try {
     const actor = await getActor();
-    const { warnings } = await moveActivity(db(), actor, activityId, startsAtISO, endsAtISO);
+    const { warnings, loggedTimeUnmatched } = await moveActivity(db(), actor, activityId, startsAtISO, endsAtISO);
     revalidatePath("/app/calendar");
     return {
       ok: true,
       message: "Moved.",
       conflicts: warnings.length > 0 ? warnings : undefined,
+      loggedTimeUnmatched: loggedTimeUnmatched || undefined,
     };
   } catch (e) {
     return toActionState(e);

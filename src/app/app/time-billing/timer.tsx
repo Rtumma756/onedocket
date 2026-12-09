@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/primitives";
 
 const STORAGE_KEY = "onedocket-timer";
 
-export function TimerWidget({ matters, activities }: { matters: { id: string; reference: string; title: string }[]; activities: string[] }) {
+export function TimerWidget({ matters, activities, today }: { matters: { id: string; reference: string; title: string }[]; activities: string[]; today: string }) {
   const [matterId, setMatterId] = useState(matters[0]?.id ?? "");
   const [activity, setActivity] = useState(activities[0] ?? "Research");
   const [description, setDescription] = useState("");
@@ -70,7 +70,10 @@ export function TimerWidget({ matters, activities }: { matters: { id: string; re
     const minutes = Math.max(1, Math.round((Date.now() - startedAt) / 60000));
     const fd = new FormData();
     fd.set("matterId", matterId);
-    fd.set("date", new Date().toISOString().slice(0, 10));
+    // The entry date is the ORG zone's today, passed in as a prop — the
+    // UTC date is tomorrow in Toronto after 19:00, and the engine's
+    // future-date guard (org zone) would refuse the stop.
+    fd.set("date", today);
     fd.set("activity", activity);
     fd.set("description", description);
     fd.set("durationMin", String(minutes));

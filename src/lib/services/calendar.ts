@@ -71,9 +71,51 @@ export const WORKING_HOURS = { startHour: 9, endHour: 17, days: [1, 2, 3, 4, 5] 
 
 export const DEFAULT_TIMEZONE = "America/Toronto";
 
+/** Does a linked time entry still fall inside its activity's window?
+ *  Date must be inside the activity's wall-date span; a timed entry
+ *  on a single-day activity must also fall inside the block's wall
+ *  times. (Multi-day: date-in-span is enough — the block covers the
+ *  whole days in between.) Used by the move audit flag, the panel's
+ *  amber note and reconciliation's DATE_OUTSIDE_ACTIVITY check. */
+export function loggedEntryMatchesActivity(
+  entry: { date: Date | string; startMin: number | null; endMin: number | null },
+  activity: { startsAt: Date; endsAt: Date; allDay: boolean },
+  timeZone: string,
+): boolean {
+  const span = activityWallSpan(activity, timeZone);
+  const dateStr = typeof entry.date === "string" ? entry.date : entry.date.toISOString().slice(0, 10);
+  if (dateStr < span.start || dateStr > span.end) return false;
+  if (entry.startMin == null || entry.endMin == null) return true;
+  if (span.start !== span.end) return true;
+  const toMin = (t: string): number => Number(t.split(":")[0]) * 60 + Number(t.split(":")[1]);
+  const startMin = toMin(utcToWallTime(activity.startsAt, timeZone));
+  const endMin = toMin(utcToWallTime(activity.endsAt, timeZone));
+  return entry.startMin >= startMin && entry.endMin <= endMin;
+}
+
 /** Duration in whole minutes between two instants. */
 export function durationMinutes(startsAt: Date, endsAt: Date): number {
   return Math.max(0, Math.round((endsAt.getTime() - startsAt.getTime()) / 60_000));
+}
+
+/** The wall-date span an activity covers in `timeZone`, inclusive both
+ *  ends ("2026-12-08" → "2026-12-10" for a 3-day block). All-day
+ *  blocks store [start 00:00, day-after-end 00:00), so the last day
+ *  the user sees is the day before the stored end. Used by the
+ *  calendar → time-entry link: a linked entry's date must fall inside
+ *  this span, and the log-time dialog's day picker is limited to it. */
+export function activityWallSpan(
+  activity: { startsAt: Date; endsAt: Date; allDay: boolean },
+  timeZone: string,
+): { start: string; end: string } {
+  const start = utcToWallDate(activity.startsAt, timeZone);
+  let end = utcToWallDate(activity.endsAt, timeZone);
+  if (activity.allDay) {
+    const e = new Date(`${end}T12:00:00Z`);
+    e.setUTCDate(e.getUTCDate() - 1);
+    end = e.toISOString().slice(0, 10);
+  }
+  return { start, end };
 }
 
 /** Plain-words duration: "15 min", "1 h 30 min", "3 h", "2 days 4 h". */
@@ -407,7 +449,7 @@ async function checkConflictsOrThrow(
   return warnings;
 }
 
-async function orgTimezone(db: Db, actor: Actor): Promise<string> {
+export async function orgTimezone(db: Db, actor: Actor): Promise<string> {
   const org = await db.organization.findUnique({ where: { id: actor.organizationId }, select: { timezone: true } });
   return org?.timezone ?? DEFAULT_TIMEZONE;
 }
@@ -527,13 +569,23 @@ export async function moveActivity(
     where: { id: existing.id },
     data: { startsAt, endsAt },
   });
+  // Logged time is history — a move/resize never moves it (decision
+  // D-T6). Flag the move in the audit when a linked entry no longer
+  // falls inside the block's new window (§3.8.1).
+  const linkedEntries = await db.timeEntry.findMany({
+    where: { calendarActivityId: existing.id },
+    select: { date: true, startMin: true, endMin: true },
+  });
+  const loggedTimeUnmatched = linkedEntries.some(
+    (e) => !loggedEntryMatchesActivity(e, { startsAt, endsAt, allDay: existing.allDay }, timeZone),
+  );
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
     action: "calendar.move", entityType: "CalendarActivity", entityId: existing.id,
     before: { startsAt: existing.startsAt.toISOString(), endsAt: existing.endsAt.toISOString() },
-    after: { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), warnings: warnings.map((w) => w.message) },
+    after: { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), warnings: warnings.map((w) => w.message), ...(loggedTimeUnmatched ? { loggedTimeUnmatched: true } : {}) },
   });
-  return { activity: updated, warnings };
+  return { activity: updated, warnings, loggedTimeUnmatched };
 }
 
 export async function completeActivity(db: Db, actor: Actor, activityId: string) {
@@ -580,6 +632,21 @@ export async function reopenActivity(db: Db, actor: Actor, activityId: string) {
   return updated;
 }
 
+/** Logged-time guard (Dec 8, 2026, decision D-T7): cancel/delete of
+ *  an activity that has linked TimeEntry rows is BLOCKED — the linked
+ *  entries are billing history, and silently unlinking them (the FK's
+ *  SetNull) would destroy the provenance without the user noticing.
+ *  The user deletes or unlinks the time entry first. */
+async function assertNoLinkedTimeEntries(db: Db, activityId: string): Promise<void> {
+  const linked = await db.timeEntry.findFirst({
+    where: { calendarActivityId: activityId },
+    select: { id: true },
+  });
+  if (linked) {
+    throw new ValidationError("This activity has logged time — delete or unlink the time entry first.");
+  }
+}
+
 export async function cancelActivity(db: Db, actor: Actor, activityId: string) {
   requireOrgPermission(actor, "docket", "write");
   const existing = await db.calendarActivity.findFirst({
@@ -588,6 +655,7 @@ export async function cancelActivity(db: Db, actor: Actor, activityId: string) {
   if (!existing) throw new ValidationError("That activity does not exist in your firm.");
   if (existing.matterId) await matterAccessFor(db, actor, existing.matterId);
   if (existing.status === "cancelled") throw new ValidationError("This activity is already cancelled.");
+  await assertNoLinkedTimeEntries(db, existing.id);
   const updated = await db.calendarActivity.update({ where: { id: existing.id }, data: { status: "cancelled" } });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
@@ -608,6 +676,7 @@ export async function deleteActivity(db: Db, actor: Actor, activityId: string): 
   // permission checks as every other edit, and an audit event, so the
   // record is never silently destroyed. (Previously: "part of the
   // record", no delete/reopen path anywhere in the UI.)
+  await assertNoLinkedTimeEntries(db, existing.id);
   await db.calendarActivity.delete({ where: { id: existing.id } });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,

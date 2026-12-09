@@ -447,6 +447,11 @@ model CalendarActivity {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
+  // Time entries logged from this activity (calendar → Time & Billing
+  // link, Dec 8, 2026). Read through the relation only; the activity
+  // never stores hours, rates or billing state.
+  timeEntries TimeEntry[]
+
   @@index([organizationId])
   @@index([matterId])
   @@index([docketEntryId])
@@ -675,9 +680,19 @@ model TimeEntry {
 
   invoiceItems InvoiceItem[]
 
+  // Calendar link (Dec 8, 2026 enhancement): the activity this entry
+  // was logged from, if any. Nullable — wizard/timer entries stay
+  // unlinked. onDelete SetNull keeps the billing history when an
+  // activity is deleted; the service ALSO blocks deleting/cancelling
+  // an activity that still has linked entries (the guard is the
+  // user-facing rule, SetNull is the backstop).
+  calendarActivityId String?            @db.Uuid
+  calendarActivity   CalendarActivity? @relation(fields: [calendarActivityId], references: [id], onDelete: SetNull)
+
   @@index([matterId])
   @@index([userId])
   @@index([date])
+  @@unique([calendarActivityId, date])
   @@map("time_entries")
 }
 

@@ -163,6 +163,20 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
         take: 3,
       })
     : [];
+  // Logged time per activity (Dec 8, 2026): one batch query for the
+  // listed activities — the "✓ Logged …" chip on each row.
+  const loggedHoursByActivity = new Map<string, number>();
+  if (scheduledActivities.length + completedActivities.length > 0) {
+    const logged = await db.timeEntry.findMany({
+      where: { calendarActivityId: { in: [...scheduledActivities, ...completedActivities].map((a) => a.id) } },
+      select: { calendarActivityId: true, hours: true },
+    });
+    for (const e of logged) {
+      const key = e.calendarActivityId as string;
+      loggedHoursByActivity.set(key, (loggedHoursByActivity.get(key) ?? 0) + Number(e.hours));
+    }
+  }
+  const formatLoggedHours = (h: number): string => String(Math.round(h * 100) / 100);
   const orgTimezone = (await db.organization.findUnique({ where: { id: ctx.user.organizationId }, select: { timezone: true } }))?.timezone ?? "America/Toronto";
   const clientContacts = await db.contact.findMany({ where: { clientId: matter.clientId }, orderBy: { name: "asc" } });
 
@@ -321,10 +335,14 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
               <ul className="divide-y divide-[#d9dee6]">
                 {scheduledActivities.map((a) => {
                   const meta = CATEGORY_META[(a.category as keyof typeof CATEGORY_META) ?? "other"] ?? CATEGORY_META.other;
+                  const loggedHours = loggedHoursByActivity.get(a.id) ?? 0;
                   return (
                     <li key={a.id} className="flex items-start justify-between gap-2 py-2">
                       <div>
-                        <div className="font-semibold">{a.title}</div>
+                        <div className="font-semibold">
+                          {a.title}
+                          {loggedHours > 0 && <span className="ml-2 text-[13px] font-normal text-[#137333]">✓ Logged {formatLoggedHours(loggedHours)} h</span>}
+                        </div>
                         <div className="text-[13px] text-[#5b6577]">
                           {a.allDay
                             ? `All day · ${fmtDateLong(utcToWallDate(a.startsAt, orgTimezone))}`
@@ -345,10 +363,14 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
                   <ul className="divide-y divide-[#d9dee6]">
                     {completedActivities.map((a) => {
                       const meta = CATEGORY_META[(a.category as keyof typeof CATEGORY_META) ?? "other"] ?? CATEGORY_META.other;
+                      const loggedHours = loggedHoursByActivity.get(a.id) ?? 0;
                       return (
                         <li key={a.id} className="flex items-start justify-between gap-2 py-2">
                           <div>
-                            <div className="font-semibold">{a.title}</div>
+                            <div className="font-semibold">
+                              {a.title}
+                              {loggedHours > 0 && <span className="ml-2 text-[13px] font-normal text-[#137333]">✓ Logged {formatLoggedHours(loggedHours)} h</span>}
+                            </div>
                             <div className="text-[13px] text-[#5b6577]">
                               {a.allDay
                                 ? `All day · ${fmtDateLong(utcToWallDate(a.startsAt, orgTimezone))}`

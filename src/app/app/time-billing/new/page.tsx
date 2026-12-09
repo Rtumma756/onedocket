@@ -10,7 +10,8 @@ import { Button, Card, Field, Input } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { createExpenseAction, createTimeEntryAction } from "../actions";
-import { visibleMattersWhere, todayISO } from "@/lib/access";
+import { visibleMattersWhere } from "@/lib/access";
+import { utcToWallDate } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,12 @@ export default async function NewTimePage({ searchParams }: { searchParams: Prom
   const db = getDb();
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   const matters = await db.matter.findMany({ where: visibleMattersWhere(actor), orderBy: { title: "asc" } });
+  // The date defaults are the ORG zone's today, not UTC's: at 22:00 in
+  // Toronto it is already tomorrow in UTC, and a tomorrow default would
+  // be refused by the future-date guard. Same bug class as the engine
+  // `today` fixed in this workstream.
+  const org = await db.organization.findUnique({ where: { id: actor.organizationId }, select: { timezone: true } });
+  const today = utcToWallDate(new Date(), org?.timezone ?? "America/Toronto");
 
   return (
     <div>
@@ -45,7 +52,7 @@ export default async function NewTimePage({ searchParams }: { searchParams: Prom
               <FormFieldError name="matterId" />
             </Field>
             <Field label="Date" htmlFor="date">
-              <Input id="date" name="date" type="date" required defaultValue={todayISO()} />
+              <Input id="date" name="date" type="date" required defaultValue={today} />
               <FormFieldError name="date" />
             </Field>
             <Field label="Activity" htmlFor="activity">
@@ -59,7 +66,7 @@ export default async function NewTimePage({ searchParams }: { searchParams: Prom
             </Field>
             <div className="grid gap-4 sm:grid-cols-3">
               <Field label="Duration (minutes)" htmlFor="durationMin" hint="Or use start/end below.">
-                <Input id="durationMin" name="durationMin" type="number" min="1" placeholder="60" />
+                <Input id="durationMin" name="durationMin" type="number" min="0" placeholder="60" />
               </Field>
               <Field label="Start time" htmlFor="startTime">
                 <Input id="startTime" name="startTime" type="time" />
@@ -106,7 +113,7 @@ export default async function NewTimePage({ searchParams }: { searchParams: Prom
               <FormFieldError name="amount" />
             </Field>
             <Field label="Date" htmlFor="expense-date">
-              <Input id="expense-date" name="date" type="date" required defaultValue={todayISO()} />
+              <Input id="expense-date" name="date" type="date" required defaultValue={today} />
             </Field>
             <Field label="Receipt reference" htmlFor="receiptRef" hint="Optional.">
               <Input id="receiptRef" name="receiptRef" placeholder="e.g. Receipt #4821" />

@@ -13,6 +13,8 @@ import { Button, Card, EmptyState, Pill, StatCard } from "@/components/ui/primit
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { visibleMattersWhere } from "@/lib/access";
+import { reconcileTimeForMatter } from "@/lib/services/billing";
+import { utcToWallDate } from "@/lib/timezone";
 import { deleteTimeEntryAction, reviewTimeEntryAction } from "./actions";
 import { TimerWidget } from "./timer";
 
@@ -71,6 +73,23 @@ async function TimeBillingPageContent({ searchParams }: { searchParams: Promise<
     .filter((e) => isUnbilledWork({ billableStatus: e.billableStatus, billing: e.billing }))
     .reduce((a, e) => a + entryDollars({ date: e.date.toISOString().slice(0, 10), hours: Number(e.hours), rate: e.rate ?? 0, category: e.activity, status: "Billable" }), 0);
 
+  // Reconciliation (Dec 8, 2026, decision D-T11): a derived split of
+  // the same rows — calendar-logged vs logged elsewhere vs total — for
+  // the current month (or the filtered matter). No stored state.
+  const orgTimezone = (await db.organization.findUnique({ where: { id: ctx.user.organizationId }, select: { timezone: true } }))?.timezone ?? "America/Toronto";
+  const todayWall = utcToWallDate(new Date(), orgTimezone);
+  const monthStart = `${todayWall.slice(0, 7)}-01`;
+  const monthEndDate = new Date(`${monthStart}T12:00:00Z`);
+  monthEndDate.setUTCMonth(monthEndDate.getUTCMonth() + 1);
+  const monthEnd = monthEndDate.toISOString().slice(0, 10);
+  const monthLabel = new Intl.DateTimeFormat("en-CA", { timeZone: orgTimezone, month: "long", year: "numeric" })
+    .format(new Date(`${monthStart}T12:00:00Z`));
+  const reconciliation = await reconcileTimeForMatter(db, actor, {
+    matterId: matterFilter,
+    startDate: monthStart,
+    endDate: monthEnd,
+  });
+
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
@@ -98,10 +117,51 @@ async function TimeBillingPageContent({ searchParams }: { searchParams: Promise<
         <StatCard figure={fmtMoneyWhole(totals.outstanding)} caption="Outstanding (AR)" action={<Link href="/app/time-billing">See invoices ↓</Link>} />
       </div>
 
+      {/* Reconciliation (Dec 8, 2026, decision D-T11): a derived split
+          of the same rows — calendar-logged vs logged elsewhere vs
+          total. The two parts always sum to the total by construction;
+          mismatches are listed, never hidden. */}
+      <Card className="mb-6">
+        <h2>Reconciliation — {monthLabel}</h2>
+        <p className="text-[15px]">
+          Calendar-logged {reconciliation.calendarLogged.hours} h ({fmtMoneyWhole(reconciliation.calendarLogged.dollars)}) ·{" "}
+          Logged elsewhere {reconciliation.loggedElsewhere.hours} h ({fmtMoneyWhole(reconciliation.loggedElsewhere.dollars)}) ·{" "}
+          Total {reconciliation.total.hours} h ({fmtMoneyWhole(reconciliation.total.dollars)}) ·{" "}
+          {reconciliation.mismatches.length === 0 ? (
+            <span className="font-semibold text-[#137333]">0 mismatches</span>
+          ) : (
+            <span className="font-semibold text-[#8a5a00]">
+              {reconciliation.mismatches.length} {reconciliation.mismatches.length === 1 ? "mismatch" : "mismatches"}
+            </span>
+          )}
+        </p>
+        {reconciliation.mismatches.length > 0 && (
+          <ul className="mt-3 divide-y divide-[#d9dee6] border-t border-[#d9dee6]">
+            {reconciliation.mismatches.map((m) => (
+              <li key={`${m.type}-${m.entryId}`} className="py-2 text-[15px]">
+                <span className="font-semibold">{m.type.replace(/_/g, " ")}:</span> {m.message}{" "}
+                <Link href={`/app/calendar?date=${m.date}&view=day`}>Open the calendar day →</Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        {reconciliation.completedUnlogged.length > 0 && (
+          <p className="mt-3 text-[15px] text-[#5b6577]">
+            Completed but no time logged:{" "}
+            {reconciliation.completedUnlogged.map((c, i) => (
+              <span key={c.activityId}>
+                {i > 0 ? ", " : ""}
+                <Link href={`/app/calendar?date=${c.date}&view=day`}>{c.title}</Link>
+              </span>
+            ))}
+          </p>
+        )}
+      </Card>
+
       {canWrite && (
         <Card className="mb-6">
           <h2>Timer — start / stop</h2>
-          <TimerWidget matters={matters} activities={CATEGORIES} />
+          <TimerWidget matters={matters} activities={CATEGORIES} today={utcToWallDate(new Date(), orgTimezone)} />
         </Card>
       )}
 
@@ -120,6 +180,7 @@ async function TimeBillingPageContent({ searchParams }: { searchParams: Promise<
                 <th className="py-2 pr-2 font-medium">Hours</th>
                 <th className="py-2 pr-2 font-medium">Amount</th>
                 <th className="py-2 pr-2 font-medium">Status</th>
+                <th className="py-2 pr-2 font-medium">Logged from</th>
                 <th className="py-2 font-medium">Review</th>
               </tr>
             </thead>
@@ -140,9 +201,16 @@ async function TimeBillingPageContent({ searchParams }: { searchParams: Promise<
                     </Pill>
                     <div className="mt-0.5 text-[13px] text-[#5b6577]">{e.status}</div>
                   </td>
+                  <td data-label="Logged from" className="py-3 pr-2">
+                    {e.calendarActivityId ? (
+                      <Link href={`/app/calendar?date=${e.date.toISOString().slice(0, 10)}&view=day`}>Calendar</Link>
+                    ) : (
+                      "Manual"
+                    )}
+                  </td>
                   <td data-label="Review" className="py-3">
                     {canWrite && (
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         {e.status === "draft" && isLawyer && (
                           <ActionForm action={reviewTimeEntryAction} submitLabel="Review">
                             <input type="hidden" name="entryId" value={e.id} />
@@ -150,6 +218,9 @@ async function TimeBillingPageContent({ searchParams }: { searchParams: Promise<
                         )}
                         {e.status === "draft" && !isLawyer && <span className="text-[13px] text-[#5b6577]">Awaiting lawyer review</span>}
                         {e.status === "reviewed" && <span className="text-[13px] text-[#5b6577]">Reviewed</span>}
+                        {(isLawyer || e.userId === ctx.user.id) && e.billing !== "Invoiced" && (
+                          <Link href={`/app/time-billing/${e.id}/edit`}>Edit</Link>
+                        )}
                         {e.billing !== "Invoiced" && (
                           <ActionForm action={deleteTimeEntryAction} submitLabel="Delete">
                             <input type="hidden" name="entryId" value={e.id} />

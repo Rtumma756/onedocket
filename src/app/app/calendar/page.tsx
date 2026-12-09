@@ -18,7 +18,9 @@ import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { guardPage, visibleMattersWhere } from "@/lib/access";
 import { isApplicableDocketEntry } from "@/lib/services/docket";
-import { listActivities } from "@/lib/services/calendar";
+import { listActivities, activityWallSpan } from "@/lib/services/calendar";
+import { listLoggedEntriesForActivities } from "@/lib/services/billing";
+import { formatCalendarTitle, formatDayTitle, weekRangeFor, workWeekRangeFor } from "@/lib/calendar-title";
 import { wallDateStartToUtc } from "@/lib/timezone";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import CalendarClient, { type CalendarEventInput } from "./CalendarClient";
@@ -59,23 +61,30 @@ export default async function CalendarPage({
   const org = await db.organization.findUnique({ where: { id: ctx.user.organizationId }, select: { timezone: true } });
   const timezone = org?.timezone ?? "America/Toronto";
   const canWrite = hasPermission(ctx.user.roles, "docket", "write");
+  // Log time is governed by time.write, NOT by docket.write (spec
+  // §3.12): a Legal Assistant can log time from an activity even
+  // though they cannot create the activity itself.
+  const canLogTime = hasPermission(ctx.user.roles, "time", "write");
 
   // Range for the view, as wall dates in the org zone. The month grid
   // shows 42 cells (6 weeks from the Monday before the 1st), so the
-  // query range covers the whole grid, not just the month.
+  // query range covers the whole grid, not just the month. The WEEK
+  // grid starts on Sunday (react-big-calendar + en-CA locale), so the
+  // week range is Sunday–Sunday+7 (decision D-H2) — the old
+  // Monday-based range missed events on the leading Sunday.
   let rangeStartStr: string;
   let rangeEndStr: string;
   if (view === "day") {
     rangeStartStr = anchor;
     rangeEndStr = addDays(anchor, 1);
   } else if (view === "work_week") {
-    const monday = addDays(anchor, -((weekday(anchor) + 6) % 7));
-    rangeStartStr = monday;
-    rangeEndStr = addDays(monday, 5);
+    const { start, end } = workWeekRangeFor(anchor);
+    rangeStartStr = start;
+    rangeEndStr = addDays(end, 1);
   } else if (view === "week") {
-    const monday = addDays(anchor, -((weekday(anchor) + 6) % 7));
-    rangeStartStr = monday;
-    rangeEndStr = addDays(monday, 7);
+    const { start } = weekRangeFor(anchor);
+    rangeStartStr = start;
+    rangeEndStr = addDays(start, 7);
   } else {
     const first = `${anchor.slice(0, 7)}-01`;
     const gridStart = addDays(first, -((weekday(first) + 6) % 7));
@@ -112,7 +121,10 @@ export default async function CalendarPage({
       }),
       db.matter.findMany({
         where: visibleMattersWhere(actor),
-        select: { id: true, reference: true, title: true },
+        // feeArrangement + hourlyRate feed the log-time dialog's rate
+        // section (fixed-fee/contingency matters show "Non-billable by
+        // arrangement — $0" instead of rate options).
+        select: { id: true, reference: true, title: true, feeArrangement: true, hourlyRate: true },
         orderBy: { reference: "asc" },
       }),
       db.user.findMany({
@@ -128,24 +140,44 @@ export default async function CalendarPage({
   // hidden here, exactly as on the matter-detail and docket-list pages.
   const entries = allEntries.filter((e) => isApplicableDocketEntry(e, e.matter.classification));
 
+  // Linked time for the activities in view — one batch query, never a
+  // fetch per event (spec §6). Each occurrence gets only the entries
+  // whose date falls inside that occurrence's wall span.
+  const loggedEntries = await listLoggedEntriesForActivities(
+    db,
+    actor,
+    [...new Set(activities.map((a) => a.id))],
+  );
+  const loggedFor = (baseId: string, start: Date, end: Date, allDay: boolean) => {
+    const span = activityWallSpan({ startsAt: start, endsAt: end, allDay }, timezone);
+    return loggedEntries.filter(
+      (e) => e.calendarActivityId === baseId && e.date >= span.start && e.date <= span.end,
+    );
+  };
+
   const events: CalendarEventInput[] = [
-    ...activities.map((a): CalendarEventInput => ({
-      id: a.occurrenceId,
-      baseId: a.id,
-      title: a.title,
-      start: a.startsAt.toISOString(),
-      end: a.endsAt.toISOString(),
-      allDay: a.allDay,
-      category: a.category,
-      status: a.status,
-      matterId: a.matterId,
-      matterReference: a.matterReference,
-      matterTitle: a.matterTitle,
-      assigneeId: a.assigneeId,
-      assigneeName: a.assigneeName,
-      description: a.description,
-      recurrenceRule: a.recurrenceRule,
-    })),
+    ...activities.map((a): CalendarEventInput => {
+      const logged = loggedFor(a.id, a.startsAt, a.endsAt, a.allDay);
+      return {
+        id: a.occurrenceId,
+        baseId: a.id,
+        title: a.title,
+        start: a.startsAt.toISOString(),
+        end: a.endsAt.toISOString(),
+        allDay: a.allDay,
+        category: a.category,
+        status: a.status,
+        matterId: a.matterId,
+        matterReference: a.matterReference,
+        matterTitle: a.matterTitle,
+        assigneeId: a.assigneeId,
+        assigneeName: a.assigneeName,
+        description: a.description,
+        recurrenceRule: a.recurrenceRule,
+        loggedEntries: logged,
+        loggedHours: Math.round(logged.reduce((s, e) => s + e.hours, 0) * 100) / 100,
+      };
+    }),
     // Deadlines: all-day, read-only, amber. The due date is a wall
     // date in the org zone — anchor it at org-zone midnight.
     ...entries.map((e): CalendarEventInput => {
@@ -193,19 +225,20 @@ export default async function CalendarPage({
     })),
   ];
 
-  const title =
-    view === "day"
-      ? anchor
-      : view === "month"
-        ? anchor.slice(0, 7)
-        : `${rangeStartStr} – ${addDays(rangeEndStr, -1)}`;
+  // Header title (spec §2): computed HERE, server-side, from the
+  // anchor wall date in the org zone, and passed to the client as a
+  // plain string — the client never recomputes it (decision D-H4).
+  // The mobile agenda uses the day title for the same anchor.
+  const dateTitle = formatCalendarTitle(view, anchor, timezone);
+  const dayTitle = formatDayTitle(anchor, timezone);
 
   return (
     <div>
       <div className="mb-4">
         <h1>Calendar</h1>
-        <p className="text-[#5b6577]">
-          {title} · {activities.length} scheduled {activities.length === 1 ? "activity" : "activities"} ·{" "}
+        <p className="text-[17px] font-semibold text-[#1a2233]">{dateTitle}</p>
+        <p className="text-[13px] text-[#5b6577]">
+          {activities.length} scheduled {activities.length === 1 ? "activity" : "activities"} ·{" "}
           {entries.length} {entries.length === 1 ? "deadline" : "deadlines"} · {courtEvents.length} court{" "}
           {courtEvents.length === 1 ? "event" : "events"}
         </p>
@@ -215,6 +248,8 @@ export default async function CalendarPage({
         matters={matters}
         users={users}
         canWrite={canWrite}
+        canLogTime={canLogTime}
+        dayTitle={dayTitle}
         timezone={timezone}
         view={view}
         anchor={anchor}
