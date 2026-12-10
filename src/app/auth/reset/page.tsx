@@ -4,6 +4,7 @@ import { Suspense, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Button, Card, Field, Input } from "@/components/ui/primitives";
+import { SecurCaseLogo } from "@/components/ui/logo";
 
 export default function ResetPage() {
   return (
@@ -40,6 +41,9 @@ function ResetForm() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#f6f7f9] px-4">
       <div className="w-full max-w-[420px]">
+        <div className="mb-6 text-center">
+          <SecurCaseLogo className="justify-center" />
+        </div>
         <Card>
           <h1 className="text-[24px]">Set a new password</h1>
           {done ? (

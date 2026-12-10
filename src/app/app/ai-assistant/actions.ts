@@ -1,4 +1,4 @@
-// OneDocket Phase 4d (second half) — AI Assistant: server actions.
+// SecurCase Phase 4d (second half) — AI Assistant: server actions.
 // Every action resolves the actor, calls the assistant service (which
 // enforces matter visibility, Gate G4 and audit), and revalidates the
 // page so the latest result — read back from the audit event the

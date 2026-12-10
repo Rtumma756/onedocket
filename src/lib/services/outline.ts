@@ -1,4 +1,4 @@
-// OneDocket Phase 4c — Case outline (ADO-style hierarchy).
+// SecurCase Phase 4c — Case outline (ADO-style hierarchy).
 //
 // Matter = Epic → Stage = Feature → Task. Stage is the matter's
 // EXISTING `stage` text field — no Stage model and no new columns

@@ -1,4 +1,4 @@
-// OneDocket permission model — merged from DocketCA permissions.js and
+// SecurCase permission model — merged from DocketCA permissions.js and
 // EasyLaw permissions.js (near-identical; EasyLaw adds `writeOff` as a
 // fifth lawyer-only action) and extended to the 8 user types + 4 levels
 // from design-pack/MODULES-AND-PERMISSIONS.md.

@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Clients: server actions (thin wrappers over
+// SecurCase Phase 4b — Clients: server actions (thin wrappers over
 // src/lib/services/clients.ts).
 "use server";
 

@@ -1,4 +1,4 @@
-// OneDocket audit log tests — the pure CSV export, and a static check
+// SecurCase audit log tests — the pure CSV export, and a static check
 // that the migration carries the append-only trigger. The live behaviour
 // (writing an event, and the database refusing UPDATE/DELETE on
 // audit_events) is tested against real Postgres in tests/db.test.ts.

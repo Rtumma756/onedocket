@@ -1,4 +1,4 @@
-// Deploy the OneDocket app (Next.js, Phase 4a) to Vercel Hobby via the
+// Deploy the SecurCase app (Next.js) to Vercel Hobby via the
 // connector CLI (project is NOT Git-linked).
 // Uploads source files by sha, then creates a production deployment with
 // create_deployment and framework "nextjs" so Vercel installs and builds

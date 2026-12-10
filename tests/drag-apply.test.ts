@@ -1,4 +1,4 @@
-// OneDocket — deadline drag-apply tests (Gate G3, standing rule).
+// SecurCase — deadline drag-apply tests (Gate G3, standing rule).
 // Run against REAL local Postgres (TEST_DATABASE_URL, database
 // onedocket_test). Skipped when TEST_DATABASE_URL is not set.
 //

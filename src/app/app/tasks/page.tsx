@@ -1,11 +1,11 @@
-// OneDocket Phase 4b — Tasks list: outstanding / completed, mine /
+// SecurCase Phase 4b — Tasks list: outstanding / completed, mine /
 // all, matter filter. Recurring tasks show the rule, not copies.
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDateLong, guardPage } from "@/lib/access";
-import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listTasks, nextOccurrence } from "@/lib/services/tasks";
 import { completeTaskAction, deleteTaskAction, reopenTaskAction } from "./actions";
@@ -29,9 +29,7 @@ async function TasksPageContent({ searchParams }: { searchParams: Promise<{ stat
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>Tasks</h1>
-      </div>
+      <PageHeader title="Tasks" />
 
       {/* One toolbar row: filters + count + New. */}
       <form method="get" className="mb-4 flex flex-wrap items-center gap-2">

@@ -1,4 +1,4 @@
-// OneDocket auth — real credentials auth, not a demo persona switcher.
+// SecurCase auth — real credentials auth, not a demo persona switcher.
 //   - Passwords hashed with bcrypt (never stored, never logged).
 //   - Server sessions in the database (Session rows, sha256-hashed token
 //     in the cookie, 12-hour expiry, MFA step-up).
@@ -193,7 +193,7 @@ function backupCodeMatches(code: string, storedHash: string): boolean {
 
 export function generateMfaSecret(email: string): { secret: string; otpauthUrl: string } {
   const secret = authenticator.generateSecret();
-  const otpauthUrl = authenticator.keyuri(email, "OneDocket", secret);
+  const otpauthUrl = authenticator.keyuri(email, "SecurCase", secret);
   return { secret, otpauthUrl };
 }
 

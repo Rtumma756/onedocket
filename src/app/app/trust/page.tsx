@@ -1,4 +1,4 @@
-// OneDocket Phase 4c — Trust & Retainers (W1 dashboard pattern:
+// SecurCase Phase 4c — Trust & Retainers (W1 dashboard pattern:
 // header card, four figures, then the per-matter ledger and the
 // transaction list. Every figure is DERIVED from TrustTransaction
 // rows — there is no stored balance anywhere on this page.)
@@ -8,7 +8,7 @@ import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDateLong, guardPage, orgTimezone, requireOrgPermission } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Button, Callout, Card, EmptyState, Field, Pill, StatCard } from "@/components/ui/primitives";
+import {PageHeader,  Button, Callout, Card, EmptyState, Field, Pill, StatCard } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listPendingWithdrawals, listTrustOverview, TRUST_PAGE_CALLOUT, TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
@@ -40,15 +40,9 @@ async function TrustPageContent() {
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>
-          Trust &amp; Retainers <Pill tone="amber">Beta</Pill>
-        </h1>
-        <p className="text-[#5b6577]">
-          Trust money is held separately from fees. Every balance below is derived from the trust ledger — received
-          minus used — never a stored figure.
-        </p>
-      </div>
+      <PageHeader title={<>Trust &amp; Retainers <Pill tone="amber">Beta</Pill></>}
+        subtitle={<>Trust money is held separately from fees. Every balance below is derived from the trust ledger — received
+          minus used — never a stored figure.</>} />
 
       <div className="mb-4">
         <Callout tone="amber">

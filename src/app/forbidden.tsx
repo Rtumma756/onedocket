@@ -1,4 +1,4 @@
-// OneDocket — plain-words 403 page (BUG-3, Phase 4c fix round).
+// SecurCase — plain-words 403 page (BUG-3, Phase 4c fix round).
 // Next.js renders this when a server component calls `forbidden()`
 // (see guardPage in src/lib/access.ts): a permission denial used to
 // surface as a generic HTTP 500, which looked like the app was broken.
@@ -14,7 +14,7 @@ export default function Forbidden() {
       <Card className="mx-auto mt-10 max-w-xl">
         <h1>You don&apos;t have access to this page</h1>
         <p className="mt-2 text-[15px] text-[#5b6577]">
-          Your role in the firm does not allow this page. Nothing is broken — this part of OneDocket is
+          Your role in the firm does not allow this page. Nothing is broken — this part of SecurCase is
           only open to roles that need it for their work.
         </p>
         <p className="mt-2 text-[15px] text-[#5b6577]">

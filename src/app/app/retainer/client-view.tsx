@@ -1,4 +1,4 @@
-// OneDocket Phase 4e — the client view of /app/retainer ("Retainer
+// SecurCase Phase 4e — the client view of /app/retainer ("Retainer
 // Balance" in the client navigation). The same derived figures as the
 // firm Retainers page (listRetainers, scoped to the client's visible
 // matters — i.e. their own), but none of the firm UI: no create form,

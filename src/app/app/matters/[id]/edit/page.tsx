@@ -1,10 +1,10 @@
-// OneDocket Phase 4b — Edit matter.
+// SecurCase Phase 4b — Edit matter.
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { Button, Card, Field, Input } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Field, Input } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { updateMatterAction } from "../../actions";
@@ -19,7 +19,7 @@ export default async function EditMatterPage({ params }: { params: Promise<{ id:
   if (!hasPermission(ctx.user.roles, "matters", "write")) {
     return (
       <div>
-        <h1>Edit matter</h1>
+        <PageHeader title="Edit matter" />
         <Card><p>Your role does not allow editing matters.</p></Card>
       </div>
     );
@@ -38,7 +38,7 @@ export default async function EditMatterPage({ params }: { params: Promise<{ id:
 
   return (
     <div>
-      <h1>Edit matter — {matter.reference}</h1>
+      <PageHeader title={<>Edit matter — {matter.reference}</>} />
       <p className="mb-4 text-[#5b6577]">Client and reference cannot be changed after creation.</p>
       <Card className="max-w-xl">
         <ActionForm action={updateMatterAction} submitLabel="Save changes">

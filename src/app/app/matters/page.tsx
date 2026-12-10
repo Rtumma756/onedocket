@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Matters list (Azure DevOps backlog pattern:
+// SecurCase Phase 4b — Matters list (Azure DevOps backlog pattern:
 // breadcrumb + title, ONE toolbar row — search, filters, count, New —
 // then the table. No stats strip, no chip rows.)
 import Link from "next/link";
@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDateLong, guardPage, orgTimezone } from "@/lib/access";
-import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listMatters, MATTER_CLASSIFICATIONS } from "@/lib/services/matters";
 
@@ -52,9 +52,7 @@ async function MattersPageContent({ searchParams }: { searchParams: Promise<{ q?
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>Matters</h1>
-      </div>
+      <PageHeader title="Matters" />
 
       {/* One toolbar row: search + filters + count + New. */}
       <form method="get" className="mb-4 flex flex-wrap items-center gap-2">

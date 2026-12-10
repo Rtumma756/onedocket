@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Matters service.
+// SecurCase Phase 4b — Matters service.
 // The matter is THE central record: everything links here. Reference is
 // firm-namespaced (OD-YYYY-NNNN, unique per organisation). Closure and
 // reopening are audited events. The conflict-check gate lives here:

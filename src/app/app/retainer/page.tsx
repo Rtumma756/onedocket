@@ -1,4 +1,4 @@
-// OneDocket Phase 4c — Retainers. One retainer per matter; the
+// SecurCase Phase 4c — Retainers. One retainer per matter; the
 // balance is DERIVED from the trust ledger for the matter (received −
 // used), never stored. A retainer whose derived balance falls below
 // its threshold shows the replenish alert.
@@ -8,7 +8,7 @@ import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { guardPage, requireOrgPermission, visibleMattersWhere } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Callout, Card, EmptyState, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Callout, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listRetainers, RETAINER_PAGE_CALLOUT, TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 import { isClientActor } from "@/lib/services/portal";
@@ -36,15 +36,9 @@ async function RetainerPageContent() {
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>
-          Retainers <Pill tone="amber">Beta</Pill>
-        </h1>
-        <p className="text-[#5b6577]">
-          One retainer per matter. The balance is derived from the trust ledger — never stored — and the alert fires
-          when it falls below the threshold you set.
-        </p>
-      </div>
+      <PageHeader title={<>Retainers <Pill tone="amber">Beta</Pill></>}
+        subtitle={<>One retainer per matter. The balance is derived from the trust ledger — never stored — and the alert fires
+          when it falls below the threshold you set.</>} />
 
       <div className="mb-4">
         <Callout tone="amber">

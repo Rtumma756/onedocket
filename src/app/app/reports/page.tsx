@@ -1,4 +1,4 @@
-// OneDocket Phase 4c — Reports (W1 Matter financial intelligence
+// SecurCase Phase 4c — Reports (W1 Matter financial intelligence
 // benchmark: dark header card, four stat cards, then computed tables
 // with a visible value on every row. Every figure is derived from the
 // one ledger and scoped to the viewer's visible matters.)
@@ -8,7 +8,7 @@ import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { fmtDateLong, guardPage } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { fmtHours } from "@/lib/engines/finance";
-import { Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
+import {PageHeader,  Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { loadReports } from "@/lib/services/reports";
 import { TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
@@ -25,15 +25,9 @@ async function ReportsPageContent() {
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>
-          Reports <Pill tone="amber">Beta</Pill>
-        </h1>
-        <p className="text-[#5b6577]">
-          Firm figures as of {report.asOf}, on the {report.matterCount} matter{report.matterCount === 1 ? "" : "s"} you
-          can see. Every figure is computed from the ledger — billed + unbilled = total work value — never typed in.
-        </p>
-      </div>
+      <PageHeader title={<>Reports <Pill tone="amber">Beta</Pill></>}
+        subtitle={<>Firm figures as of {report.asOf}, on the {report.matterCount} matter{report.matterCount === 1 ? "" : "s"} you
+          can see. Every figure is computed from the ledger — billed + unbilled = total work value — never typed in.</>} />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard figure={fmtMoneyWhole(t.totalWorkValue)} caption={`Total work value · billed ${fmtMoneyWhole(t.billed)} + unbilled ${fmtMoneyWhole(t.unbilled)}`} />

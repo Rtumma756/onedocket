@@ -1,4 +1,4 @@
-// OneDocket client portal — email adapter (spec §2.5, §9.3).
+// SecurCase client portal — email adapter (spec §2.5, §9.3).
 // One Integration row (provider = "email") + one adapter, so the
 // provider can be swapped without touching callers. Recommended
 // provider: Resend free tier — the firm decision is which provider

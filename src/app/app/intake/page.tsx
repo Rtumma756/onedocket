@@ -1,10 +1,10 @@
-// OneDocket — intake (spec §3). Role-branched: clients see their own
+// SecurCase — intake (spec §3). Role-branched: clients see their own
 // intakes + the 3-step form; firm users with intake.read see the queue.
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
-import { Button, Card, EmptyState, Field, Input, Textarea } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, EmptyState, Field, Input, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listMyIntakes, listFirmIntakes, getMyDraftIntake, formatIntakeParties, formatIntakeKeyDates } from "@/lib/services/intake";
@@ -26,7 +26,8 @@ async function IntakeContent() {
     const intakes = await listFirmIntakes(db, actor);
     return (
       <div>
-        <div className="mb-3"><h1>Intake queue</h1><p className="text-[#5b6577]">Client registrations and case requests, newest first.</p></div>
+        <PageHeader title="Intake queue"
+          subtitle={<>Client registrations and case requests, newest first.</>} />
         {intakes.length === 0 ? (
           <EmptyState title="No requests yet" body="When a client registers and starts a case, their request appears here for conflict check and acceptance." />
         ) : (
@@ -64,7 +65,8 @@ async function IntakeContent() {
   const draft = await getMyDraftIntake(db, actor);
   return (
     <div>
-      <div className="mb-3"><h1>Start a case</h1><p className="text-[#5b6577]">Tell us what this is about. The firm reviews every request before anything is visible.</p></div>
+      <PageHeader title="Start a case"
+        subtitle={<>Tell us what this is about. The firm reviews every request before anything is visible.</>} />
       {draft && (
         <Card className="mb-6">
           <h2>Continue your draft</h2>

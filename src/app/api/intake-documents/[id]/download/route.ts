@@ -1,4 +1,4 @@
-// OneDocket — intake document download. Bytes come from Postgres
+// SecurCase — intake document download. Bytes come from Postgres
 // (bytea). The permission check is the service's, not the UI's: the
 // owning client may read their own intake's documents (including the
 // engagement letter the firm shared); a firm user in the same org with

@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Time & Billing service.
+// SecurCase Phase 4b — Time & Billing service.
 // Uses the merged finance engine (src/lib/engines/finance.ts) — never
 // re-implemented here:
 //   - buildTimeEntry validations: billable lands as "Unbilled", never

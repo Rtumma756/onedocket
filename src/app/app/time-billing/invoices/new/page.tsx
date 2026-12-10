@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Generate an invoice from unbilled entries:
+// SecurCase Phase 4b — Generate an invoice from unbilled entries:
 // pick a matter, tick the billable time and disbursements, review the
 // derived total, generate a DRAFT. Issuing is a separate, audited step.
 import Link from "next/link";
@@ -8,7 +8,7 @@ import { hasPermission } from "@/lib/permissions";
 import { entryDollars, UNBILLED_BILLABLE_STATUSES } from "@/lib/engines/finance";
 import { fmtDateLong } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { generateInvoiceAction } from "../../actions";
@@ -22,7 +22,7 @@ export default async function GenerateInvoicePage({ searchParams }: { searchPara
   if (!hasPermission(ctx.user.roles, "invoices", "write")) {
     return (
       <div>
-        <h1>Generate invoice</h1>
+        <PageHeader title="Generate invoice" />
         <Card><p>Your role does not allow generating invoices.</p></Card>
       </div>
     );
@@ -47,7 +47,7 @@ export default async function GenerateInvoicePage({ searchParams }: { searchPara
 
   return (
     <div>
-      <h1>Generate invoice</h1>
+      <PageHeader title="Generate invoice" />
       <p className="mb-4 text-[#5b6577]">
         The invoice starts as a <strong>draft</strong>. Issuing it is a separate, audited step — nothing is sent
         until a lawyer or accounting staff issues it.

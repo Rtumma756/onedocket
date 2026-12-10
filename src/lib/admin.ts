@@ -1,4 +1,4 @@
-// OneDocket admin actions — role / permission changes.
+// SecurCase admin actions — role / permission changes.
 // Every change is permission-checked server-side AND audit-logged.
 // (UI for staff administration lands in a later phase; the function and
 // its tests ship in 4a so no later phase can add an unlogged path.)

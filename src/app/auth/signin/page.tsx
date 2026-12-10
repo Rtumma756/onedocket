@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button, Card, Field, Input } from "@/components/ui/primitives";
+import { SecurCaseLogo } from "@/components/ui/logo";
 
 export default function SignInPage() {
   const router = useRouter();
@@ -40,9 +41,7 @@ export default function SignInPage() {
     <div className="flex min-h-screen items-center justify-center bg-[#f6f7f9] px-4">
       <div className="w-full max-w-[420px]">
         <div className="mb-6 text-center">
-          <Link href="/" className="text-[20px] font-bold text-[#1b2a4a] hover:no-underline">
-            One<span className="text-[#1d4ed8]">Docket</span>
-          </Link>
+          <SecurCaseLogo className="justify-center" />
           <p className="mt-1 text-[13px] text-[#5b6577]">Canadian legal practice management · Ontario first</p>
         </div>
         <Card>

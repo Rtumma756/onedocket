@@ -1,4 +1,4 @@
-// OneDocket — calendar header + time entry in the calendar (Dec 8, 2026).
+// SecurCase — calendar header + time entry in the calendar (Dec 8, 2026).
 // Unit tests for the server-computed header titles (UAT H13) and
 // service tests against REAL local Postgres (TEST_DATABASE_URL):
 // log-time create/edit/delete/unlink, the no-double layers (incl. the

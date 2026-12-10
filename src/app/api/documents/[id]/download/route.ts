@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Document download. Bytes come from Postgres
+// SecurCase Phase 4b — Document download. Bytes come from Postgres
 // (bytea); the permission check is the service's, not the UI's — a
 // client role only ever receives clientVisible documents (Gate G4).
 // MFA gates (same as /api/audit/export): MFA-pending sessions and firm

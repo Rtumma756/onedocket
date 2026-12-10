@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Documents service.
+// SecurCase Phase 4b — Documents service.
 // Storage: file bytes live in Postgres (DocumentVersion.content, bytea)
 // — no paid service, bytes persist across redeploys. 10 MB per version.
 //
@@ -58,7 +58,7 @@ export async function uploadDocument(db: Db, actor: Actor, input: UploadInput) {
   if (input.bytes.length === 0) throw new ValidationError("The file is empty.", { file: "The file is empty." });
   if (input.bytes.length > MAX_FILE_BYTES) {
     throw new ValidationError(
-      `That file is ${(input.bytes.length / 1024 / 1024).toFixed(1)} MB — the limit is 10 MB per version. Split the file or store very large bundles outside OneDocket.`,
+      `That file is ${(input.bytes.length / 1024 / 1024).toFixed(1)} MB — the limit is 10 MB per version. Split the file or store very large bundles outside SecurCase.`,
       { file: "File is over the 10 MB limit." },
     );
   }

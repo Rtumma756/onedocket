@@ -1,4 +1,4 @@
-// OneDocket Phase 4c integration tests — run against REAL local
+// SecurCase Phase 4c integration tests — run against REAL local
 // Postgres (TEST_DATABASE_URL, database onedocket_test). Skipped when
 // TEST_DATABASE_URL is not set.
 //

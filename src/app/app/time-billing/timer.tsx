@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Start/stop timer. Runs in the browser; the
+// SecurCase Phase 4b — Start/stop timer. Runs in the browser; the
 // start time survives a reload (localStorage). On stop, the elapsed
 // time is submitted as a time entry through the same server action as
 // manual entry — the same validations apply.

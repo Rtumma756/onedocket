@@ -1,4 +1,4 @@
-// OneDocket — Edit a time entry (Dec 8, 2026 enhancement).
+// SecurCase — Edit a time entry (Dec 8, 2026 enhancement).
 // The ledger's Edit link lands here; the calendar's log-time dialog
 // edits the SAME row through the same updateTimeEntry service, so the
 // two places can never disagree. The matter is read-only on edit (the
@@ -9,7 +9,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { CATEGORIES } from "@/lib/engines/finance";
-import { Button, Card, Field, Input } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Field, Input } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { guardPage, matterAccessOrNull } from "@/lib/access";
@@ -38,7 +38,7 @@ export default async function EditTimeEntryPage({ params }: { params: Promise<{ 
   if (!entry) {
     return (
       <div>
-        <h1>Edit time entry</h1>
+        <PageHeader title="Edit time entry" />
         <Card><p>That time entry does not exist in your firm.</p></Card>
       </div>
     );
@@ -47,7 +47,7 @@ export default async function EditTimeEntryPage({ params }: { params: Promise<{ 
   if (!(await matterAccessOrNull(db, actor, entry.matterId))) {
     return (
       <div>
-        <h1>Edit time entry</h1>
+        <PageHeader title="Edit time entry" />
         <Card><p>That time entry does not exist in your firm.</p></Card>
       </div>
     );
@@ -58,7 +58,7 @@ export default async function EditTimeEntryPage({ params }: { params: Promise<{ 
 
   return (
     <div>
-      <h1>Edit time entry</h1>
+      <PageHeader title="Edit time entry" />
       <p className="mb-4 text-[#5b6577]">
         {entry.matter.reference} — {entry.matter.title}
         {entry.calendarActivityId ? " · Logged from the calendar" : " · Logged manually"}

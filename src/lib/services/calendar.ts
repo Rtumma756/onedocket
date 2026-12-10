@@ -1,4 +1,4 @@
-// OneDocket Phase 4d — Advanced Docketing Calendar service.
+// SecurCase Phase 4d — Advanced Docketing Calendar service.
 //
 // CalendarActivity is a TIME BLOCK, not a deadline. It lives in its own
 // table (see the schema comment) and is never routed through

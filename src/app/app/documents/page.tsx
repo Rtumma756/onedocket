@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Documents list: matter filter, search (name /
+// SecurCase Phase 4b — Documents list: matter filter, search (name /
 // classification / evidence terms), folder filter. Internal documents
 // are labelled as such — the client-visible flag is data, not UI.
 import Link from "next/link";
@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDateLong, orgTimezone } from "@/lib/access";
-import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { visibleMattersWhere } from "@/lib/access";
 import { DOCUMENT_FOLDERS, isInternalClassification } from "@/lib/services/documents";
@@ -48,19 +48,13 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>Documents</h1>
-          <p className="text-[#5b6577]">
-            {docs.length} document{docs.length === 1 ? "" : "s"} · Files are stored in the database (no paid storage) · Internal notes, drafts and privileged strategy are never client-visible.
-          </p>
-        </div>
-        {canWrite && (
+      <PageHeader title="Documents"
+        subtitle={<>{docs.length} document{docs.length === 1 ? "" : "s"} · Files are stored in the database (no paid storage) · Internal notes, drafts and privileged strategy are never client-visible.</>}
+        actions={<>{canWrite && (
           <Link href="/app/documents/new">
             <Button>+ Upload a document</Button>
           </Link>
-        )}
-      </div>
+        )}</>} />
 
       <form method="get" className="mb-4 flex flex-wrap gap-2">
         <input

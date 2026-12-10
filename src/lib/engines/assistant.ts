@@ -1,4 +1,4 @@
-// OneDocket Phase 4d (second half) — AI Assistant engine.
+// SecurCase Phase 4d (second half) — AI Assistant engine.
 //
 // LOCAL DETERMINISTIC ENGINE ONLY (standing rule: always free). No
 // external LLM, no paid keys, no network calls to any AI vendor. Every

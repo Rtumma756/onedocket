@@ -1,4 +1,4 @@
-// OneDocket client portal — payments (spec §8).
+// SecurCase client portal — payments (spec §8).
 // Adapter interface behind the Integration row (provider = "stripe").
 // No provider is connected today (no Stripe onboarding — a firm
 // decision): Pay ships DISABLED with the exact plain words

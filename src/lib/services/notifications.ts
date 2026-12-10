@@ -1,4 +1,4 @@
-// OneDocket client portal — in-app notifications (spec §9).
+// SecurCase client portal — in-app notifications (spec §9).
 // The Notification model already exists; this service adds the
 // writers. Every notification is created inline in the server action
 // that caused it — there is no background job.

@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Client detail: profile, conflict-check gate,
+// SecurCase Phase 4b — Client detail: profile, conflict-check gate,
 // contacts, and the client's matters.
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDateLong, orgTimezone, visibleMattersWhere } from "@/lib/access";
-import { Button, Callout, Card, EmptyState, Field, Input, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Callout, Card, EmptyState, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { addContactAction, clearConflictAction, deleteContactAction, runConflictCheckAction, updateClientAction } from "../actions";
@@ -45,19 +45,13 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>{client.name}</h1>
-          <p className="text-[#5b6577]">
-            {client.type === "business" ? "Business" : "Individual"} client · {client.email ?? "no email"} · {client.phone ?? "no phone"}
-          </p>
-        </div>
-        {client.conflictCheckStatus === "passed" && canWrite && (
+      <PageHeader title={<>{client.name}</>}
+        subtitle={<>{client.type === "business" ? "Business" : "Individual"} client · {client.email ?? "no email"} · {client.phone ?? "no phone"}</>}
+        actions={<>{client.conflictCheckStatus === "passed" && canWrite && (
           <Link href={`/app/matters/new?clientId=${client.id}`}>
             <Button>+ Open a matter</Button>
           </Link>
-        )}
-      </div>
+        )}</>} />
 
       {/* Portal account (self-registration build) */}
       <Card className="mb-6">

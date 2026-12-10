@@ -1,4 +1,4 @@
-// OneDocket Phase 4d (second half) — AI Assistant page.
+// SecurCase Phase 4d (second half) — AI Assistant page.
 //
 // Local deterministic engine only (always free): answers strictly from
 // the firm's own stored records, every factual claim cited; unknown →
@@ -17,7 +17,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { fmtDateLong, guardPage, orgTimezone, visibleMattersWhere } from "@/lib/access";
 import { hasPermission, PermissionDeniedError } from "@/lib/permissions";
-import { Button, Callout, Card, EmptyState, Field, Input, Pill, Textarea } from "@/components/ui/primitives";
+import {PageHeader,  Button, Callout, Card, EmptyState, Field, Input, Pill, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { latestAssistantEvent } from "@/lib/services/assistant";
@@ -113,13 +113,9 @@ export default async function AiAssistantPage({
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>AI Assistant</h1>
-        <p className="mt-1 text-[15px] text-[#5b6577]">
-          Answers from your firm's own records — never legal advice, never an invented fact. A lawyer confirms
-          everything before anything is filed, sent or acted on.
-        </p>
-      </div>
+      <PageHeader title="AI Assistant"
+        subtitle={<>Answers from your firm's own records — never legal advice, never an invented fact. A lawyer confirms
+          everything before anything is filed, sent or acted on.</>} />
 
       <Callout tone="info">
         <strong>What the assistant can and cannot do.</strong> It can: answer questions about a matter from its

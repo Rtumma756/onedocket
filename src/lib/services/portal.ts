@@ -1,4 +1,4 @@
-// OneDocket Phase 4e — Client portal service.
+// SecurCase Phase 4e — Client portal service.
 //
 // The portal is the ONLY way a client-role user reads firm data, and
 // every function here enforces separation at the DATA layer — never

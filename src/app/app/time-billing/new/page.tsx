@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Log time (manual entry). The same validations
+// SecurCase Phase 4b — Log time (manual entry). The same validations
 // as the timer apply (buildTimeEntry): billable lands as "Unbilled",
 // never "Invoiced"; a future date is refused; end must follow start.
 import Link from "next/link";
@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { CATEGORIES } from "@/lib/engines/finance";
-import { Button, Card, Field, Input } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Field, Input } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { createExpenseAction, createTimeEntryAction } from "../actions";
@@ -21,7 +21,7 @@ export default async function NewTimePage({ searchParams }: { searchParams: Prom
   if (!hasPermission(ctx.user.roles, "time", "write")) {
     return (
       <div>
-        <h1>Log time</h1>
+        <PageHeader title="Log time" />
         <Card><p>Your role does not allow logging time.</p></Card>
       </div>
     );
@@ -39,7 +39,7 @@ export default async function NewTimePage({ searchParams }: { searchParams: Prom
 
   return (
     <div>
-      <h1>Log time</h1>
+      <PageHeader title="Log time" />
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <h2>Time entry</h2>

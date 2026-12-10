@@ -1,4 +1,4 @@
-// OneDocket client portal — lawyer requests & actions (spec §6).
+// SecurCase client portal — lawyer requests & actions (spec §6).
 // New ClientRequest table (Task cannot carry a request). Two-step
 // close: client submits, lawyer completes — the client cannot
 // self-certify a requirement complete. Overdue is COMPUTED on read

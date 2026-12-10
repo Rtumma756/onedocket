@@ -1,4 +1,4 @@
-// OneDocket Phase 4e — shared portal UI bits.
+// SecurCase Phase 4e — shared portal UI bits.
 //
 // The portal is deliberately plain: one screen, one purpose, plain
 // words. Status is always a labelled pill, never colour alone.

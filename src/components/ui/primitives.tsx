@@ -1,4 +1,4 @@
-// OneDocket UI primitives — shadcn/ui-style, built on the design-system
+// SecurCase UI primitives — shadcn/ui-style, built on the design-system
 // tokens (DESIGN-SYSTEM.md §9). One button, one input, one card, one
 // table, one pill, one modal, one drawer, one toast. Every component
 // exists in default / hover / focus / disabled / loading / error / empty
@@ -21,7 +21,7 @@ export function Button({
   return (
     <button
       className={cn(
-        "inline-flex h-10 min-h-[44px] items-center justify-center gap-2 rounded-[6px] px-4 text-[15px] font-semibold transition-colors",
+        "inline-flex h-10 min-h-[44px] items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold transition-colors",
         "disabled:cursor-not-allowed disabled:opacity-50",
         "max-[599px]:min-h-[48px]",
         variant === "primary" && "bg-[#1d4ed8] text-white hover:bg-[#1e40af]",
@@ -93,7 +93,7 @@ export function Field({
 
 export function Card({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <div className={cn("rounded-[8px] border border-[#d9dee6] bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,.06),0_1px_3px_rgba(16,24,40,.08)] sm:p-6", className)}>
+    <div className={cn("rounded-[12px] border border-[#d9dee6] bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,.06),0_1px_3px_rgba(16,24,40,.08)] sm:p-6", className)}>
       {children}
     </div>
   );
@@ -137,8 +137,7 @@ export function Pill({ tone, children }: { tone: PillTone; children: ReactNode }
   );
 }
 
-export function EmptyState({ title, body, action }: { title: string; body: string; action?: ReactNode }) {
-  return (
+export function EmptyState({ title, body, action }: { title: string; body: string; action?: ReactNode }) {  return (
     <div className="rounded-[8px] border border-dashed border-[#d9dee6] bg-white px-6 py-8 text-center">
       <h3 className="text-[15px] font-semibold">{title}</h3>
       <p className="mx-auto mt-1 max-w-md text-[13px] text-[#5b6577]">{body}</p>
@@ -164,6 +163,35 @@ export function Callout({
       )}
     >
       {children}
+    </div>
+  );
+}
+
+// SecurCase screen template — one page header everywhere (W1/W3 pattern):
+// eyebrow, H1, plain-language subtitle, actions on the right. Every
+// internal and portal page renders its header through this component so
+// the header/sidebar/card/button system stays identical across screens.
+export function PageHeader({
+  eyebrow,
+  title,
+  subtitle,
+  actions,
+}: {
+  eyebrow?: string;
+  title: ReactNode;
+  subtitle?: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+      <div className="min-w-0">
+        {eyebrow && (
+          <p className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#1d4ed8]">{eyebrow}</p>
+        )}
+        <h1 className="mt-1">{title}</h1>
+        {subtitle && <p className="mt-1 max-w-[640px] text-[15px] text-[#5b6577]">{subtitle}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-3">{actions}</div>}
     </div>
   );
 }

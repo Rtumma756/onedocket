@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — server-action plumbing shared by the 4b pages.
+// SecurCase Phase 4b — server-action plumbing shared by the 4b pages.
 // Every mutation goes through a server action that:
 //   1. resolves the signed-in actor (requireSession — MFA gates apply),
 //   2. calls a service in src/lib/services (which enforces permissions,

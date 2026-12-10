@@ -1,4 +1,4 @@
-// OneDocket Phase 4e — My Documents. Every document the firm has
+// SecurCase Phase 4e — My Documents. Every document the firm has
 // shared with this client, across their own matters. The list comes
 // from the portal service (clientVisible=true only, on visible
 // matters) — an internal document can never appear here, and neither
@@ -8,7 +8,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
-import { Card, EmptyState, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listPortalDocuments, listPortalMatters, newPortalDocumentIds } from "@/lib/services/portal";
 import { PortalNote } from "@/components/portal";
@@ -28,10 +28,8 @@ async function MyDocumentsContent() {
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>My Documents</h1>
-        <p className="text-[#5b6577]">Documents your lawyer has shared with you.</p>
-      </div>
+      <PageHeader title="My Documents"
+        subtitle={<>Documents your lawyer has shared with you.</>} />
 
       {matters.length > 0 && (
         <Card className="mb-6">

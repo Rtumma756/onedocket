@@ -1,4 +1,4 @@
-// OneDocket client portal — self-registration (spec §2).
+// SecurCase client portal — self-registration (spec §2).
 //
 // Per-firm slug link /auth/register?firm=<slug>. Registration creates
 // User (pending, External Client) + Client (self_registered, userId)

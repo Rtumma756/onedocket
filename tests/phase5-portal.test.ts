@@ -1,4 +1,4 @@
-// OneDocket client portal — self-registration + case start tests
+// SecurCase client portal — self-registration + case start tests
 // (spec §12.2 / UAT §R–§X, §P, §N, §E legs as service checks).
 // Run against REAL local Postgres (TEST_DATABASE_URL, database
 // onedocket_test). Skipped when TEST_DATABASE_URL is not set.

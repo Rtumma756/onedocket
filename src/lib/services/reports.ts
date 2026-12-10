@@ -1,4 +1,4 @@
-// OneDocket Phase 4c — Reports service.
+// SecurCase Phase 4c — Reports service.
 //
 // Every figure is DERIVED from the same ledger the rest of the app
 // reads (time entries, invoices + items, payments, trust transactions)

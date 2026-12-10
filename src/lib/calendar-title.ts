@@ -1,4 +1,4 @@
-// OneDocket — calendar header titles (Dec 8, 2026 enhancement).
+// SecurCase — calendar header titles (Dec 8, 2026 enhancement).
 // Pure functions over wall dates (YYYY-MM-DD) in the organisation's
 // timezone. The title is computed SERVER-side in page.tsx from the
 // anchor wall date and passed to the client as a string — the client

@@ -1,10 +1,13 @@
 @import "tailwindcss";
 
-/* OneDocket design tokens — DESIGN-SYSTEM.md §6–§8.
+/* SecurCase design tokens — DESIGN-SYSTEM.md §6–§8.
    Navy #1b2a4a, accent #1d4ed8, neutrals, semantic status colours ALWAYS
    paired with text labels. Type scale: 15px body, H1 24px. Spacing: 4px
-   base unit, layout in multiples of 8. No gradients, glass effects, neon
-   or decorative shadows. */
+   base unit, layout in multiples of 8. Rounded cards (12px) and pill
+   buttons, per the SecurCase hero reference. The hero uses one light
+   blue/white gradient (the reference's background) — the only gradient
+   in the system; app screens stay flat. No glass effects, neon or
+   decorative shadows. */
 @theme {
   --color-navy: #1b2a4a;
   --color-accent: #1d4ed8;
@@ -40,8 +43,8 @@
   --text-micro: 12px;
   --text-stat: 28px;
 
-  --radius-card: 8px;
-  --radius-btn: 6px;
+  --radius-card: 12px;
+  --radius-btn: 999px;
   --radius-modal: 12px;
 
   --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.08);
@@ -162,5 +165,40 @@
     font-size: 12px;
     font-weight: 600;
     color: var(--color-ink-3);
+  }
+}
+
+/* SecurCase hero — light blue/white gradient background (reference),
+   floating feature cards, and the swoosh underline under "Simple.".
+   Motion is subtle and disabled for prefers-reduced-motion (above). */
+.sc-hero-bg {
+  background:
+    radial-gradient(720px 360px at 85% -10%, rgba(37, 99, 235, 0.14), transparent 60%),
+    radial-gradient(560px 320px at 0% 20%, rgba(29, 78, 216, 0.08), transparent 60%),
+    linear-gradient(180deg, #eef4ff 0%, #ffffff 55%, #f6f7f9 100%);
+}
+
+.sc-float {
+  animation: sc-float 5s ease-in-out infinite;
+}
+
+.sc-float-slow {
+  animation: sc-float 6.5s ease-in-out infinite;
+}
+
+@keyframes sc-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-float,
+  .sc-float-slow {
+    animation: none;
   }
 }

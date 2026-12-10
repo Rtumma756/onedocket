@@ -1,4 +1,4 @@
-// OneDocket permissions regression suite — the 8 user types, 4 levels,
+// SecurCase permissions regression suite — the 8 user types, 4 levels,
 // lawyer-only actions (incl. writeOff), least-privilege defaults, and
 // the matter/document/financial gates from
 // design-pack/MODULES-AND-PERMISSIONS.md, merged from the DocketCA and

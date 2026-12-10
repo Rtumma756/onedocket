@@ -5,6 +5,7 @@ import Link from "next/link";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { verifyEmail } from "@/lib/services/registration";
 import { Card, Button } from "@/components/ui/primitives";
+import { SecurCaseLogo } from "@/components/ui/logo";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +17,9 @@ export default async function VerifyPage({ searchParams }: { searchParams: Promi
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#f6f7f9] px-4">
       <div className="w-full max-w-[420px]">
+        <div className="mb-6 text-center">
+          <SecurCaseLogo className="justify-center" />
+        </div>
         <Card>
           <h1 className="text-[24px]">{result.ok ? "Email verified" : "That link didn't work"}</h1>
           <p className="mt-2 text-[15px] text-[#5b6577]">

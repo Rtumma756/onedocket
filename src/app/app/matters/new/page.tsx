@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — New matter, 3-step wizard (W4 pattern).
+// SecurCase Phase 4b — New matter, 3-step wizard (W4 pattern).
 // Step 1: pick the client (only clients whose conflict check passed
 // can open a matter — the gate). Step 2: matter details. Step 3:
 // review and create. Back preserves completed information (values ride
@@ -7,7 +7,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { createMatterAction } from "../actions";
@@ -43,7 +43,7 @@ export default async function NewMatterPage({
   if (!hasPermission(ctx.user.roles, "matters", "write")) {
     return (
       <div>
-        <h1>New matter</h1>
+        <PageHeader title="New matter" />
         <Card><p>Your role does not allow opening matters. Ask the Firm Owner or a lawyer.</p></Card>
       </div>
     );
@@ -61,7 +61,7 @@ export default async function NewMatterPage({
     const blocked = clients.filter((c) => c.conflictCheckStatus !== "passed");
     return (
       <div>
-        <h1>Open a new matter</h1>
+        <PageHeader title="Open a new matter" />
         <Stepper step={1} />
         {passed.length === 0 ? (
           <Card>
@@ -107,7 +107,7 @@ export default async function NewMatterPage({
   if (!client) {
     return (
       <div>
-        <h1>Open a new matter</h1>
+        <PageHeader title="Open a new matter" />
         <Stepper step={step} />
         <Card><p>Choose a client first.</p><div className="mt-4"><Link href="/app/matters/new"><Button variant="secondary">← Back to step 1</Button></Link></div></Card>
       </div>
@@ -116,7 +116,7 @@ export default async function NewMatterPage({
   if (client.conflictCheckStatus !== "passed") {
     return (
       <div>
-        <h1>Open a new matter</h1>
+        <PageHeader title="Open a new matter" />
         <Stepper step={step} />
         <Callout tone="amber">
           <strong>The conflict check for {client.name} has not passed.</strong> No matter can open until it does —{" "}
@@ -135,7 +135,7 @@ export default async function NewMatterPage({
   if (step === 2) {
     return (
       <div>
-        <h1>Open a new matter</h1>
+        <PageHeader title="Open a new matter" />
         <Stepper step={2} />
         <p className="mb-4 text-[#5b6577]">Client: <strong className="text-[#1a2233]">{client.name}</strong> · conflict check passed.</p>
         <Card className="max-w-xl">
@@ -232,7 +232,7 @@ export default async function NewMatterPage({
   ];
   return (
     <div>
-      <h1>Open a new matter</h1>
+      <PageHeader title="Open a new matter" />
       <Stepper step={3} />
       <Card className="max-w-xl">
         <h2>Review before creating</h2>

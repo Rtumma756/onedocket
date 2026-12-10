@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Button, Card, Field, Input, Textarea, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Field, Input, Textarea, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { getMyIntake, getFirmIntake, clientStageLabel, formatIntakeParties, formatIntakeKeyDates } from "@/lib/services/intake";
@@ -40,10 +40,8 @@ export default async function IntakeDetailPage({ params }: { params: Promise<{ i
     const engagementAccepted = ["engagement", "retainer", "matter_created"].includes(intake.status);
     return (
       <div>
-        <div className="mb-3">
-          <h1>{intake.title}</h1>
-          <p className="text-[#5b6577]">{intake.classification ?? ""} · Submitted {intake.submittedAt ? fmtDateLong(intake.submittedAt) : "—"}</p>
-        </div>
+        <PageHeader title={<>{intake.title}</>}
+          subtitle={<>{intake.classification ?? ""} · Submitted {intake.submittedAt ? fmtDateLong(intake.submittedAt) : "—"}</>} />
         <Card className="mb-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2>Your request</h2><IntakeStagePill stage={intake.status} />
@@ -139,10 +137,8 @@ export default async function IntakeDetailPage({ params }: { params: Promise<{ i
   const engagementAccepted = ["engagement", "retainer", "matter_created"].includes(intake.status);
   return (
     <div>
-      <div className="mb-3">
-        <h1>{intake.title}</h1>
-        <p className="text-[#5b6577]">{intake.client.name} · {intake.user.email} · {intake.classification ?? ""}</p>
-      </div>
+      <PageHeader title={<>{intake.title}</>}
+        subtitle={<>{intake.client.name} · {intake.user.email} · {intake.classification ?? ""}</>} />
       <Card className="mb-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2>Request</h2><Pill tone="info">{intake.status} (internal)</Pill>

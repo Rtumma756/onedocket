@@ -1,4 +1,4 @@
-// OneDocket Phase 4b integration tests — run against REAL local
+// SecurCase Phase 4b integration tests — run against REAL local
 // Postgres (TEST_DATABASE_URL, database onedocket_test). Skipped when
 // TEST_DATABASE_URL is not set.
 //
@@ -179,7 +179,7 @@ describe.skipIf(!TEST_DB)("phase 4b — matters, clients, docket, documents, tas
     const client = await createClient(db!, owner, { type: "individual", name: "Vikram Rao" });
     await runConflictCheck(db!, owner, client.id);
     const matter = await createMatter(db!, owner, { clientId: client.id, title: "Rao v. Joshi", responsibleLawyerId: lawyer.userId });
-    const bytes = Buffer.from("OneDocket test document — statement of claim.", "utf8");
+    const bytes = Buffer.from("SecurCase test document — statement of claim.", "utf8");
     const { documentId } = await uploadDocument(db!, owner, {
       matterId: matter.id, name: "Statement of Claim.pdf", folder: "Pleadings",
       classification: "Pleading", clientVisible: true, bytes, mimeType: "application/pdf",

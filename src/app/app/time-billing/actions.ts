@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Time & Billing: server actions.
+// SecurCase Phase 4b — Time & Billing: server actions.
 "use server";
 
 import { revalidatePath } from "next/cache";

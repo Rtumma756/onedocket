@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Document detail: versions (immutable, hashed),
+// SecurCase Phase 4b — Document detail: versions (immutable, hashed),
 // classification & client sharing (G4), evidence indexing, download.
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDateLong, matterAccessOrNull, orgTimezone } from "@/lib/access";
-import { Button, Callout, Card, Field, Input, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Callout, Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { addEvidenceAction, classifyDocumentAction, setClientVisibleAction } from "../actions";
@@ -42,18 +42,20 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>{doc.name}</h1>
-          <p className="text-[#5b6577]">
+      <PageHeader
+        title={<>{doc.name}</>}
+        subtitle={
+          <>
             <Link href={`/app/matters/${doc.matter.id}`}>{doc.matter.reference} — {doc.matter.title}</Link> · {doc.folder} ·{" "}
             {doc.classification ?? "Unclassified"} · Uploaded by {doc.uploadedBy?.name ?? "—"}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          {internal ? <Pill tone="info">Internal only — never client-visible</Pill> : doc.clientVisible ? <Pill tone="green">Shared with client</Pill> : <Pill tone="info">Internal only</Pill>}
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            {internal ? <Pill tone="info">Internal only — never client-visible</Pill> : doc.clientVisible ? <Pill tone="green">Shared with client</Pill> : <Pill tone="info">Internal only</Pill>}
+          </>
+        }
+      />
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Versions — immutable, hashed. */}

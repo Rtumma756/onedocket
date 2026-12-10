@@ -1,9 +1,9 @@
-// OneDocket Phase 4b — Clients list (W2 table pattern, P4 search).
+// SecurCase Phase 4b — Clients list (W2 table pattern, P4 search).
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { fmtDateLong, guardPage, orgTimezone } from "@/lib/access";
 
@@ -36,20 +36,14 @@ async function ClientsPageContent({ searchParams }: { searchParams: Promise<{ q?
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>Clients</h1>
-          <p className="text-[#5b6577]">
-            {clients.length} client{clients.length === 1 ? "" : "s"} · Every new matter starts here — the conflict
-            check must pass before a matter opens.
-          </p>
-        </div>
-        {canWrite && (
+      <PageHeader title="Clients"
+        subtitle={<>{clients.length} client{clients.length === 1 ? "" : "s"} · Every new matter starts here — the conflict
+            check must pass before a matter opens.</>}
+        actions={<>{canWrite && (
           <Link href="/app/clients/new">
             <Button>+ New client</Button>
           </Link>
-        )}
-      </div>
+        )}</>} />
 
       <form method="get" className="mb-4 flex gap-2">
         <input

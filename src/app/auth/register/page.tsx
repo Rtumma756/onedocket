@@ -1,4 +1,4 @@
-// OneDocket — client self-registration (spec §2). 3 steps, per-firm
+// SecurCase — client self-registration (spec §2). 3 steps, per-firm
 // slug link /auth/register?firm=<slug>. Unknown/missing slug → the
 // plain invalid-link page (no firm names). Submit shows the SAME
 // "registration received" screen whether an account was created or
@@ -6,6 +6,7 @@
 "use client";
 
 import { Suspense, useEffect, useState, type FormEvent } from "react";
+import { SecurCaseLogo } from "@/components/ui/logo";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Button, Card, Field, Input, Textarea } from "@/components/ui/primitives";
@@ -127,13 +128,11 @@ function RegisterForm() {
     <div className="flex min-h-screen items-center justify-center bg-[#f6f7f9] px-4">
       <div className="w-full max-w-[420px]">
         <div className="mb-6 text-center">
-          <Link href="/" className="text-[20px] font-bold text-[#1b2a4a] hover:no-underline">
-            One<span className="text-[#1d4ed8]">Docket</span>
-          </Link>
+          <SecurCaseLogo className="justify-center" />
           <p className="mt-1 text-[13px] text-[#5b6577]">Register with the firm — step {step} of 3</p>
         </div>
         <Card>
-          <h1 className="text-[24px]">Register for OneDocket</h1>
+          <h1 className="text-[24px]">Register for SecurCase</h1>
           <form onSubmit={onSubmit} noValidate>
             {step === 1 && (
               <>

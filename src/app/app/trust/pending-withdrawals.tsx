@@ -1,4 +1,4 @@
-// OneDocket Phase 4c fix round — pending-withdrawals queue (client).
+// SecurCase Phase 4c fix round — pending-withdrawals queue (client).
 //
 // BUG-1: the Approve/Decline success message rendered inside the
 // ActionForm, but the form unmounted with its queue item the moment

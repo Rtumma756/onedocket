@@ -1,4 +1,4 @@
-// OneDocket client portal — lawyer–client inbox (spec §4).
+// SecurCase client portal — lawyer–client inbox (spec §4).
 // Reuses Communication (channel "portal message", audience "client").
 // Status flow draft → approved → sent; a message is visible to the
 // client only when status = "sent" AND audience = "client".

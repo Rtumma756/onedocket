@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
 import { Avatar } from "@/components/ui/avatar";
-import { Button, Card, Field, Input, Textarea, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Field, Input, Textarea, Pill } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { getThread } from "@/lib/services/messages";
@@ -34,10 +34,8 @@ export default async function ThreadPage({ params }: { params: Promise<{ matterI
   const canRequest = !isClient && hasPermission(ctx.user.roles, "requests", "write");
   return (
     <div>
-      <div className="mb-3">
-        <h1>{thread.matter.title}</h1>
-        <p className="text-[#5b6577]"><span className="font-mono text-[13px]">{thread.matter.reference}</span>{thread.matter.status === "closed" ? " · Closed — read-only" : ""}</p>
-      </div>
+      <PageHeader title={<>{thread.matter.title}</>}
+        subtitle={<><span className="font-mono text-[13px]">{thread.matter.reference}</span>{thread.matter.status === "closed" ? " · Closed — read-only" : ""}</>} />
       <p className="mb-3 text-[13px] text-[#5b6577]">This message is information about the case, not legal advice.</p>
       <Card className="mb-6">
         {thread.messages.length === 0 ? (

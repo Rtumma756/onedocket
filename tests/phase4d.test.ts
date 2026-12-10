@@ -1,4 +1,4 @@
-// OneDocket Phase 4d integration tests — Advanced Docketing Calendar.
+// SecurCase Phase 4d integration tests — Advanced Docketing Calendar.
 // Pure helpers (duration, timezone/DST, working hours, recurrence) run
 // without a database; the service tests run against REAL local
 // Postgres (TEST_DATABASE_URL, database onedocket_test) and build their
@@ -57,8 +57,16 @@ function wallParts(d: Date): { date: string; time: string } {
 }
 
 function at(daysFromNow: number, time: string): { date: string; time: string } {
-  const d = new Date(Date.now() + daysFromNow * 86_400_000);
-  return { date: utcToWallDate(d, TZ), time };
+  // Anchor on the NEXT Monday (today if today is Monday) so every
+  // offset lands on a weekday: the acceptance tests assume timed blocks
+  // fall inside Mon–Fri working hours — the outside-hours gate rejects
+  // weekend blocks. Today-relative offsets broke that whenever the run
+  // day made at(2) a Saturday (Thu Dec 10, 2026: at(2) = Sat Dec 12).
+  // at(7)/at(9) stay the Mon→Wed 3-day trial the comment promises.
+  const todayWall = utcToWallDate(new Date(), TZ);
+  const base = new Date(`${todayWall}T12:00:00Z`);
+  base.setUTCDate(base.getUTCDate() + ((8 - base.getUTCDay()) % 7) + daysFromNow);
+  return { date: base.toISOString().slice(0, 10), time };
 }
 
 describe("phase 4d — pure helpers (no database)", () => {

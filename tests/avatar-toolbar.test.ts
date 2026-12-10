@@ -1,4 +1,4 @@
-// OneDocket declutter fix round (Dec 7, 2026) — avatars + Matters
+// SecurCase declutter fix round (Dec 7, 2026) — avatars + Matters
 // "Added" column + responsible-lawyer filter. Runs against REAL local
 // Postgres (TEST_DATABASE_URL). Skipped when it is not set.
 //

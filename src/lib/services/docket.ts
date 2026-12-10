@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Docketing & calendar service.
+// SecurCase Phase 4b — Docketing & calendar service.
 // Gate G3: a lawyer must confirm before a consequential deadline
 // activates. Every user-created entry starts "suggested"; it moves to
 // "pending-confirmation" when submitted, to "confirmed" only by a

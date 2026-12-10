@@ -1,9 +1,9 @@
-// OneDocket Phase 4b — New task.
+// SecurCase Phase 4b — New task.
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { Button, Card, Field, Input } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Field, Input } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { createTaskAction } from "../actions";
@@ -17,7 +17,7 @@ export default async function NewTaskPage({ searchParams }: { searchParams: Prom
   if (!hasPermission(ctx.user.roles, "docket", "write")) {
     return (
       <div>
-        <h1>New task</h1>
+        <PageHeader title="New task" />
         <Card><p>Your role does not allow adding tasks.</p></Card>
       </div>
     );
@@ -30,7 +30,7 @@ export default async function NewTaskPage({ searchParams }: { searchParams: Prom
 
   return (
     <div>
-      <h1>New task</h1>
+      <PageHeader title="New task" />
       <Card className="max-w-xl">
         <ActionForm action={createTaskAction} submitLabel="Add task">
           <Field label="What needs doing" htmlFor="title">

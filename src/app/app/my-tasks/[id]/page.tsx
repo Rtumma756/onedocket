@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
-import { Card, Field, Input, Textarea } from "@/components/ui/primitives";
+import {PageHeader,  Card, Field, Input, Textarea } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { getMyRequest, getFirmRequest } from "@/lib/services/requests";
@@ -25,10 +25,8 @@ export default async function RequestDetailPage({ params }: { params: Promise<{ 
   const response = (req.response ?? {}) as Record<string, unknown>;
   return (
     <div>
-      <div className="mb-3">
-        <h1>{req.title}</h1>
-        <p className="text-[#5b6577]">{req.matterTitle} · <span className="font-mono text-[13px]">{req.matterReference}</span>{req.dueAt ? ` · Due ${fmtDateLong(req.dueAt)}` : ""}</p>
-      </div>
+      <PageHeader title={<>{req.title}</>}
+        subtitle={<>{req.matterTitle} · <span className="font-mono text-[13px]">{req.matterReference}</span>{req.dueAt ? ` · Due ${fmtDateLong(req.dueAt)}` : ""}</>} />
       <Card className="mb-6">
         <div className="flex flex-wrap items-center justify-between gap-2"><h2>What we need</h2><RequestStatusPill status={req.status} overdue={req.overdue} /></div>
         <p className="mt-2 text-[15px]">{req.instructions}</p>

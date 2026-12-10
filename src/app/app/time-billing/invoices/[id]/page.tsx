@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Invoice detail: items (the total is derived),
+// SecurCase Phase 4b — Invoice detail: items (the total is derived),
 // issue (audited approval action), payments, AR.
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -7,7 +7,7 @@ import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDateLong, guardPage, matterAccessOrNull, orgTimezone } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Button, Card, Field, Input, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { issueInvoiceAction, recordPaymentAction } from "../../actions";
@@ -45,18 +45,12 @@ async function InvoiceDetailPageContent({ params }: { params: Promise<{ id: stri
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>Invoice {invoice.number}</h1>
-          <p className="text-[#5b6577]">
-            <Link href={`/app/matters/${invoice.matter.id}`}>{invoice.matter.reference} — {invoice.matter.title}</Link> ·{" "}
-            {client?.name ?? "—"} · Due {fmtDateLong(invoice.dueAt)}
-          </p>
-        </div>
-        <Pill tone={invoice.status === "Paid" ? "green" : invoice.status === "Sent" ? "amber" : "info"}>
+      <PageHeader title={<>Invoice {invoice.number}</>}
+        subtitle={<><Link href={`/app/matters/${invoice.matter.id}`}>{invoice.matter.reference} — {invoice.matter.title}</Link> ·{" "}
+            {client?.name ?? "—"} · Due {fmtDateLong(invoice.dueAt)}</>}
+        actions={<><Pill tone={invoice.status === "Paid" ? "green" : invoice.status === "Sent" ? "amber" : "info"}>
           {invoice.status === "draft" ? "Draft — not issued" : invoice.status}
-        </Pill>
-      </div>
+        </Pill></>} />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-3">
         <Card><div className="text-[28px] font-bold">{fmtMoneyWhole(total)}</div><div className="text-[13px] text-[#5b6577]">Total — derived from {invoice.items.length} item{invoice.items.length === 1 ? "" : "s"}</div></Card>

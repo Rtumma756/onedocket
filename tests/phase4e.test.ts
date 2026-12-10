@@ -1,4 +1,4 @@
-// OneDocket Phase 4e integration tests — client portal isolation,
+// SecurCase Phase 4e integration tests — client portal isolation,
 // run against REAL local Postgres (TEST_DATABASE_URL, database
 // onedocket_test). Skipped when TEST_DATABASE_URL is not set.
 //

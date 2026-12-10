@@ -1,4 +1,4 @@
-// OneDocket engine regression suite — ported from the DocketCA and
+// SecurCase engine regression suite — ported from the DocketCA and
 // EasyLaw source suites (docketca/tests/regression.mjs,
 // easylaw/tests/regression.mjs) and re-run against the MERGED engine
 // (src/lib/engines/rules.ts + finance.ts) and the canonical seed

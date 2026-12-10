@@ -1,4 +1,4 @@
-// OneDocket Phase 4b fix round 2 — BUG 8 regression tests (real Postgres,
+// SecurCase Phase 4b fix round 2 — BUG 8 regression tests (real Postgres,
 // TEST_DATABASE_URL, database onedocket_test). Skipped when
 // TEST_DATABASE_URL is not set.
 //

@@ -1,4 +1,4 @@
-// OneDocket Phase 4e — My Cases. The client's own matters, in plain
+// SecurCase Phase 4e — My Cases. The client's own matters, in plain
 // language: status, stage, progress, the next shared date, and the
 // retainer balance. Nothing else — no budgets, no time entries, no
 // internal notes, no other client's matters. P5 list pattern: count
@@ -8,7 +8,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Card, EmptyState } from "@/components/ui/primitives";
+import {PageHeader,  Card, EmptyState } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listPortalMatters, getPortalDashboard } from "@/lib/services/portal";
 import { MatterStatusPill, PortalNote, ProgressBar, IntakeStagePill } from "@/components/portal";
@@ -25,10 +25,8 @@ async function MyCasesContent() {
     const mailConnected = await mailProviderConnected(getDb(), actor.organizationId);
     return (
       <div>
-        <div className="mb-3">
-          <h1>My Cases</h1>
-          <p className="text-[#5b6577]">Your registration is received — the firm is reviewing it.</p>
-        </div>
+        <PageHeader title="My Cases"
+          subtitle={<>Your registration is received — the firm is reviewing it.</>} />
         {!dashboard.emailVerified && !mailConnected && (
           <Card className="mb-6">
             <p className="text-[15px]">Email verification isn&apos;t set up yet — the firm will confirm your identity when it reviews your case.</p>
@@ -62,10 +60,8 @@ async function MyCasesContent() {
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>My Cases</h1>
-        <p className="text-[#5b6577]">Your cases with Harbour Law LLP, in plain language.</p>
-      </div>
+      <PageHeader title="My Cases"
+        subtitle={<>Your cases with Harbour Law LLP, in plain language.</>} />
 
       {matters.length === 0 ? (
         <EmptyState

@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Matter detail (W3 pattern): header card, the
+// SecurCase Phase 4b — Matter detail (W3 pattern): header card, the
 // four figures that matter, then the matter's docket, tasks, documents,
 // time, participants, notes & activity — all from the one record.
 import Link from "next/link";

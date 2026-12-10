@@ -1,4 +1,4 @@
-// OneDocket Phase 4e — Appointments. The client's upcoming dates in
+// SecurCase Phase 4e — Appointments. The client's upcoming dates in
 // one list: deadlines the firm has shared, plus court dates and
 // meetings. Internal work blocks never appear (the service only
 // returns court/meeting activities), and neither do other clients'
@@ -6,7 +6,7 @@
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
-import { Card, EmptyState, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listPortalAppointments } from "@/lib/services/portal";
 import { DocketStatusPill, PortalNote, formatActivityTime } from "@/components/portal";
@@ -28,10 +28,8 @@ async function AppointmentsContent() {
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>Appointments</h1>
-        <p className="text-[#5b6577]">Your court dates, meetings and shared deadlines.</p>
-      </div>
+      <PageHeader title="Appointments"
+        subtitle={<>Your court dates, meetings and shared deadlines.</>} />
 
       {appointments.length === 0 ? (
         <EmptyState

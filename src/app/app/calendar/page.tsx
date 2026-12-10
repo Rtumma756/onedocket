@@ -1,4 +1,4 @@
-// OneDocket Phase 4d — Calendar: interactive time grid over the
+// SecurCase Phase 4d — Calendar: interactive time grid over the
 // firm's scheduled activities (CalendarActivity) plus its deadlines
 // (DocketEntry, amber — draggable under Gate G3 with a preview + lawyer
 // re-confirmation) and court events. Day / Work week /
@@ -23,6 +23,7 @@ import { listLoggedEntriesForActivities } from "@/lib/services/billing";
 import { formatCalendarTitle, formatDayTitle, weekRangeFor, workWeekRangeFor } from "@/lib/calendar-title";
 import { wallDateStartToUtc } from "@/lib/timezone";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
+import { PageHeader } from "@/components/ui/primitives";
 import CalendarClient, { type CalendarEventInput } from "./CalendarClient";
 import type { View } from "react-big-calendar";
 
@@ -234,15 +235,17 @@ export default async function CalendarPage({
 
   return (
     <div>
-      <div className="mb-4">
-        <h1>Calendar</h1>
-        <p className="text-[17px] font-semibold text-[#1a2233]">{dateTitle}</p>
-        <p className="text-[13px] text-[#5b6577]">
-          {activities.length} scheduled {activities.length === 1 ? "activity" : "activities"} ·{" "}
-          {entries.length} {entries.length === 1 ? "deadline" : "deadlines"} · {courtEvents.length} court{" "}
-          {courtEvents.length === 1 ? "event" : "events"}
-        </p>
-      </div>
+      <PageHeader
+        title="Calendar"
+        subtitle={
+          <>
+            <span className="block text-[17px] font-semibold text-[#1a2233]">{dateTitle}</span>
+            {activities.length} scheduled {activities.length === 1 ? "activity" : "activities"} ·{" "}
+            {entries.length} {entries.length === 1 ? "deadline" : "deadlines"} · {courtEvents.length} court{" "}
+            {courtEvents.length === 1 ? "event" : "events"}
+          </>
+        }
+      />
       <CalendarClient
         events={events}
         matters={matters}

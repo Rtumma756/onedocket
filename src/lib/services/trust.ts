@@ -1,4 +1,4 @@
-// OneDocket Phase 4c — Trust & Retainers service.
+// SecurCase Phase 4c — Trust & Retainers service.
 //
 // Balances are DERIVED ONLY from TrustTransaction rows (engine
 // retainerSummary) — there is no stored balance on TrustAccount or

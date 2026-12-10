@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — shared server-side access helpers for the 4b
+// SecurCase Phase 4b — shared server-side access helpers for the 4b
 // modules (Matters, Clients, Docket, Documents, Tasks, Time & Billing).
 //
 // Every page and server action in 4b goes through here:

@@ -1,4 +1,4 @@
-// OneDocket Phase 4d — Advanced Docketing Calendar (client).
+// SecurCase Phase 4d — Advanced Docketing Calendar (client).
 // react-big-calendar (MIT) time grid: Day / Work week / Week / Month,
 // click-to-schedule + drag-to-select, drag-to-move + resize (desktop
 // only), category-coloured blocks, deadlines in amber — draggable under

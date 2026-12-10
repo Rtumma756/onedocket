@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Card } from "@/components/ui/primitives";
+import {PageHeader,  Card } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listPortalInvoices } from "@/lib/services/portal";
 import { stripeConnected, PAY_DISABLED_MESSAGE } from "@/lib/services/payments";
@@ -25,7 +25,8 @@ export default async function PayInvoicePage({ params }: { params: Promise<{ inv
   if (!invoice) notFound();
   return (
     <div>
-      <div className="mb-3"><h1>Pay {invoice.number}</h1><p className="text-[#5b6577]">{invoice.matterTitle} · <span className="font-mono text-[13px]">{invoice.matterReference}</span></p></div>
+      <PageHeader title={<>Pay {invoice.number}</>}
+        subtitle={<>{invoice.matterTitle} · <span className="font-mono text-[13px]">{invoice.matterReference}</span></>} />
       <Card>
         <p className="text-[15px]">Total: {fmtMoneyWhole(invoice.total)} · Paid: {fmtMoneyWhole(invoice.paid)} · Outstanding: <strong>{fmtMoneyWhole(invoice.outstanding)}</strong></p>
         {invoice.dueAt && <p className="text-[15px] text-[#5b6577]">Due {fmtDateLong(invoice.dueAt)}</p>}
@@ -34,7 +35,7 @@ export default async function PayInvoicePage({ params }: { params: Promise<{ inv
         ) : invoice.outstanding <= 0 ? (
           <p className="mt-4 text-[15px]">This invoice is paid in full.</p>
         ) : (
-          <p className="mt-4 text-[15px]">Online payment is connected. You will be taken to our secure payment page. OneDocket never sees or stores your card details.</p>
+          <p className="mt-4 text-[15px]">Online payment is connected. You will be taken to our secure payment page. SecurCase never sees or stores your card details.</p>
         )}
         <p className="mt-4 text-[13px] text-[#5b6577]"><Link href="/app/billing">← Back to Billing</Link></p>
       </Card>

@@ -1,4 +1,4 @@
-// OneDocket — portal route allowlists (pure, no Next.js imports, so
+// SecurCase — portal route allowlists (pure, no Next.js imports, so
 // the rules are unit-testable). The proxy (src/proxy.ts) enforces
 // them; the pages enforce their own service-level gates as well.
 //

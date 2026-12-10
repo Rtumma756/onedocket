@@ -521,14 +521,14 @@ export function buildCanonicalSeed(): CanonicalSeed {
       id: seedUuid("doc-chen-claim"), matterId: seedUuid("m-chen"),
       name: "Statement of Claim — Chen v. Northview Holdings.txt", folder: "Pleadings",
       classification: "Pleading", clientVisible: true,
-      content: "Statement of Claim — Chen v. Northview Holdings (demo document).\nFiled in the Ontario Superior Court of Justice, file CV-26-00147.\nThis is demo content for the OneDocket client portal.",
+      content: "Statement of Claim — Chen v. Northview Holdings (demo document).\nFiled in the Ontario Superior Court of Justice, file CV-26-00147.\nThis is demo content for the SecurCase client portal.",
       mimeType: "text/plain",
     },
     {
       id: seedUuid("doc-chen-engagement"), matterId: seedUuid("m-chen"),
       name: "Engagement Letter — Chen.txt", folder: "Correspondence",
       classification: "Agreement", clientVisible: true,
-      content: "Engagement Letter — Mei Chen (demo document).\nHarbour Law LLP acts for Mei Chen in Chen v. Northview Holdings.\nThis is demo content for the OneDocket client portal.",
+      content: "Engagement Letter — Mei Chen (demo document).\nHarbour Law LLP acts for Mei Chen in Chen v. Northview Holdings.\nThis is demo content for the SecurCase client portal.",
       mimeType: "text/plain",
     },
     {
@@ -549,7 +549,7 @@ export function buildCanonicalSeed(): CanonicalSeed {
       id: seedUuid("doc-singh-claim"), matterId: seedUuid("m-singh"),
       name: "Statement of Claim — Singh v. Maple Developments.txt", folder: "Pleadings",
       classification: "Pleading", clientVisible: true,
-      content: "Statement of Claim — Singh v. Maple Developments (demo document).\nFiled in the Ontario Superior Court of Justice.\nThis is demo content for the OneDocket client portal.",
+      content: "Statement of Claim — Singh v. Maple Developments (demo document).\nFiled in the Ontario Superior Court of Justice.\nThis is demo content for the SecurCase client portal.",
       mimeType: "text/plain",
     },
   ];

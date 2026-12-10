@@ -7,7 +7,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Card } from "@/components/ui/primitives";
+import {PageHeader,  Card } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { getPortalPaymentForClient } from "@/lib/services/payments";
 import { PortalNote } from "@/components/portal";
@@ -22,7 +22,7 @@ export default async function PaySuccessPage({ searchParams }: { searchParams: P
   const row = payment ? await getPortalPaymentForClient(getDb(), actor, payment) : null;
   return (
     <div>
-      <div className="mb-3"><h1>Payment</h1></div>
+      <PageHeader title="Payment" />
       <Card>
         {!row ? (
           <p className="text-[15px]">We couldn&apos;t find that payment. Check Billing for the latest state.</p>

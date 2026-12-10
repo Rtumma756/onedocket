@@ -1,4 +1,4 @@
-// OneDocket Phase 4d (second half) — AI Assistant service.
+// SecurCase Phase 4d (second half) — AI Assistant service.
 //
 // The assistant sees exactly what the viewer can see
 // (visibleMattersWhere / matterAccessFor). An invisible matter is

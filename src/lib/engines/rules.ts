@@ -1,4 +1,4 @@
-// OneDocket deadline engine — ported from DocketCA rules.js (454 lines) /
+// SecurCase deadline engine — ported from DocketCA rules.js (454 lines) /
 // EasyLaw rules.js (447 lines). The two copies were near-identical; the
 // only known diff was DocketCA's localStamp() (Dec 5 local-time fix), which
 // the EasyLaw copy predated. This merged copy is the DocketCA text with

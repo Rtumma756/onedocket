@@ -1,11 +1,11 @@
-// OneDocket Phase 4b — New deadline: rule-calculated (the engine
+// SecurCase Phase 4b — New deadline: rule-calculated (the engine
 // computes the date and records the counting) or manual.
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { RULE_SETS, isLitigationClassification } from "@/lib/engines/rules";
-import { Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { createManualEntryAction, createRuleEntryAction } from "../actions";
@@ -20,7 +20,7 @@ export default async function NewDocketPage({ searchParams }: { searchParams: Pr
   if (!hasPermission(ctx.user.roles, "docket", "write")) {
     return (
       <div>
-        <h1>Add a deadline</h1>
+        <PageHeader title="Add a deadline" />
         <Card><p>Your role does not allow adding deadlines.</p></Card>
       </div>
     );
@@ -42,7 +42,7 @@ export default async function NewDocketPage({ searchParams }: { searchParams: Pr
 
   return (
     <div>
-      <h1>Add a deadline</h1>
+      <PageHeader title="Add a deadline" />
       <p className="mb-4 text-[#5b6577]">
         Every new deadline starts as <strong>suggested</strong> — a lawyer must confirm it before it becomes
         consequential (Gate G3).

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// OneDocket avatar fallback — component-level checks (Dec 7, 2026;
+// SecurCase avatar fallback — component-level checks (Dec 7, 2026;
 // reworked in the avatarUrl recovery round: avatars are computed from
 // the name, never stored, so there is no avatarUrl prop at all).
 // Renders the real <Avatar> in jsdom and drives the <img> error path:

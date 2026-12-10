@@ -5,7 +5,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
-import { Card, EmptyState } from "@/components/ui/primitives";
+import {PageHeader,  Card, EmptyState } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listMyRequests, listFirmRequests } from "@/lib/services/requests";
 import { PortalNote, RequestStatusPill } from "@/components/portal";
@@ -20,7 +20,8 @@ async function MyTasksContent() {
   const requests = isClient ? await listMyRequests(getDb(), actor) : await listFirmRequests(getDb(), actor);
   return (
     <div>
-      <div className="mb-3"><h1>Tasks &amp; Requests</h1><p className="text-[#5b6577]">{isClient ? "Things your lawyer needs from you." : "Requirements sent to clients."}</p></div>
+      <PageHeader title="Tasks &amp; Requests"
+        subtitle={<>{isClient ? "Things your lawyer needs from you." : "Requirements sent to clients."}</>} />
       {requests.length === 0 ? (
         <EmptyState title="Nothing needed right now" body={isClient ? "When your lawyer needs something from you, it appears here with a due date." : "No requests yet."} />
       ) : (

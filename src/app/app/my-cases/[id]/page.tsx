@@ -1,4 +1,4 @@
-// OneDocket Phase 4e — My Case detail. One case, everything the
+// SecurCase Phase 4e — My Case detail. One case, everything the
 // client may see about it: status and progress, the dates the firm
 // has shared, the documents the firm has shared, the retainer
 // balance, and the issued invoices. Never shown: internal notes,

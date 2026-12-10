@@ -1,4 +1,4 @@
-// OneDocket Avatar — client component (needs onError state).
+// SecurCase Avatar — client component (needs onError state).
 //
 // Rendering order, never a blank circle:
 //   1. The free DiceBear illustrated avatar, seeded by the person's

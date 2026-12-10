@@ -1,4 +1,4 @@
-// OneDocket database integration tests — run against REAL local
+// SecurCase database integration tests — run against REAL local
 // Postgres (TEST_DATABASE_URL, database onedocket_test). Skipped when
 // TEST_DATABASE_URL is not set, so `npm test` still passes on a machine
 // without a database — but the 4a gate requires this file to run green

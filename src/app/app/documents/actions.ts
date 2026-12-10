@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Documents: server actions.
+// SecurCase Phase 4b — Documents: server actions.
 "use server";
 
 import { revalidatePath } from "next/cache";

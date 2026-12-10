@@ -1,4 +1,4 @@
-// OneDocket Phase 4e — Billing & Payments. The client's own issued
+// SecurCase Phase 4e — Billing & Payments. The client's own issued
 // invoices (Sent / Paid only — drafts are internal and never listed)
 // with totals derived from their items, what has been paid, and what
 // is outstanding. The portal takes no payments: a client action never
@@ -9,7 +9,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Card, EmptyState, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listPortalInvoices } from "@/lib/services/portal";
 import { stripeConnected, PAY_DISABLED_MESSAGE } from "@/lib/services/payments";
@@ -26,10 +26,8 @@ async function BillingContent() {
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>Billing &amp; Payments</h1>
-        <p className="text-[#5b6577]">Your invoices and payments.</p>
-      </div>
+      <PageHeader title="Billing &amp; Payments"
+        subtitle={<>Your invoices and payments.</>} />
 
       {invoices.length === 0 ? (
         <EmptyState

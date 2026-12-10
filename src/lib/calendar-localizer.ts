@@ -1,4 +1,4 @@
-// OneDocket Phase 4d — react-big-calendar localizer with org-zone
+// SecurCase Phase 4d — react-big-calendar localizer with org-zone
 // arithmetic (BUG-1, then BUG-1R).
 //
 // RBC's default date-fns localizer does all of its date arithmetic in

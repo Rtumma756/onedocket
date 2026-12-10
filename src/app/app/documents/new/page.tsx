@@ -1,11 +1,11 @@
-// OneDocket Phase 4b — Upload a document (new document or a new
+// SecurCase Phase 4b — Upload a document (new document or a new
 // version of an existing one). Files are stored in Postgres (bytea),
 // 10 MB per version — no paid storage service.
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { uploadDocumentAction } from "../actions";
@@ -21,7 +21,7 @@ export default async function NewDocumentPage({ searchParams }: { searchParams: 
   if (!hasPermission(ctx.user.roles, "documents", "write")) {
     return (
       <div>
-        <h1>Upload a document</h1>
+        <PageHeader title="Upload a document" />
         <Card><p>Your role does not allow uploading documents.</p></Card>
       </div>
     );

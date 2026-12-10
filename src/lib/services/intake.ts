@@ -1,4 +1,4 @@
-// OneDocket client portal — intake / case start (spec §3).
+// SecurCase client portal — intake / case start (spec §3).
 // Pipeline: draft → submitted → in_review → accepted → onboarding →
 // engagement → retainer → matter_created, plus declined. The
 // client-facing stage is a DERIVED label (pure function, no second

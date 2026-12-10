@@ -4,7 +4,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
-import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { listThreads, listDraftsForApproval } from "@/lib/services/messages";
@@ -22,7 +22,8 @@ async function MessagesContent() {
   const drafts = await listDraftsForApproval(getDb(), actor);
   return (
     <div>
-      <div className="mb-3"><h1>Messages</h1><p className="text-[#5b6577]">{isClient ? "Messages with your lawyer, one thread per case." : "Client messages, unread first."}</p></div>
+      <PageHeader title="Messages"
+        subtitle={<>{isClient ? "Messages with your lawyer, one thread per case." : "Client messages, unread first."}</>} />
       {drafts.length > 0 && (
         <Card className="mb-6">
           <h2>Drafts awaiting approval</h2>

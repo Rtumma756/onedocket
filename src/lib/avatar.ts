@@ -1,4 +1,4 @@
-// OneDocket — avatars.
+// SecurCase — avatars.
 //
 // Avatars are COMPUTED, never stored: there is no photo column on User
 // (Dec 7, 2026 recovery — a shipped avatarUrl column without its

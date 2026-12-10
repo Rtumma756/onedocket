@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Tasks service.
+// SecurCase Phase 4b — Tasks service.
 // Recurring tasks store the RECURRENCE RULE, not copies: one Task row
 // carries recurringRule (e.g. "weekly"); the next occurrence is
 // computed on display, never materialised as duplicate rows.

@@ -1,4 +1,4 @@
-// OneDocket Phase 4d — Calendar: server actions.
+// SecurCase Phase 4d — Calendar: server actions.
 // The scheduling panel is a client component and calls these actions
 // directly (not through ActionForm): it needs the returned
 // ActionState — including conflict warnings — in order to show them

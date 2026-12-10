@@ -1,4 +1,4 @@
-// OneDocket Phase 4d — timezone helpers (pure, no imports).
+// SecurCase Phase 4d — timezone helpers (pure, no imports).
 // The calendar stores UTC instants and displays in the organisation's
 // timezone (America/Toronto). These helpers convert between an org-zone
 // WALL time ("2026-12-08T10:00" as the user typed it) and the UTC

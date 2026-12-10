@@ -1,4 +1,4 @@
-// OneDocket Phase 4d (second half) — AI Assistant tests.
+// SecurCase Phase 4d (second half) — AI Assistant tests.
 // Pure engine tests run without a database; the service tests run
 // against REAL local Postgres (TEST_DATABASE_URL, database
 // onedocket_test) and build their OWN test firm, never the canonical

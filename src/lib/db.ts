@@ -1,4 +1,4 @@
-// OneDocket database client — lazy, so the Next.js build succeeds with
+// SecurCase database client — lazy, so the Next.js build succeeds with
 // NO database attached (Vercel Hobby deploy has no DATABASE_URL).
 // Pages that need the database call getDb() inside the request handler
 // (with `export const dynamic = "force-dynamic"`) and render a plain

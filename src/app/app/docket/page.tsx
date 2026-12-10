@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Docket list: every deadline the actor can see,
+// SecurCase Phase 4b — Docket list: every deadline the actor can see,
 // grouped by urgency (Today first — deadline-priority-first), with
 // status filters. Overdue confirmed entries escalate to the responsible
 // lawyer (deduplicated notifications).
@@ -7,7 +7,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDateLong } from "@/lib/access";
-import { Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { visibleMattersWhere } from "@/lib/access";
 import { escalateOverdueEntries, isApplicableDocketEntry } from "@/lib/services/docket";
@@ -57,9 +57,7 @@ export default async function DocketPage({ searchParams }: { searchParams: Promi
 
   return (
     <div>
-      <div className="mb-3">
-        <h1>Docket</h1>
-      </div>
+      <PageHeader title="Docket" />
 
       {/* One toolbar row: filter + counts + Add. */}
       <form method="get" className="mb-4 flex flex-wrap items-center gap-2">

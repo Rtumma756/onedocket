@@ -1,4 +1,4 @@
-// OneDocket finance engine — merged single copy of DocketCA finance.js
+// SecurCase finance engine — merged single copy of DocketCA finance.js
 // (301 lines) and EasyLaw finance.js (333 lines). Audit §3.1 merge:
 //   - ADOPTED from EasyLaw: entryBilling default (Unbilled until a bill is
 //     actually generated) + entryStatusKey + custom categories +

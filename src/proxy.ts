@@ -1,4 +1,4 @@
-// OneDocket Phase 4e — external-user route guard (Next.js 16
+// SecurCase Phase 4e — external-user route guard (Next.js 16
 // "proxy", the successor to the deprecated middleware convention —
 // the proxy runs in the Node.js runtime, so it may use Prisma and
 // node:crypto, which the Edge runtime forbids).

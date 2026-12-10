@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Clients service.
+// SecurCase Phase 4b — Clients service.
 // Workflow: enquiry → conflict check → acceptance → onboarding →
 // engagement → retainer → matter creation → team assignment.
 // The conflict check is a GATE: no matter opens until the client's

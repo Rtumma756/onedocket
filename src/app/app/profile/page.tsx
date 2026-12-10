@@ -4,7 +4,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage } from "@/lib/access";
-import { Card, Field, Input, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { getClientProfile } from "@/lib/services/portal";
@@ -36,7 +36,8 @@ async function ProfileContent() {
   if (!isClient) {
     return (
       <div>
-        <div className="mb-3"><h1>Profile</h1><p className="text-[#5b6577]">{ctx.user.name} · {ctx.user.email}</p></div>
+        <PageHeader title="Profile"
+          subtitle={<>{ctx.user.name} · {ctx.user.email}</>} />
         <Card><p className="text-[15px]">Firm profiles live in Administration. Client notification preferences are the client&apos;s own settings.</p></Card>
       </div>
     );
@@ -48,10 +49,8 @@ async function ProfileContent() {
   const unread = notifications.filter((n) => !n.readAt).length;
   return (
     <div>
-      <div className="mb-3">
-        <h1>Profile</h1>
-        <p className="text-[#5b6577]">Your contact details and notification preferences.</p>
-      </div>
+      <PageHeader title="Profile"
+        subtitle={<>Your contact details and notification preferences.</>} />
       {!profile.user?.emailVerifiedAt && (
         <Card className="mb-6">
           <p className="text-[15px]">Email verification isn&apos;t set up yet — the firm will confirm your identity when it reviews your case.</p>

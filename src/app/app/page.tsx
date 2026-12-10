@@ -11,7 +11,7 @@ import { countMatterAuditEvents } from "@/lib/audit";
 import { visibleMattersWhere } from "@/lib/access";
 import { fmtMoneyWhole, plural } from "@/lib/utils";
 import { TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
-import { Button, Callout, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
+import {PageHeader,  Button, Callout, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 
 export const dynamic = "force-dynamic";
 
@@ -63,15 +63,10 @@ export default async function AppHome() {
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>Welcome back, {user.name.split(" ")[0]}.</h1>
-          <p className="text-[#5b6577]">
-            Signed in as {user.email} · {user.roles.join(", ")} · MFA{" "}
-            {user.mfaEnabled ? "on" : "off — set it up"}
-          </p>
-        </div>
-        {/* Finding #5 (Phase 4c fix round): the "+ New matter" button
+      <PageHeader title={<>Welcome back, {user.name.split(" ")[0]}.</>}
+        subtitle={<>Signed in as {user.email} · {user.roles.join(", ")} · MFA{" "}
+            {user.mfaEnabled ? "on" : "off — set it up"}</>}
+        actions={<>{/* Finding #5 (Phase 4c fix round): the "+ New matter" button
             used to show to EVERYONE and linked to the matters list,
             not the creation form. It is now gated on matters.write
             and links to /app/matters/new — a user who cannot create a
@@ -80,8 +75,7 @@ export default async function AppHome() {
           <Link href="/app/matters/new">
             <Button>+ New matter</Button>
           </Link>
-        )}
-      </div>
+        )}</>} />
 
       {proof ? (
         <>
@@ -123,7 +117,12 @@ export default async function AppHome() {
       )}
 
       <Card>
-        <h2>Matters</h2>
+        <div className="flex items-center justify-between">
+          <h2>My Matters</h2>
+          <Link href="/app/matters" className="text-[13px]">
+            View All →
+          </Link>
+        </div>
         <p className="text-[13px] text-[#5b6577]">
           {plural(matterCount, "matter")} · {plural(auditCount, "audit event")} on your matters · Data from the database, just now.
         </p>

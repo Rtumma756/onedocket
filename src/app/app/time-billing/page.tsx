@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Time & Billing home (W1 pattern): the four
+// SecurCase Phase 4b — Time & Billing home (W1 pattern): the four
 // figures (WIP, billed, collected, outstanding), the timer, the time
 // ledger, disbursements, and invoices. Every figure is derived from
 // the ledger by the finance engine.
@@ -9,7 +9,7 @@ import { hasPermission } from "@/lib/permissions";
 import { CATEGORIES, entryDollars, firmTotals, isUnbilledWork } from "@/lib/engines/finance";
 import { fmtDateLong, guardPage } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
-import { Button, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
+import {PageHeader,  Button, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { visibleMattersWhere } from "@/lib/access";
@@ -92,19 +92,21 @@ async function TimeBillingPageContent({ searchParams }: { searchParams: Promise<
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>Time & Billing</h1>
-          <p className="text-[#5b6577]">
+      <PageHeader
+        title="Time & Billing"
+        subtitle={
+          <>
             {matterFilter ? `Filtered to ${matters.find((m) => m.id === matterFilter)?.reference}` : "All matters you can see"} ·{" "}
             {totals.totalHours} h recorded · {totals.utilization}% utilisation
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {canWrite && <Link href="/app/time-billing/new"><Button>+ Log time</Button></Link>}
-          {canWrite && <Link href="/app/time-billing/invoices/new"><Button variant="secondary">Generate invoice</Button></Link>}
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            {canWrite && <Link href="/app/time-billing/new"><Button>+ Log time</Button></Link>}
+            {canWrite && <Link href="/app/time-billing/invoices/new"><Button variant="secondary">Generate invoice</Button></Link>}
+          </>
+        }
+      />
 
       {matterFilter && (
         <p className="mb-4"><Link href="/app/time-billing">Clear matter filter</Link></p>

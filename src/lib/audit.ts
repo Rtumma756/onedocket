@@ -1,4 +1,4 @@
-// OneDocket append-only audit log — server-side writer.
+// SecurCase append-only audit log — server-side writer.
 // EVERY mutation invokes writeAuditEvent. Application code must NEVER
 // update or delete audit rows: a database trigger (see the migration)
 // rejects UPDATE and DELETE on audit_events, so history cannot be

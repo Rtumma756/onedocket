@@ -1,10 +1,10 @@
-// OneDocket Phase 4b — New client (step 1 of the client workflow:
+// SecurCase Phase 4b — New client (step 1 of the client workflow:
 // enquiry → conflict check → acceptance → onboarding → engagement →
 // retainer → matter creation → team assignment).
 import { requireSession } from "@/lib/session";
 import { isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { Card, Field, Input } from "@/components/ui/primitives";
+import {PageHeader,  Card, Field, Input } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { createClientAction } from "../actions";
@@ -17,14 +17,14 @@ export default async function NewClientPage() {
   if (!hasPermission(ctx.user.roles, "clients", "write")) {
     return (
       <div>
-        <h1>New client</h1>
+        <PageHeader title="New client" />
         <Card><p>Your role does not allow adding clients. Ask the Firm Owner or a lawyer.</p></Card>
       </div>
     );
   }
   return (
     <div>
-      <h1>New client</h1>
+      <PageHeader title="New client" />
       <p className="mb-4 text-[#5b6577]">
         Step 1 of 3 — Add the client · Step 2: run the conflict check · Step 3: open a matter.
       </p>

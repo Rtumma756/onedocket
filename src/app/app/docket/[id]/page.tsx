@@ -1,4 +1,4 @@
-// OneDocket Phase 4b — Docket entry detail: the "Why this date?"
+// SecurCase Phase 4b — Docket entry detail: the "Why this date?"
 // evidence panel (trigger, rule, counting steps, holidays skipped,
 // verified-by), reminders, the confirm flow (G3), and linked court
 // events.
@@ -8,7 +8,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDateLong, matterAccessOrNull, orgTimezone } from "@/lib/access";
-import { Button, Callout, Card, Field, Input, Pill } from "@/components/ui/primitives";
+import {PageHeader,  Button, Callout, Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { isApplicableDocketEntry, remindersFor } from "@/lib/services/docket";
@@ -53,23 +53,25 @@ export default async function DocketDetailPage({ params }: { params: Promise<{ i
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1>{entry.title}</h1>
-          <p className="text-[#5b6577]">
+      <PageHeader
+        title={<>{entry.title}</>}
+        subtitle={
+          <>
             <Link href={`/app/matters/${entry.matter.id}`}>{entry.matter.reference} — {entry.matter.title}</Link> · Due{" "}
             {fmtDateLong(entry.dueAt)} · {entry.type}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {entry.status === "confirmed" && <Pill tone="green">Confirmed</Pill>}
-          {entry.status === "completed" && <Pill tone="info">Completed</Pill>}
-          {entry.status === "pending-confirmation" && <Pill tone="amber">Pending confirmation</Pill>}
-          {entry.status === "suggested" && <Pill tone="info">Suggested</Pill>}
-          {entry.critical && <Pill tone="amber">Critical</Pill>}
-          {isOverdue && <Pill tone="red">Overdue</Pill>}
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            {entry.status === "confirmed" && <Pill tone="green">Confirmed</Pill>}
+            {entry.status === "completed" && <Pill tone="info">Completed</Pill>}
+            {entry.status === "pending-confirmation" && <Pill tone="amber">Pending confirmation</Pill>}
+            {entry.status === "suggested" && <Pill tone="info">Suggested</Pill>}
+            {entry.critical && <Pill tone="amber">Critical</Pill>}
+            {isOverdue && <Pill tone="red">Overdue</Pill>}
+          </>
+        }
+      />
 
       {/* Non-applicable engine row: plain-words notice, kept as a record. */}
       {nonApplicable && (
