@@ -24,7 +24,7 @@ export const dynamic = "force-dynamic";
 const FEATURE_CARDS = [
   { label: "Clients", sub: "(CRM)", icon: "M16 11a3.5 3.5 0 1 0-3.5-3.5A3.5 3.5 0 0 0 16 11Zm-7 9v-1.5a4.5 4.5 0 0 1 9 0V20Zm14 0v-1.5a4.5 4.5 0 0 0-3-4.2" },
   { label: "Matters", sub: "& Cases", icon: "M4 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" },
-  { label: "Documents", sub: "& e-Sign", icon: "M7 3h7l4 4v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm7 0v4h4" },
+  { label: "Documents", sub: "& Sharing", icon: "M7 3h7l4 4v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm7 0v4h4" },
   { label: "Tasks &", sub: "Deadlines", icon: "M5 5h14v16H5zM5 10h14M9 3v4M15 3v4" },
   { label: "Compliance", sub: "& Filings", icon: "M12 3v18M5 7h14M7 7l-2.5 6a2.5 2.5 0 0 0 5 0L7 7Zm10 0-2.5 6a2.5 2.5 0 0 0 5 0L17 7Z" },
   { label: "Reports", sub: "& Insights", icon: "M5 20V10M12 20V4M19 20v-7" },

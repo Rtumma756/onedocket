@@ -241,6 +241,7 @@ export interface ThreadMessage {
   id: string;
   body: string;
   kind: string | null;
+  status: string;
   authorId: string | null;
   authorName: string | null;
   authorIsClient: boolean;
@@ -294,7 +295,7 @@ export async function getThread(
     // read row. For the client, the lawyer's read row.
     const otherRead = r.reads.find((rd) => rd.userId !== r.authorId);
     return {
-      id: r.id, body: r.body, kind: r.kind, authorId: r.authorId,
+      id: r.id, body: r.body, kind: r.kind, status: r.status, authorId: r.authorId,
       authorName: r.author?.name ?? null,
       authorIsClient: r.authorId === clientUserId,
       createdAt: r.createdAt, hidden: r.hiddenAt != null,

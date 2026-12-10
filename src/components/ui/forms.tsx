@@ -46,6 +46,8 @@ export function ActionForm({
   className,
   encType,
   onResult,
+  buttonVariant,
+  buttonClassName,
 }: {
   action: FormAction;
   submitLabel: string;
@@ -68,6 +70,11 @@ export function ActionForm({
   // the surviving parent instead; onResult remains for forms that stay
   // mounted.
   onResult?: (state: ActionState) => void;
+  // Admin UI (Dec 10): small inline actions (e.g. "Remove" on a role
+  // chip) need a compact button. Defaults keep every existing form
+  // exactly as it was.
+  buttonVariant?: "primary" | "secondary" | "danger" | "ghost";
+  buttonClassName?: string;
 }) {
   const [state, formAction, pending] = useActionState(action, { ok: false });
   const formRef = useRef<HTMLFormElement>(null);
@@ -132,7 +139,7 @@ export function ActionForm({
           </div>
         )}
         {children}
-        <Button type="submit" disabled={pending}>
+        <Button type="submit" disabled={pending} variant={buttonVariant} className={buttonClassName}>
           {pending ? "Saving…" : submitLabel}
         </Button>
       </form>

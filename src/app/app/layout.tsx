@@ -6,8 +6,9 @@
 // Assistant are real pages; in Phase 4e, My Cases, My Documents,
 // Appointments, Billing and Retainer Balance are real portal pages for
 // client-role users, and the proxy (src/proxy.ts) keeps those users off
-// the firm pages; Administration still says plainly
-// "Not built yet". Nothing is presented as working before it is.
+// the firm pages; Administration is a real page (Dec 10) —
+// Staff & roles, Firm profile, Audit log and Add a user, Firm Owner
+// only. Nothing is presented as working before it is.
 import { redirect } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { hasPermission } from "@/lib/permissions";

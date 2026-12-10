@@ -4,6 +4,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage } from "@/lib/access";
+import { hasPermission } from "@/lib/permissions";
 import {PageHeader,  Card, Field, Input, Pill } from "@/components/ui/primitives";
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
@@ -34,11 +35,16 @@ async function ProfileContent() {
   const isClient = ctx.user.roles.includes("External Client");
   const db = getDb();
   if (!isClient) {
+    const canAdmin = hasPermission(ctx.user.roles, "admin", "read");
     return (
       <div>
         <PageHeader title="Profile"
           subtitle={<>{ctx.user.name} · {ctx.user.email}</>} />
-        <Card><p className="text-[15px]">Firm profiles live in Administration. Client notification preferences are the client&apos;s own settings.</p></Card>
+        <Card><p className="text-[15px]">Firm profiles live in Administration. Client notification preferences are the client&apos;s own settings.</p>
+          {canAdmin && (
+            <p className="mt-3 text-[15px]"><Link href="/app/admin/firm">Open the firm profile →</Link></p>
+          )}
+        </Card>
       </div>
     );
   }

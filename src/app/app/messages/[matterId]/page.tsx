@@ -12,7 +12,7 @@ import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { getThread } from "@/lib/services/messages";
 import { PortalNote } from "@/components/portal";
 import { hasPermission } from "@/lib/permissions";
-import { sendMessageAction, hideMessageAction, createRequestAction } from "../actions";
+import { sendMessageAction, hideMessageAction, discardDraftAction, createRequestAction } from "../actions";
 import { REQUEST_TEMPLATES } from "@/lib/services/requests";
 
 export const dynamic = "force-dynamic";
@@ -48,12 +48,16 @@ export default async function ThreadPage({ params }: { params: Promise<{ matterI
                   <Avatar name={m.authorName ?? "—"} size={28} />
                   <strong className="text-[15px]">{m.authorIsClient ? "Client" : (m.authorName ?? "Firm")}</strong>
                   {m.kind === "update" && <Pill tone="info">Case update</Pill>}
+                  {m.status === "draft" && <Pill tone="amber">Draft — not sent</Pill>}
                   {m.hidden && <Pill tone="amber">Hidden from client</Pill>}
                   <span className="text-[13px] text-[#5b6577]">{fmtDateLong(m.createdAt)}</span>
                   {m.seenAt && <span className="text-[13px] text-[#5b6577]">Seen · {fmtDateLong(m.seenAt)}</span>}
                 </div>
                 <p className="mt-1 text-[15px]">{m.body}</p>
-                {isLawyer && m.authorIsClient && !m.hidden && (
+                {isLawyer && m.status === "draft" && (
+                  <div className="mt-2"><ActionForm action={discardDraftAction} submitLabel="Discard draft" buttonVariant="danger" buttonClassName="h-9 min-h-0 px-4 text-[14px]"><input type="hidden" name="communicationId" value={m.id} /></ActionForm></div>
+                )}
+                {isLawyer && m.status === "sent" && !m.hidden && (
                   <div className="mt-2"><ActionForm action={hideMessageAction} submitLabel="Hide from client"><input type="hidden" name="communicationId" value={m.id} /></ActionForm></div>
                 )}
               </li>
