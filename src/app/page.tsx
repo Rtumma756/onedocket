@@ -129,7 +129,7 @@ export default async function Homepage() {
           />
         </nav>
         <span className="flex-1" />
-        <Link href="/auth/signin">
+        <Link href="/auth/signin" className="hidden sm:block">
           <span className="inline-flex h-10 min-h-[44px] items-center justify-center rounded-full border border-[#d9dee6] bg-white px-5 text-[15px] font-semibold text-[#1a2233] hover:bg-[#f2f4f7]">
             Log In
           </span>
@@ -175,6 +175,9 @@ export default async function Homepage() {
                   Try the live demo firm — sign in as{" "}
                   <span className="font-mono">tremblay@harbourlaw.example</span> with the demo password. No video —
                   the real product, with demo data.
+                </p>
+                <p className="mt-2 max-w-[440px] text-[13px] text-[#5b6577]">
+                  Already have an account? <Link href="/auth/signin">Log in →</Link>
                 </p>
               </div>
 
