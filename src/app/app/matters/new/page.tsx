@@ -246,7 +246,8 @@ export default async function NewMatterPage({
         </dl>
         <p className="mb-4 text-[13px] text-[#5b6577]">
           The matter gets the next firm reference (OD-{new Date().getFullYear()}-NNNN) — unique to your firm. The
-          responsible lawyer is added as a participant automatically.
+          responsible lawyer is added as a participant automatically, as are you as the creator — so a matter
+          with no responsible lawyer yet still stays visible to you.
         </p>
         <ActionForm action={createMatterAction} submitLabel="Create matter">
           <input type="hidden" name="clientId" value={client.id} />
