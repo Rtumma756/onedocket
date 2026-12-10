@@ -23,6 +23,10 @@ interface NavItem {
   icon: string;
   resource: string;
   action: string;
+  // Short label for the mobile bottom nav only: five items share 390px,
+  // so the full "My …" labels do not fit on one line and wrap/clip
+  // (Dec 10 phone-overflow fix round). The desktop side nav keeps `label`.
+  shortLabel?: string;
 }
 
 const FIRM_NAV: NavItem[] = [
@@ -41,15 +45,15 @@ const FIRM_NAV: NavItem[] = [
 ];
 
 const CLIENT_NAV: NavItem[] = [
-  { href: "/app", label: "My Dashboard", icon: "⌂", resource: "portal", action: "read" },
-  { href: "/app/my-cases", label: "My Cases", icon: "▦", resource: "matters", action: "read" },
-  { href: "/app/my-documents", label: "My Documents", icon: "▤", resource: "documents", action: "read" },
-  { href: "/app/messages", label: "Messages", icon: "✉", resource: "portal", action: "read" },
-  { href: "/app/my-tasks", label: "Tasks & Requests", icon: "☑", resource: "portal", action: "read" },
-  { href: "/app/appointments", label: "Appointments", icon: "▦", resource: "portal", action: "read" },
-  { href: "/app/billing", label: "Billing & Payments", icon: "$", resource: "invoices", action: "read" },
-  { href: "/app/retainer", label: "Retainer Balance", icon: "⚖", resource: "trust", action: "read" },
-  { href: "/app/profile", label: "Profile", icon: "👤", resource: "portal", action: "read" },
+  { href: "/app", label: "My Dashboard", shortLabel: "Dashboard", icon: "⌂", resource: "portal", action: "read" },
+  { href: "/app/my-cases", label: "My Cases", shortLabel: "Cases", icon: "▦", resource: "matters", action: "read" },
+  { href: "/app/my-documents", label: "My Documents", shortLabel: "Documents", icon: "▤", resource: "documents", action: "read" },
+  { href: "/app/messages", label: "Messages", shortLabel: "Messages", icon: "✉", resource: "portal", action: "read" },
+  { href: "/app/my-tasks", label: "Tasks & Requests", shortLabel: "Tasks", icon: "☑", resource: "portal", action: "read" },
+  { href: "/app/appointments", label: "Appointments", shortLabel: "Appointments", icon: "▦", resource: "portal", action: "read" },
+  { href: "/app/billing", label: "Billing & Payments", shortLabel: "Billing", icon: "$", resource: "invoices", action: "read" },
+  { href: "/app/retainer", label: "Retainer Balance", shortLabel: "Retainer", icon: "⚖", resource: "trust", action: "read" },
+  { href: "/app/profile", label: "Profile", shortLabel: "Profile", icon: "👤", resource: "portal", action: "read" },
 ];
 
 export default async function AppShell({ children }: { children: React.ReactNode }) {

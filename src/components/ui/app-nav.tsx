@@ -11,6 +11,9 @@ export interface AppNavItem {
   href: string;
   label: string;
   icon: string;
+  // Short label for the mobile bottom nav (see app/layout.tsx). Falls back
+  // to `label` when absent.
+  shortLabel?: string;
 }
 
 export function AppNav({ items, orientation }: { items: AppNavItem[]; orientation: "side" | "bottom" }) {
@@ -25,13 +28,19 @@ export function AppNav({ items, orientation }: { items: AppNavItem[]; orientatio
               key={item.href}
               href={item.href}
               aria-current={active ? "page" : undefined}
+              // flex-1 + min-w-0: the five items share the row exactly, so
+              // the row can never run wider than the screen (Dec 10
+              // phone-overflow fix: the old "My …" labels wrapped to two
+              // lines and, on iOS, the overflowing fixed nav widened the
+              // whole page — Sign out and body text ran off the right edge).
+              // whitespace-nowrap keeps each short label on one line.
               className={cn(
-                "flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] hover:no-underline",
+                "flex min-w-0 flex-1 flex-col items-center gap-0.5 whitespace-nowrap px-2 py-1 text-[11px] hover:no-underline",
                 active ? "font-semibold text-[#1d4ed8]" : "text-[#5b6577]",
               )}
             >
               <span className="text-[16px] leading-none">{item.icon}</span>
-              {item.label}
+              {item.shortLabel ?? item.label}
             </Link>
           );
         })}
