@@ -25,6 +25,7 @@ import { createMatter, addParticipant } from "../src/lib/services/matters";
 import { createManualDocketEntry } from "../src/lib/services/docket";
 import { uploadDocument } from "../src/lib/services/documents";
 import { createTimeEntry, generateInvoice } from "../src/lib/services/billing";
+import { utcToWallDate } from "../src/lib/timezone";
 
 const TEST_DB = process.env.TEST_DATABASE_URL;
 const db = TEST_DB ? new PrismaClient({ datasources: { db: { url: TEST_DB } } }) : null;
@@ -103,7 +104,9 @@ describe.skipIf(!TEST_DB)("BUG 8 — detail pages enforce matter visibility (rea
       bytes: Buffer.from("internal memo contents"), mimeType: "application/pdf",
     });
     documentId = doc.documentId;
-    const today = new Date().toISOString().slice(0, 10);
+    // "Today" is the org zone's day (America/Toronto), not UTC — matches the
+    // product guard, so this test is not a time-of-day flake.
+    const today = utcToWallDate(new Date(), "America/Toronto");
     const { entry: timeEntry } = await createTimeEntry(db!, lawyer, {
       matterId: matter.id, date: today, activity: "Research", description: "BUG8 research",
       durationMin: 60, rateOption: "Activity",

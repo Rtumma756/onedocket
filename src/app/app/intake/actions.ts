@@ -6,7 +6,7 @@ import { getActor, toActionState, db, formStr, formOpt, type ActionState } from 
 import {
   saveIntakeDraft, submitIntake, editIntake, addIntakeDocument,
   runIntakeConflictCheck, acceptIntake, declineIntake, completeOnboardingStep,
-  acceptEngagement, setRetainerRequirement, createMatterFromIntake,
+  uploadEngagementLetter, acceptEngagement, setRetainerRequirement, createMatterFromIntake,
 } from "@/lib/services/intake";
 import { ValidationError } from "@/lib/access";
 
@@ -48,8 +48,11 @@ export async function saveIntakeDraftAction(_prev: ActionState, fd: FormData): P
 export async function submitIntakeAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
   try {
     const actor = await getActor();
-    await submitIntake(db(), actor, intakeInput(fd), formOpt(fd, "intakeId"));
+    const intake = await submitIntake(db(), actor, intakeInput(fd), formOpt(fd, "intakeId"));
     revalidatePath("/app/intake");
+    // The detail page must refresh too: after a draft submits there,
+    // the form unmounts and the page shows Received.
+    revalidatePath(`/app/intake/${intake.id}`);
     revalidatePath("/app/my-cases");
     return { ok: true, message: "Your request is received — the firm will review it." };
   } catch (e) { return toActionState(e); }
@@ -125,6 +128,18 @@ export async function acceptEngagementAction(_prev: ActionState, fd: FormData): 
     await acceptEngagement(db(), actor, formStr(fd, "intakeId"), formStr(fd, "documentId"));
     revalidatePath("/app/intake");
     return { ok: true, message: "Engagement accepted — recorded." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function uploadEngagementLetterAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    const file = fd.get("file") as File | null;
+    if (!file || file.size === 0) throw new ValidationError("Choose the engagement letter file to upload.");
+    const bytes = Buffer.from(await file.arrayBuffer());
+    await uploadEngagementLetter(db(), actor, formStr(fd, "intakeId"), { name: file.name, mimeType: file.type || "application/octet-stream", bytes });
+    revalidatePath("/app/intake");
+    return { ok: true, message: "Engagement letter uploaded — the client can now read it and accept." };
   } catch (e) { return toActionState(e); }
 }
 

@@ -22,6 +22,7 @@ import { uploadDocument, setDocumentClientVisible, downloadDocumentVersion, addE
 import { createTask, completeTask, reopenTask, listTasks, nextOccurrence } from "../src/lib/services/tasks";
 import { createTimeEntry, createExpenseEntry, generateInvoice, issueInvoice, recordPayment, reviewTimeEntry } from "../src/lib/services/billing";
 import { matterAccessFor, type Actor } from "../src/lib/access";
+import { utcToWallDate } from "../src/lib/timezone";
 
 const TEST_DB = process.env.TEST_DATABASE_URL;
 const db = TEST_DB ? new PrismaClient({ datasources: { db: { url: TEST_DB } } }) : null;
@@ -243,7 +244,9 @@ describe.skipIf(!TEST_DB)("phase 4b — matters, clients, docket, documents, tas
       clientId: client.id, title: "Malhotra v. Iyer", feeArrangement: "Hourly", hourlyRate: 300, budget: 10000,
       responsibleLawyerId: lawyer.userId,
     });
-    const today = new Date().toISOString().slice(0, 10);
+    // "Today" is the org zone's day (America/Toronto), not UTC — matches the
+    // product guard, so this test is not a time-of-day flake.
+    const today = utcToWallDate(new Date(), "America/Toronto");
     const { entry } = await createTimeEntry(db!, lawyer, {
       matterId: matter.id, date: today, activity: "Research", description: "Case law research",
       durationMin: 120, rateOption: "Activity",
@@ -301,7 +304,9 @@ describe.skipIf(!TEST_DB)("phase 4b — matters, clients, docket, documents, tas
       clientId: client.id, title: "Legacy v. WIP", feeArrangement: "Hourly", hourlyRate: 300, budget: 10000,
       responsibleLawyerId: lawyer.userId,
     });
-    const today = new Date().toISOString().slice(0, 10);
+    // "Today" is the org zone's day (America/Toronto), not UTC — matches the
+    // product guard, so this test is not a time-of-day flake.
+    const today = utcToWallDate(new Date(), "America/Toronto");
     // A seeded-style entry: billableStatus "Unbilled" (not "Billable"),
     // billing "Unbilled" — the spelling the canonical seed carries.
     const legacy = await db!.timeEntry.create({

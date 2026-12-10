@@ -12,6 +12,9 @@
 // without the user's go-ahead — the hosted-database decision is his.
 //
 // Usage: node scripts/deploy-vercel.mjs
+//   TARGET=preview node scripts/deploy-vercel.mjs  — Preview deployment
+//   (QA target; does not move the production alias). Default is
+//   production. Deploy to production only after independent QA passes.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -89,10 +92,14 @@ for (const rel of files) {
 }
 console.log(`Uploaded ${deploymentFiles.length} files.`);
 
-console.log("Creating production deployment...");
+const TARGET = process.env.TARGET === "preview" ? "preview" : "production";
+console.log(`Creating ${TARGET} deployment...`);
+// NOTE: the Vercel API rejects target:"preview" (400: target should be
+// 'production', 'staging', or a custom environment identifier). A Preview
+// deployment is what you get when `target` is OMITTED from the body.
 const body = {
   name: "onedocket",
-  target: "production",
+  ...(TARGET === "production" ? { target: "production" } : {}),
   files: deploymentFiles,
   projectSettings: { framework: "nextjs" },
 };

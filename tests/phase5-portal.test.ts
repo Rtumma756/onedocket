@@ -22,8 +22,9 @@ import {
 import { sendMail, mailProviderConnected } from "../src/lib/services/mail";
 import {
   submitIntake, saveIntakeDraft, editIntake, addIntakeDocument, listMyIntakes,
-  listFirmIntakes, getMyIntake, getFirmIntake, runIntakeConflictCheck,
-  acceptIntake, declineIntake, completeOnboardingStep, acceptEngagement,
+  listFirmIntakes, getMyIntake, getMyDraftIntake, getFirmIntake, runIntakeConflictCheck,
+  acceptIntake, declineIntake, completeOnboardingStep, uploadEngagementLetter,
+  acceptEngagement, downloadIntakeDocument,
   setRetainerRequirement, createMatterFromIntake, clientStageLabel,
 } from "../src/lib/services/intake";
 import {
@@ -336,6 +337,138 @@ describe.skipIf(!TEST_DB)("phase 5 — client portal self-registration (real Pos
     expect(firmNote).not.toBeNull();
   });
 
+  // ---------- D2. Draft submit (Dec 9 fix round, DEFECT 2) ----------
+  // A registration draft had no submit control: the client detail page
+  // showed "Finish and submit your request when you're ready" with
+  // nothing to click, and /app/intake started a new intake instead of
+  // resuming the draft — orphaning it. The fix: the draft submits from
+  // its detail page (submitIntake with the draft id) and /app/intake
+  // resumes the open draft; save/submit without an id resumes it too.
+  it("D2a: a registration draft with a too-short description cannot be submitted as-is — but submits once fixed", async () => {
+    const email = `${RUN}-draftsubmit@test.example`;
+    const reg = await registerClient(db!, {
+      slug: `test-firm-5-${RUN}`, name: "Draft Submit", email, type: "individual",
+      password: "correct-horse-battery",
+      intakeDraft: { classification: "Civil litigation", title: "Draft v. Test", description: "Help." },
+      ipHash: hashIp(`203.0.113.21-${RUN}`),
+    });
+    expect(reg.intakeId).not.toBeNull();
+    const actor: Actor = { userId: reg.userId!, organizationId: ORG_ID, roles: ["External Client"] };
+    const draft = await getMyIntake(db!, actor, reg.intakeId as string);
+    expect(draft!.status).toBe("draft");
+    // The draft as saved cannot be submitted — the detail page must let
+    // the client fix it first (this is the Dec 9 orphan).
+    await expect(submitIntake(db!, actor, {
+      title: "Draft v. Test", description: "Help.", classification: "Civil litigation",
+    }, draft!.id)).rejects.toThrow(/at least 20 characters/);
+    expect((await getMyIntake(db!, actor, draft!.id))!.status).toBe("draft");
+    // With the story fixed, the same draft submits (detail-page path).
+    const submitted = await submitIntake(db!, actor, {
+      title: "Draft v. Test", description: "A full description of the case, long enough to triage.",
+      classification: "Civil litigation",
+    }, draft!.id);
+    expect(submitted.status).toBe("submitted");
+    expect(submitted.submittedAt).not.toBeNull();
+    const audit = await db!.auditEvent.findFirst({ where: { action: "intake.submit", entityId: submitted.id } });
+    expect(audit).not.toBeNull();
+    // The firm queue now shows it (drafts never appear there).
+    expect((await listFirmIntakes(db!, owner)).map((i) => i.id)).toContain(submitted.id);
+    expect(await getMyDraftIntake(db!, actor)).toBeNull();
+  });
+
+  it("D2b: submitting with no id resumes the open draft instead of creating a second intake", async () => {
+    const email = `${RUN}-resume@test.example`;
+    const reg = await registerClient(db!, {
+      slug: `test-firm-5-${RUN}`, name: "Resume Client", email, type: "individual",
+      password: "correct-horse-battery", ipHash: hashIp(`203.0.113.22-${RUN}`),
+    });
+    const actor: Actor = { userId: reg.userId!, organizationId: ORG_ID, roles: ["External Client"] };
+    const draft = await saveIntakeDraft(db!, actor, {
+      title: "Resume v. Test", description: "A draft description that is long enough.",
+      classification: "Family",
+    });
+    expect(draft.status).toBe("draft");
+    // The /app/intake form pre-fills from this helper.
+    const resumed = await getMyDraftIntake(db!, actor);
+    expect(resumed!.id).toBe(draft.id);
+    expect(resumed!.title).toBe("Resume v. Test");
+    expect(resumed!.description).toBe("A draft description that is long enough.");
+    // Submit with NO intake id — the path /app/intake took before the
+    // fix, which silently created a second intake.
+    const submitted = await submitIntake(db!, actor, {
+      title: "Resume v. Test", description: "A submitted description, long enough to triage.",
+      classification: "Family",
+    });
+    expect(submitted.id).toBe(draft.id);
+    expect(submitted.status).toBe("submitted");
+    expect(await db!.intakeRequest.count({ where: { userId: actor.userId } })).toBe(1);
+    expect(await getMyDraftIntake(db!, actor)).toBeNull();
+  });
+
+  it("D2c: double-submit is safe — one row, still submitted, no error", async () => {
+    const email = `${RUN}-doublesubmit@test.example`;
+    const reg = await registerClient(db!, {
+      slug: `test-firm-5-${RUN}`, name: "Double Submit", email, type: "individual",
+      password: "correct-horse-battery", ipHash: hashIp(`203.0.113.23-${RUN}`),
+    });
+    const actor: Actor = { userId: reg.userId!, organizationId: ORG_ID, roles: ["External Client"] };
+    const draft = await saveIntakeDraft(db!, actor, {
+      title: "Double v. Test", description: "A draft description that is long enough.",
+      classification: "Family",
+    });
+    const input = {
+      title: "Double v. Test", description: "A submitted description, long enough to triage.",
+      classification: "Family",
+    };
+    const first = await submitIntake(db!, actor, input, draft.id);
+    expect(first.status).toBe("submitted");
+    const second = await submitIntake(db!, actor, input, draft.id);
+    expect(second.id).toBe(first.id);
+    expect(second.status).toBe("submitted");
+    expect(await db!.intakeRequest.count({ where: { userId: actor.userId } })).toBe(1);
+  });
+
+  it("D2d: a second client cannot submit (or read) another client's draft", async () => {
+    const email = `${RUN}-draftowner@test.example`;
+    const reg = await registerClient(db!, {
+      slug: `test-firm-5-${RUN}`, name: "Draft Owner", email, type: "individual",
+      password: "correct-horse-battery", ipHash: hashIp(`203.0.113.24-${RUN}`),
+    });
+    const ownerActor: Actor = { userId: reg.userId!, organizationId: ORG_ID, roles: ["External Client"] };
+    const draft = await saveIntakeDraft(db!, ownerActor, {
+      title: "Owner v. Test", description: "A draft description that is long enough.",
+      classification: "Family",
+    });
+    await expect(submitIntake(db!, clientB, {
+      title: "Hijack v. Test", description: "A hijack description, long enough to triage.",
+      classification: "Family",
+    }, draft.id)).rejects.toThrow(/does not exist/);
+    expect(await getMyIntake(db!, clientB, draft.id)).toBeNull();
+    expect((await getMyIntake(db!, ownerActor, draft.id))!.status).toBe("draft");
+    // The firm queue still hides the draft.
+    expect((await listFirmIntakes(db!, owner)).map((i) => i.id)).not.toContain(draft.id);
+  });
+
+  it("D2e: saving a draft twice without an id updates the one draft instead of duplicating", async () => {
+    const email = `${RUN}-drafttwice@test.example`;
+    const reg = await registerClient(db!, {
+      slug: `test-firm-5-${RUN}`, name: "Draft Twice", email, type: "individual",
+      password: "correct-horse-battery", ipHash: hashIp(`203.0.113.25-${RUN}`),
+    });
+    const actor: Actor = { userId: reg.userId!, organizationId: ORG_ID, roles: ["External Client"] };
+    const first = await saveIntakeDraft(db!, actor, {
+      title: "First title", description: "A draft description that is long enough.",
+      classification: "Family",
+    });
+    const second = await saveIntakeDraft(db!, actor, {
+      title: "Second title", description: "An updated draft description, long enough.",
+      classification: "Family",
+    });
+    expect(second.id).toBe(first.id);
+    expect(second.title).toBe("Second title");
+    expect(await db!.intakeRequest.count({ where: { userId: actor.userId } })).toBe(1);
+  });
+
   it("I6/I9/I10/I12/I15–I18: full intake journey — conflict, accept, onboarding, engagement, retainer (no money), matter", async () => {
     const email = `${RUN}-journey@test.example`;
     const reg = await registerClient(db!, {
@@ -350,7 +483,7 @@ describe.skipIf(!TEST_DB)("phase 5 — client portal self-registration (real Pos
     // Accept before the conflict check passes is refused.
     await expect(acceptIntake(db!, lawyer, intake.id, { identityVerifiedBy: "phone" })).rejects.toThrow(/conflict check/);
     // Intake document held as IntakeDocument (not a Document yet).
-    await addIntakeDocument(db!, clientActor, intake.id, { name: "intake-note.txt", mimeType: "text/plain", bytes: Buffer.from("intake doc") });
+    const noteDoc = await addIntakeDocument(db!, clientActor, intake.id, { name: "intake-note.txt", mimeType: "text/plain", bytes: Buffer.from("intake doc") });
     expect(await db!.intakeDocument.count({ where: { intakeRequestId: intake.id } })).toBe(1);
     const check = await runIntakeConflictCheck(db!, lawyer, intake.id);
     expect(check.status).toBe("passed");
@@ -367,9 +500,26 @@ describe.skipIf(!TEST_DB)("phase 5 — client portal self-registration (real Pos
       key: "detailsConfirmed", value: true, responsibleLawyerId: lawyer.userId, feeArrangement: "Hourly",
     });
     expect(onboarded.status).toBe("onboarding");
-    // Engagement click against a client-visible letter (uploaded to an
-    // existing matter in the org — the letter is shared, never internal).
-    const engaged = await acceptEngagement(db!, clientActor, intake.id, docASharedId);
+    // E5 — retainer / matter steps stay locked until the engagement
+    // click (I16): neither may run on an accepted-but-not-engaged intake.
+    await expect(setRetainerRequirement(db!, lawyer, intake.id, 2500)).rejects.toThrow(/accepts the engagement/);
+    await expect(createMatterFromIntake(db!, lawyer, intake.id)).rejects.toThrow(/accepts the engagement/);
+    // Engagement: the firm uploads the letter on the intake (no matter
+    // exists yet) and designates it; the client reads it and clicks to
+    // accept. A letter that was never designated cannot be accepted,
+    // and a non-lawyer cannot upload one.
+    const { document: letter } = await uploadEngagementLetter(db!, lawyer, intake.id, {
+      name: "Engagement letter.txt", mimeType: "text/plain", bytes: Buffer.from("engagement terms"),
+    });
+    await expect(acceptEngagement(db!, clientActor, intake.id, noteDoc.id)).rejects.toThrow(/does not exist/);
+    await expect(uploadEngagementLetter(db!, paralegal, intake.id, {
+      name: "x.txt", mimeType: "text/plain", bytes: Buffer.from("x"),
+    })).rejects.toThrow(/Only a lawyer/);
+    // The owning client can download the letter; another client cannot.
+    const dl = await downloadIntakeDocument(db!, clientActor, letter.id);
+    expect(dl?.document.name).toBe("Engagement letter.txt");
+    expect(await downloadIntakeDocument(db!, clientB, letter.id)).toBeNull();
+    const engaged = await acceptEngagement(db!, clientActor, intake.id, letter.id);
     expect(engaged.status).toBe("engagement");
     const engAudit = await db!.auditEvent.findFirst({ where: { action: "intake.engagement_accept", entityId: intake.id } });
     expect(engAudit?.actorId).toBe(reg.userId);
@@ -388,6 +538,10 @@ describe.skipIf(!TEST_DB)("phase 5 — client portal self-registration (real Pos
     const moved = await db!.document.findFirst({ where: { matterId: matter.id, name: "intake-note.txt" } });
     expect(moved?.clientVisible).toBe(true);
     expect(moved?.folder).toBe("Client uploads");
+    // The engagement letter moves onto the matter as an Agreement.
+    const movedLetter = await db!.document.findFirst({ where: { matterId: matter.id, name: "Engagement letter.txt" } });
+    expect(movedLetter?.classification).toBe("Agreement");
+    expect(movedLetter?.clientVisible).toBe(true);
     expect(await db!.docketEntry.count({ where: { matterId: matter.id } })).toBe(0);
     const retainer = await db!.retainer.findFirst({ where: { matterId: matter.id } });
     expect(retainer?.amount).toBe(2500);
@@ -561,6 +715,23 @@ describe.skipIf(!TEST_DB)("phase 5 — client portal self-registration (real Pos
     expect(reopened.response).not.toBeNull();
     const cancelled = await cancelClientRequest(db!, lawyer, req.id, "No longer needed");
     expect(cancelled.status).toBe("cancelled");
+  });
+
+  it("C15: a paralegal creates a client request (requests.write); a Legal Assistant cannot", async () => {
+    // The paralegal is a participant on matter A (beforeAll) and holds
+    // requests.write — the direct create path must work for them.
+    const req = await createClientRequest(db!, paralegal, {
+      matterId: matterAId, title: "Paralegal request", instructions: "Please upload the signed form.", kind: "other",
+    });
+    expect(req.status).toBe("open");
+    expect(req.createdById).toBe(paralegal.userId);
+    const mine = await listMyRequests(db!, clientA);
+    expect(mine.map((r) => r.id)).toContain(req.id);
+    // A Legal Assistant holds requests.read only — the create is refused.
+    const assistant = await makeUser(ORG_ID, "Legal Assistant", `${RUN}-la5@test.example`);
+    await expect(createClientRequest(db!, assistant, {
+      matterId: matterAId, title: "Nope", instructions: "No.", kind: "other",
+    })).rejects.toThrow(/does not allow/);
   });
 
   it("C5/C6: confirm and answer-questions kinds store their responses", async () => {

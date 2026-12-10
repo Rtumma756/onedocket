@@ -7,7 +7,7 @@ import { guardPage, fmtDateLong } from "@/lib/access";
 import { Button, Card, EmptyState, Field, Input, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { listMyIntakes, listFirmIntakes } from "@/lib/services/intake";
+import { listMyIntakes, listFirmIntakes, getMyDraftIntake, formatIntakeParties, formatIntakeKeyDates } from "@/lib/services/intake";
 import { IntakeStagePill, PortalNote } from "@/components/portal";
 import { submitIntakeAction } from "./actions";
 import { hasPermission } from "@/lib/permissions";
@@ -58,21 +58,32 @@ async function IntakeContent() {
   }
 
   const intakes = await listMyIntakes(db, actor);
+  // DEFECT 2 — resume, don't duplicate: if the client already has a
+  // draft (e.g. from registration), the form below pre-fills from it
+  // and submits that draft instead of creating a second one.
+  const draft = await getMyDraftIntake(db, actor);
   return (
     <div>
       <div className="mb-3"><h1>Start a case</h1><p className="text-[#5b6577]">Tell us what this is about. The firm reviews every request before anything is visible.</p></div>
+      {draft && (
+        <Card className="mb-6">
+          <h2>Continue your draft</h2>
+          <p className="mt-2 text-[15px]">You already started a request — “{draft.title}”. It is only visible to you until you submit it. Review it below and submit when you are ready, or <Link href={`/app/intake/${draft.id}`}>open your draft</Link>.</p>
+        </Card>
+      )}
       <Card className="mb-6">
-        <h2>Your request</h2>
+        <h2>{draft ? "Your draft request" : "Your request"}</h2>
         <ActionForm action={submitIntakeAction} submitLabel="Submit my request">
+          {draft && <input type="hidden" name="intakeId" value={draft.id} />}
           <Field label="What is this about?" htmlFor="classification">
-            <select id="classification" name="classification" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]" defaultValue="Civil litigation">
+            <select id="classification" name="classification" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]" defaultValue={draft?.classification ?? "Civil litigation"}>
               {CLASSIFICATIONS.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
           </Field>
-          <Field label="One-line title" htmlFor="title"><Input id="title" name="title" required maxLength={120} placeholder="e.g. Test v. Test" /></Field>
-          <Field label="Your story — at least 20 characters" htmlFor="description"><Textarea id="description" name="description" rows={4} required placeholder="What happened, and what do you need help with?" /></Field>
-          <Field label="Other parties involved (one per line — name | role, e.g. opposing party)" htmlFor="parties"><Textarea id="parties" name="parties" rows={2} placeholder="Other Party | opposing party" /></Field>
-          <Field label="Key dates (one per line — label | date, e.g. incident date | 2026-01-15)" htmlFor="keyDates"><Textarea id="keyDates" name="keyDates" rows={2} placeholder="Incident date | 2026-01-15" /></Field>
+          <Field label="One-line title" htmlFor="title"><Input id="title" name="title" required maxLength={120} placeholder="e.g. Test v. Test" defaultValue={draft?.title ?? ""} /></Field>
+          <Field label="Your story — at least 20 characters" htmlFor="description"><Textarea id="description" name="description" rows={4} required placeholder="What happened, and what do you need help with?" defaultValue={draft?.description ?? ""} /></Field>
+          <Field label="Other parties involved (one per line — name | role, e.g. opposing party)" htmlFor="parties"><Textarea id="parties" name="parties" rows={2} placeholder="Other Party | opposing party" defaultValue={formatIntakeParties(draft?.parties)} /></Field>
+          <Field label="Key dates (one per line — label | date, e.g. incident date | 2026-01-15)" htmlFor="keyDates"><Textarea id="keyDates" name="keyDates" rows={2} placeholder="Incident date | 2026-01-15" defaultValue={formatIntakeKeyDates(draft?.keyDates)} /></Field>
           <FormFieldError name="title" /><FormFieldError name="description" />
         </ActionForm>
         <p className="mt-2 text-[13px] text-[#5b6577]">Key dates are information for the firm only — they do not create deadlines. Documents can be attached after you submit, from the request detail.</p>

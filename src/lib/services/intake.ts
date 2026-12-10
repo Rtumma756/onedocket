@@ -56,6 +56,29 @@ export function intakeNextStep(status: string, declineReason?: string | null): s
 export interface IntakeParty { name: string; role: string }
 export interface IntakeKeyDate { label: string; date: string }
 
+/** Serialise stored parties / key dates back to the "name | role" and
+ *  "label | date" lines the intake forms accept, so a draft can be
+ *  pre-filled for editing (detail page + /app/intake resume). */
+export function formatIntakeParties(parties: unknown): string {
+  if (!Array.isArray(parties)) return "";
+  return parties.map((p) => {
+    const row = p as { name?: unknown; role?: unknown };
+    const name = typeof row.name === "string" ? row.name : "";
+    const role = typeof row.role === "string" ? row.role : "";
+    return role ? `${name} | ${role}` : name;
+  }).filter(Boolean).join("\n");
+}
+
+export function formatIntakeKeyDates(keyDates: unknown): string {
+  if (!Array.isArray(keyDates)) return "";
+  return keyDates.map((d) => {
+    const row = d as { label?: unknown; date?: unknown };
+    const label = typeof row.label === "string" ? row.label : "";
+    const date = typeof row.date === "string" ? row.date : "";
+    return date ? `${label} | ${date}` : label;
+  }).filter(Boolean).join("\n");
+}
+
 export interface IntakeInput {
   classification?: string;
   title: string;
@@ -107,6 +130,17 @@ export async function saveIntakeDraft(db: Db, actor: Actor, input: IntakeInput, 
     if (existing.status !== "draft") throw new ValidationError("A draft can only be edited before it is submitted.");
     return db.intakeRequest.update({ where: { id: existing.id }, data });
   }
+  // No id: resume the client's open draft instead of silently creating
+  // a second one (DEFECT 2 — the orphan draft). A client holds at most
+  // one draft at a time; a new request starts only once the draft is
+  // submitted (or the firm declines it, which is a different status).
+  const openDraft = await db.intakeRequest.findFirst({
+    where: { userId: actor.userId, organizationId: actor.organizationId, status: "draft" },
+    orderBy: { createdAt: "asc" },
+  });
+  if (openDraft) {
+    return db.intakeRequest.update({ where: { id: openDraft.id }, data });
+  }
   return db.intakeRequest.create({
     data: { organizationId: actor.organizationId, clientId: client.id, userId: actor.userId, status: "draft", ...data },
   });
@@ -134,9 +168,21 @@ export async function submitIntake(db: Db, actor: Actor, input: IntakeInput, int
     }
     intake = await db.intakeRequest.update({ where: { id: existing.id }, data });
   } else {
-    intake = await db.intakeRequest.create({
-      data: { organizationId: actor.organizationId, clientId: client.id, userId: actor.userId, ...data },
+    // No id: submit the client's open draft instead of silently
+    // creating a second intake (DEFECT 2 — /app/intake used to create
+    // a new intake every time, orphaning the registration draft).
+    // A fresh intake is created only when the client has no draft.
+    const openDraft = await db.intakeRequest.findFirst({
+      where: { userId: actor.userId, organizationId: actor.organizationId, status: "draft" },
+      orderBy: { createdAt: "asc" },
     });
+    if (openDraft) {
+      intake = await db.intakeRequest.update({ where: { id: openDraft.id }, data });
+    } else {
+      intake = await db.intakeRequest.create({
+        data: { organizationId: actor.organizationId, clientId: client.id, userId: actor.userId, ...data },
+      });
+    }
   }
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId, action: "intake.submit",
@@ -265,6 +311,18 @@ export async function getMyIntake(db: Db, actor: Actor, intakeId: string) {
   });
   if (!row) return null;
   return { ...row, clientStage: clientStageLabel(row.status), nextStep: intakeNextStep(row.status, row.declineReason) };
+}
+
+/** Client: the client's open draft, if any (oldest first — at most one
+ *  draft survives: save/submit without an id resumes it). Full row so
+ *  the /app/intake form can pre-fill it. Null when there is no draft. */
+export async function getMyDraftIntake(db: Db, actor: Actor) {
+  const draft = await db.intakeRequest.findFirst({
+    where: { userId: actor.userId, organizationId: actor.organizationId, status: "draft" },
+    orderBy: { createdAt: "asc" },
+  });
+  if (!draft) return null;
+  return getMyIntake(db, actor, draft.id);
 }
 
 /** Firm-scoped read: full detail (story, parties, conflict result).
@@ -415,24 +473,89 @@ export async function completeOnboardingStep(
   return updated;
 }
 
+/** Firm (lawyer-only): upload the engagement letter for an accepted
+ *  intake. There is no matter yet, so the letter is stored as an
+ *  IntakeDocument and designated by IntakeRequest.engagementDocumentId
+ *  (a plain UUID — no FK — so it may reference the intake document).
+ *  The client reads it from their intake page and clicks to accept;
+ *  at matter creation it moves onto the matter as a client-visible
+ *  Document (classified "Agreement"). Re-upload replaces the
+ *  designation; after the client has accepted, the letter is part of
+ *  the audited record and can no longer be swapped. */
+export async function uploadEngagementLetter(
+  db: Db, actor: Actor, intakeId: string, file: { name: string; mimeType: string; bytes: Buffer },
+) {
+  requireLawyerActor(actor);
+  const intake = await db.intakeRequest.findFirst({ where: { id: intakeId, organizationId: actor.organizationId } });
+  if (!intake) throw new ValidationError("That request does not exist in your firm.");
+  if (!["accepted", "onboarding"].includes(intake.status)) {
+    throw new ValidationError("The engagement letter can only be uploaded while the case is being set up — before the client accepts it.");
+  }
+  if (file.bytes.length === 0) throw new ValidationError("The file is empty.");
+  if (file.bytes.length > MAX_FILE_BYTES) throw new ValidationError("That file is over the 10 MB limit.");
+  const hash = createHash("sha256").update(file.bytes).digest("hex");
+  const doc = await db.intakeDocument.create({
+    data: {
+      intakeRequestId: intake.id, name: file.name.trim(), mimeType: file.mimeType,
+      sizeBytes: file.bytes.length, content: file.bytes as unknown as Uint8Array<ArrayBuffer>, hash,
+    },
+  });
+  const updated = await db.intakeRequest.update({
+    where: { id: intake.id }, data: { engagementDocumentId: doc.id },
+  });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId, action: "intake.engagement_letter",
+    entityType: "IntakeRequest", entityId: intake.id, after: { documentId: doc.id, name: doc.name },
+  });
+  return { intake: updated, document: doc };
+}
+
+/** Download an intake document's bytes. The owning client may read
+ *  their own intake's documents (including the engagement letter the
+ *  firm shared); a firm user in the same org may read any of the
+ *  firm's intakes' documents. Anyone else gets null (404). */
+export async function downloadIntakeDocument(db: Db, actor: Actor, documentId: string) {
+  const doc = await db.intakeDocument.findFirst({
+    where: { id: documentId },
+    include: { intakeRequest: { select: { id: true, userId: true, organizationId: true } } },
+  });
+  if (!doc) return null;
+  const isOwner = doc.intakeRequest.userId === actor.userId
+    && doc.intakeRequest.organizationId === actor.organizationId;
+  if (!isOwner) {
+    if (doc.intakeRequest.organizationId !== actor.organizationId) return null;
+    // External roles never read another client's intake documents —
+    // the firm branch is for firm users only (an External Client holds
+    // intake.read for their own intake actions, which must not become
+    // a cross-client read).
+    if (actor.roles.some((r) => ["External Client", "External Participant"].includes(r))) return null;
+    try {
+      requireOrgPermission(actor, "intake", "read");
+    } catch {
+      return null;
+    }
+  }
+  return { intake: doc.intakeRequest, document: doc };
+}
+
 /** Client clicks "I accept the engagement" — an audited acceptance
- *  record (document id + version), NOT a cryptographic e-signature. */
+ *  record (document id + version), NOT a cryptographic e-signature.
+ *  The letter is the IntakeDocument the firm designated on this
+ *  intake (uploaded before any matter exists) — never a Document
+ *  from another matter, never an internal document. */
 export async function acceptEngagement(db: Db, actor: Actor, intakeId: string, documentId: string) {
   const intake = await db.intakeRequest.findFirst({
     where: { id: intakeId, userId: actor.userId, organizationId: actor.organizationId },
-    include: { matter: true },
   });
   if (!intake) throw new ValidationError("That request does not exist.");
   if (!["accepted", "onboarding", "engagement"].includes(intake.status)) {
     throw new ValidationError("The engagement can only be accepted while your case is being set up.");
   }
-  const doc = await db.document.findFirst({
-    where: { id: documentId, clientVisible: true },
-    include: { matter: true },
+  const doc = await db.intakeDocument.findFirst({
+    where: { id: documentId, intakeRequestId: intake.id },
   });
-  // The engagement letter must be a client-visible document the firm
-  // shared — never an internal document, never another matter's.
-  if (!doc || doc.matter.organizationId !== actor.organizationId) {
+  // The letter must be the one the firm designated for this intake.
+  if (!doc || intake.engagementDocumentId !== doc.id) {
     throw new ValidationError("That engagement letter does not exist.");
   }
   const updated = await db.intakeRequest.update({
@@ -442,7 +565,7 @@ export async function acceptEngagement(db: Db, actor: Actor, intakeId: string, d
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId, action: "intake.engagement_accept",
     entityType: "IntakeRequest", entityId: intake.id,
-    after: { documentId: doc.id, version: doc.currentVersionId },
+    after: { documentId: doc.id, version: 1 },
   });
   return updated;
 }
@@ -460,8 +583,10 @@ export async function setRetainerRequirement(db: Db, actor: Actor, intakeId: str
     include: { matter: true },
   });
   if (!intake) throw new ValidationError("That request does not exist in your firm.");
-  if (!["accepted", "onboarding", "engagement", "retainer"].includes(intake.status)) {
-    throw new ValidationError("Set the retainer only after the case is accepted.");
+  // I16 — the retainer step stays locked until the client accepts the
+  // engagement; the pipeline order is engagement (E5) before retainer (E6).
+  if (!["engagement", "retainer"].includes(intake.status)) {
+    throw new ValidationError("Set the retainer only after the client accepts the engagement.");
   }
   if (!intake.matterId) {
     // No matter yet (the usual order: retainer requirement is set
@@ -505,8 +630,10 @@ export async function createMatterFromIntake(db: Db, actor: Actor, intakeId: str
     include: { documents: true },
   });
   if (!intake) throw new ValidationError("That request does not exist in your firm.");
-  if (!["accepted", "onboarding", "engagement", "retainer"].includes(intake.status)) {
-    throw new ValidationError("Create the matter only after the case is accepted.");
+  // E5/E7 — matter creation gates on the engagement acceptance: the
+  // journey cannot complete without the client's audited click.
+  if (!["engagement", "retainer"].includes(intake.status)) {
+    throw new ValidationError("Create the matter only after the client accepts the engagement.");
   }
   if (intake.matterId) throw new ValidationError("The matter for this request already exists.");
   const checklist = intake.onboardingChecklist as Record<string, unknown>;
@@ -543,7 +670,9 @@ export async function createMatterFromIntake(db: Db, actor: Actor, intakeId: str
     const hash = idoc.hash ?? createHash("sha256").update(Buffer.from(idoc.content)).digest("hex");
     const doc = await db.document.create({
       data: {
-        matterId: matter.id, folder: "Client uploads", classification: "Disclosure",
+        matterId: matter.id, folder: "Client uploads",
+        // The engagement letter keeps its meaning on the matter.
+        classification: idoc.id === intake.engagementDocumentId ? "Agreement" : "Disclosure",
         name: idoc.name, clientVisible: true, uploadedById: intake.userId,
       },
     });

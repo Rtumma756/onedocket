@@ -13,6 +13,20 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, 
 import type { PrismaClient, User } from "@prisma/client";
 import { getDb } from "./db";
 
+// DEFECT-1 (Dec 9 fix round): otplib v12 defaults the TOTP verification
+// window to 0 — only the exact current 30-second step is accepted — and
+// `authenticator.verify({ token, secret, window })` IGNORES a per-call
+// window (verify() only reads token/secret; the window comes from the
+// instance options). Any clock offset between the user's authenticator
+// app and the server that crosses a step boundary therefore rejects a
+// genuine code, and with an offset of ~30 s or more almost every code
+// fails while enrolment (verified minutes earlier, inside one agreeing
+// step) still succeeds. Allow ±1 step (RFC 6238 recommended tolerance):
+// a code from the previous, current, or next 30-second step verifies.
+// This does not weaken MFA materially — the code is still single-step,
+// 6 digits, and time-bound — and far-off/wrong codes are still rejected.
+authenticator.options = { ...authenticator.options, window: 1 };
+
 export const SESSION_COOKIE = "onedocket-session";
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const BCRYPT_ROUNDS = 12;
@@ -226,6 +240,11 @@ export async function verifyMfa(
       }
     } catch {
       // Decryption failure (e.g. key rotated) — fall through to backup codes.
+      // Log it WITHOUT any secret/code material: silently swallowing this
+      // made the Dec 9 TOTP outage undiagnosable (every timed code failed
+      // while backup codes worked, with no signal as to why). A decrypt
+      // failure here means the stored enrolment cannot verify at all.
+      console.error("[auth] MFA secret decrypt failed for user", user.id, "— falling back to backup codes only");
     }
   }
   const codes = await db.mfaBackupCode.findMany({ where: { userId: user.id, usedAt: null } });

@@ -5,7 +5,7 @@
 // the email was already registered (enumeration-safe).
 "use client";
 
-import { Suspense, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Button, Card, Field, Input, Textarea } from "@/components/ui/primitives";
@@ -38,8 +38,29 @@ function RegisterForm() {
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
+  // R3 — the slug is checked against the server (GET /api/auth/register):
+  // an unknown slug shows the invalid-link page, exactly like a missing
+  // slug. While checking, the loading state shows. A failed check
+  // (e.g. DB down) fails open to the form — the POST refuses an unknown
+  // slug with a plain error, so nothing can register against a bogus firm.
+  const [slugState, setSlugState] = useState<"checking" | "valid" | "invalid">("checking");
+  useEffect(() => {
+    if (!firm) { setSlugState("invalid"); return; }
+    let live = true;
+    fetch(`/api/auth/register?slug=${encodeURIComponent(firm)}`)
+      .then((r) => r.json().catch(() => ({})))
+      .then((d) => { if (live) setSlugState(d.valid === false ? "invalid" : "valid"); })
+      .catch(() => { if (live) setSlugState("valid"); });
+    return () => { live = false; };
+  }, [firm]);
 
-  if (!firm) {
+  if (slugState === "checking") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f6f7f9] px-4"><p className="text-[15px] text-[#5b6577]">Loading…</p></div>
+    );
+  }
+
+  if (slugState === "invalid") {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#f6f7f9] px-4">
         <div className="w-full max-w-[420px]">

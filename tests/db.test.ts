@@ -261,6 +261,70 @@ describe.skipIf(!TEST_DB)("database — seed round-trip and reconciliation (real
     expect((await verifyMfa(db!, s2.token, legacyCode)).ok).toBe(true);
   }, 30_000);
 
+  // DEFECT-1 (Dec 9 fix round): otplib v12 defaults the TOTP window to 0,
+  // so a genuine code from a phone whose clock is offset from the server
+  // by ~30 s is rejected — six straight rejections on Dec 9, incl. one
+  // from a 2-minute-old enrolment, while backup codes kept working. The
+  // fix allows ±1 step. These tests simulate the phone with a skewed
+  // epoch: codes for the previous/next step must verify, a code from an
+  // hour ago and a wrong code must not.
+  it("MFA drift window: ±1 step codes verify through the stored secret, far-off and wrong codes do not", async () => {
+    const nair = await db!.user.findUnique({ where: { email: "nair@harbourlaw.example" } });
+    expect(nair).not.toBeNull();
+    expect(nair!.mfaEnabled).toBe(false);
+    const { secret } = generateMfaSecret("nair@harbourlaw.example");
+    const enrolled = await enrolMfa(db!, nair!.id, secret, authenticator.generate(secret));
+    expect(enrolled.ok).toBe(true);
+    // Phone-side authenticator with a skewed clock: same plugins, fixed epoch.
+    const phoneAt = (epochMs: number) =>
+      authenticator.create({ ...authenticator.options, epoch: epochMs });
+    const stepStart = Math.floor(Date.now() / 30_000) * 30_000;
+    // A code for the PREVIOUS step (phone 30 s behind) must verify.
+    const prevStepCode = phoneAt(stepStart - 30_000).generate(secret);
+    expect(verifyTotp(secret, prevStepCode)).toBe(true);
+    // A code for the NEXT step (phone 30 s ahead) must verify.
+    const nextStepCode = phoneAt(stepStart + 30_000).generate(secret);
+    expect(verifyTotp(secret, nextStepCode)).toBe(true);
+    // And through the full stored-secret path (decrypt + verifyMfa).
+    const s1 = await signIn(db!, "nair@harbourlaw.example", DEMO_PASSWORD);
+    expect(s1.ok).toBe(true);
+    if (!s1.ok) throw new Error("MFA sign-in failed");
+    expect(s1.needsMfa).toBe(true);
+    const drifted = phoneAt(Math.floor(Date.now() / 30_000) * 30_000 - 30_000).generate(secret);
+    expect((await verifyMfa(db!, s1.token, drifted)).ok).toBe(true);
+    // Far-off code (phone an hour behind) and wrong code are rejected.
+    const oldCode = phoneAt(Date.now() - 3_600_000).generate(secret);
+    expect(verifyTotp(secret, oldCode)).toBe(false);
+    const current = authenticator.generate(secret);
+    const wrong = current === "000000" ? "000001" : "000000";
+    expect(verifyTotp(secret, wrong)).toBe(false);
+    const s2 = await signIn(db!, "nair@harbourlaw.example", DEMO_PASSWORD);
+    if (!s2.ok) throw new Error("second MFA sign-in failed");
+    expect((await verifyMfa(db!, s2.token, wrong)).ok).toBe(false);
+  }, 30_000);
+
+  // DEFECT-1 follow-up: re-enrolment replaces the old secret — codes from
+  // the previous enrolment must stop working, codes from the new one work.
+  it("MFA re-enrolment: new secret verifies, old secret stops verifying", async () => {
+    const roy = await db!.user.findUnique({ where: { email: "roy@harbourlaw.example" } });
+    expect(roy).not.toBeNull();
+    expect(roy!.mfaEnabled).toBe(false);
+    const first = generateMfaSecret("roy@harbourlaw.example");
+    const enrolled1 = await enrolMfa(db!, roy!.id, first.secret, authenticator.generate(first.secret));
+    expect(enrolled1.ok).toBe(true);
+    const second = generateMfaSecret("roy@harbourlaw.example");
+    const enrolled2 = await enrolMfa(db!, roy!.id, second.secret, authenticator.generate(second.secret));
+    expect(enrolled2.ok).toBe(true);
+    expect(enrolled2.backupCodes!.length).toBe(10);
+    const s1 = await signIn(db!, "roy@harbourlaw.example", DEMO_PASSWORD);
+    expect(s1.ok).toBe(true);
+    if (!s1.ok) throw new Error("MFA sign-in failed");
+    expect((await verifyMfa(db!, s1.token, authenticator.generate(first.secret))).ok).toBe(false);
+    const s2 = await signIn(db!, "roy@harbourlaw.example", DEMO_PASSWORD);
+    if (!s2.ok) throw new Error("second MFA sign-in failed");
+    expect((await verifyMfa(db!, s2.token, authenticator.generate(second.secret))).ok).toBe(true);
+  }, 30_000);
+
   // Phase 4c fix round — A. Anand is the unenrolled Lawyer demo user
   // for future UAT: participant on the Chen matter only, never
   // responsible lawyer, no new matter, no figure changes.

@@ -9,14 +9,17 @@ import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Card, Field, Input, Textarea, Pill } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { getMyIntake, getFirmIntake, clientStageLabel } from "@/lib/services/intake";
+import { getMyIntake, getFirmIntake, clientStageLabel, formatIntakeParties, formatIntakeKeyDates } from "@/lib/services/intake";
 import { IntakeStagePill, PortalNote } from "@/components/portal";
 import {
   runConflictCheckAction, acceptIntakeAction, declineIntakeAction, onboardingAction,
+  uploadEngagementLetterAction, acceptEngagementAction,
   setRetainerRequirementAction, createMatterFromIntakeAction, addIntakeDocumentAction,
+  submitIntakeAction,
 } from "../actions";
 
 export const dynamic = "force-dynamic";
+const CLASSIFICATIONS = ["Civil litigation", "Family", "Real estate", "Corporate", "Other"];
 
 export default async function IntakeDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const ctx = await requireSession();
@@ -30,6 +33,11 @@ export default async function IntakeDetailPage({ params }: { params: Promise<{ i
     const intake = await getMyIntake(db, actor, id);
     if (!intake) notFound();
     const editable = ["submitted", "in_review"].includes(intake.status);
+    const isDraft = intake.status === "draft";
+    // E5 — the engagement letter the firm designated for this intake.
+    const letter = intake.documents.find((d) => d.id === intake.engagementDocumentId) ?? null;
+    const canAcceptEngagement = !!letter && ["accepted", "onboarding"].includes(intake.status);
+    const engagementAccepted = ["engagement", "retainer", "matter_created"].includes(intake.status);
     return (
       <div>
         <div className="mb-3">
@@ -51,10 +59,56 @@ export default async function IntakeDetailPage({ params }: { params: Promise<{ i
             <p className="mt-2 text-[15px]">Your case is open: <Link href={`/app/my-cases/${intake.matter.id}`}>{intake.matter.reference} — {intake.matter.title}</Link></p>
           )}
           <p className="mt-3 text-[15px] text-[#5b6577]">{intake.description}</p>
+          {/* DEFECT 2 — a draft had no submit control anywhere: the
+              detail page showed "Finish and submit your request when
+              you're ready" with nothing to click, and /app/intake
+              started a new intake instead. A draft is submitted from
+              here: the fields are editable first, because a draft
+              saved at registration may be too short to submit
+              (validation runs server-side in submitIntake). */}
+          {isDraft && (
+            <div className="mt-4">
+              <h3 className="text-[15px] font-semibold">Finish your request</h3>
+              <p className="mt-1 text-[13px] text-[#5b6577]">Review and edit below, then submit — the firm only sees your request once you submit it.</p>
+              <div className="mt-3">
+                <ActionForm action={submitIntakeAction} submitLabel="Submit my request">
+                  <input type="hidden" name="intakeId" value={intake.id} />
+                  <Field label="What is this about?" htmlFor="classification">
+                    <select id="classification" name="classification" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]" defaultValue={intake.classification ?? "Civil litigation"}>
+                      {CLASSIFICATIONS.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="One-line title" htmlFor="title"><Input id="title" name="title" required maxLength={120} defaultValue={intake.title} /></Field>
+                  <Field label="Your story — at least 20 characters" htmlFor="description"><Textarea id="description" name="description" rows={4} required defaultValue={intake.description} /></Field>
+                  <Field label="Other parties involved (one per line — name | role, e.g. opposing party)" htmlFor="parties"><Textarea id="parties" name="parties" rows={2} defaultValue={formatIntakeParties(intake.parties)} /></Field>
+                  <Field label="Key dates (one per line — label | date, e.g. incident date | 2026-01-15)" htmlFor="keyDates"><Textarea id="keyDates" name="keyDates" rows={2} defaultValue={formatIntakeKeyDates(intake.keyDates)} /></Field>
+                  <FormFieldError name="title" /><FormFieldError name="description" />
+                </ActionForm>
+              </div>
+            </div>
+          )}
           {intake.documents.length > 0 && (
             <ul className="mt-3 list-disc pl-5 text-[15px]">
               {intake.documents.map((d) => <li key={d.id}>{d.name} ({d.sizeBytes ? `${Math.round(d.sizeBytes / 1024)} KB` : "—"})</li>)}
             </ul>
+          )}
+          {canAcceptEngagement && letter && (
+            <div className="mt-4">
+              <h3 className="text-[15px] font-semibold">Engagement letter</h3>
+              <p className="mt-1 text-[15px]">
+                <a href={`/api/intake-documents/${letter.id}/download`}>{letter.name}</a> — read it, then accept below.
+              </p>
+              <div className="mt-2">
+                <ActionForm action={acceptEngagementAction} submitLabel="I accept the engagement">
+                  <input type="hidden" name="intakeId" value={intake.id} />
+                  <input type="hidden" name="documentId" value={letter.id} />
+                </ActionForm>
+              </div>
+              <p className="mt-2 text-[13px] text-[#5b6577]">Your acceptance is recorded — it is not an electronic signature.</p>
+            </div>
+          )}
+          {engagementAccepted && (
+            <p className="mt-3 text-[15px]">You accepted the engagement{letter ? ` (${letter.name})` : ""}.</p>
           )}
           {editable && (
             <div className="mt-4">
@@ -80,6 +134,9 @@ export default async function IntakeDetailPage({ params }: { params: Promise<{ i
   const keyDates = Array.isArray(intake.keyDates) ? intake.keyDates as { label: string; date: string }[] : [];
   const checklist = (intake.onboardingChecklist ?? {}) as Record<string, unknown>;
   const canAccept = ["submitted", "in_review"].includes(intake.status) && intake.client.conflictCheckStatus === "passed";
+  // E5 — the engagement letter the firm designated for this intake.
+  const letter = intake.documents.find((d) => d.id === intake.engagementDocumentId) ?? null;
+  const engagementAccepted = ["engagement", "retainer", "matter_created"].includes(intake.status);
   return (
     <div>
       <div className="mb-3">
@@ -123,7 +180,11 @@ export default async function IntakeDetailPage({ params }: { params: Promise<{ i
           <h2>Actions</h2>
           <div className="mt-3 flex flex-wrap gap-2">
             <ActionForm action={runConflictCheckAction} submitLabel="Run conflict check"><input type="hidden" name="intakeId" value={intake.id} /></ActionForm>
-            <ActionForm action={createMatterFromIntakeAction} submitLabel="Create the matter"><input type="hidden" name="intakeId" value={intake.id} /></ActionForm>
+            {engagementAccepted ? (
+              <ActionForm action={createMatterFromIntakeAction} submitLabel="Create the matter"><input type="hidden" name="intakeId" value={intake.id} /></ActionForm>
+            ) : (
+              <p className="text-[13px] text-[#5b6577]">Matter creation unlocks after the client accepts the engagement.</p>
+            )}
           </div>
           {["submitted", "in_review"].includes(intake.status) && (
             <div className="mt-4 grid gap-4 md:grid-cols-2">
@@ -174,13 +235,37 @@ export default async function IntakeDetailPage({ params }: { params: Promise<{ i
                 </ActionForm>
               </div>
               <div>
+                <h3 className="mb-2 text-[15px] font-semibold">Engagement letter</h3>
+                {letter ? (
+                  <p className="mb-2 text-[15px]">
+                    <a href={`/api/intake-documents/${letter.id}/download`}>{letter.name}</a>
+                    {engagementAccepted ? " — accepted by the client." : " — waiting for the client to accept."}
+                  </p>
+                ) : (
+                  <p className="mb-2 text-[13px] text-[#5b6577]">No engagement letter uploaded yet — the client cannot accept until you upload one.</p>
+                )}
+                {["accepted", "onboarding"].includes(intake.status) && (
+                  <ActionForm action={uploadEngagementLetterAction} submitLabel={letter ? "Replace engagement letter" : "Upload engagement letter"} encType="multipart/form-data">
+                    <input type="hidden" name="intakeId" value={intake.id} />
+                    <Field label="File (10 MB limit)" htmlFor="engagementFile"><Input id="engagementFile" name="file" type="file" required /></Field>
+                  </ActionForm>
+                )}
+                {engagementAccepted && (
+                  <p className="mt-2 text-[13px] text-[#5b6577]">The accepted letter is part of the audited record and can no longer be swapped.</p>
+                )}
+              </div>
+              <div>
                 <h3 className="mb-2 text-[15px] font-semibold">Retainer requirement</h3>
                 <p className="mb-2 text-[13px] text-[#5b6577]">Sets the amount the client must pay. No money moves here — the trust receipt lands only when the client pays through the portal.</p>
-                <ActionForm action={setRetainerRequirementAction} submitLabel="Set retainer requirement">
-                  <input type="hidden" name="intakeId" value={intake.id} />
-                  <Field label="Retainer amount (whole CAD dollars)" htmlFor="amount"><Input id="amount" name="amount" type="number" min={1} required defaultValue={intake.retainerAmount ?? ""} /></Field>
-                </ActionForm>
-                <p className="mt-2 text-[13px] text-[#5b6577]">Client-facing stage: {clientStageLabel(intake.status)}. Engagement is accepted by the client from their portal (audited click) — the matter step stays available after that.</p>
+                {engagementAccepted ? (
+                  <ActionForm action={setRetainerRequirementAction} submitLabel="Set retainer requirement">
+                    <input type="hidden" name="intakeId" value={intake.id} />
+                    <Field label="Retainer amount (whole CAD dollars)" htmlFor="amount"><Input id="amount" name="amount" type="number" min={1} required defaultValue={intake.retainerAmount ?? ""} /></Field>
+                  </ActionForm>
+                ) : (
+                  <p className="text-[13px] text-[#5b6577]">Locked until the client accepts the engagement.</p>
+                )}
+                <p className="mt-2 text-[13px] text-[#5b6577]">Client-facing stage: {clientStageLabel(intake.status)}. The client accepts the engagement from their portal (audited click); retainer and matter creation unlock after that.</p>
               </div>
             </div>
           )}

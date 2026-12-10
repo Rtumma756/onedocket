@@ -11,6 +11,7 @@ import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { getThread } from "@/lib/services/messages";
 import { PortalNote } from "@/components/portal";
+import { hasPermission } from "@/lib/permissions";
 import { sendMessageAction, hideMessageAction, createRequestAction } from "../actions";
 import { REQUEST_TEMPLATES } from "@/lib/services/requests";
 
@@ -26,6 +27,11 @@ export default async function ThreadPage({ params }: { params: Promise<{ matterI
   const thread = await getThread(getDb(), actor, matterId);
   if (!thread) notFound();
   const canDraft = !isClient && !isLawyer;
+  // C15 — the form is only shown to roles that can actually submit it
+  // (requests.write: lawyers and paralegals). A Legal Assistant holds
+  // requests.read only; showing them the form would repeat the refused
+  // submit the QA round caught for paralegals.
+  const canRequest = !isClient && hasPermission(ctx.user.roles, "requests", "write");
   return (
     <div>
       <div className="mb-3">
@@ -77,7 +83,7 @@ export default async function ThreadPage({ params }: { params: Promise<{ matterI
       ) : (
         <Card className="mb-6"><p className="text-[15px]">This case is closed — messages are read-only.</p></Card>
       )}
-      {!isClient && thread.matter.status !== "closed" && (
+      {canRequest && thread.matter.status !== "closed" && (
         <Card>
           <h2>Ask the client</h2>
           <p className="mb-3 text-[13px] text-[#5b6577]">A requirement for the client — they answer it from Tasks &amp; Requests. Suggestions: {REQUEST_TEMPLATES.join(" · ")}.</p>

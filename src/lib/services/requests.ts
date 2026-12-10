@@ -100,7 +100,11 @@ export async function createClientRequest(
   db: Db, actor: Actor,
   input: { matterId: string; title: string; instructions: string; kind: string; dueAt?: string | null; questions?: string[] },
 ) {
-  requireOrgPermission(actor, "matters", "write");
+  // C15 fix: the gate is requests.write — the permission the role
+  // actually holds. Paralegals hold requests.write (and no
+  // matters.write); gating on matters.write refused their submits
+  // while the thread page still showed them the form.
+  requireOrgPermission(actor, "requests", "write");
   const access = await matterAccessFor(db, actor, input.matterId);
   if (access.matter.status === "closed") throw new ValidationError("This case is closed — new requests cannot be created.");
   if (!REQUEST_KINDS.includes(input.kind as (typeof REQUEST_KINDS)[number])) {

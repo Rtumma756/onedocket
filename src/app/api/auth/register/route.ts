@@ -1,8 +1,25 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
-import { hashIp, registerClient } from "@/lib/services/registration";
+import { hashIp, registerClient, resolveFirmBySlug } from "@/lib/services/registration";
 import { ValidationError } from "@/lib/access";
+
+/** R3 — slug check for the registration form: GET ?slug=<slug> (or
+ *  ?firm=) returns only { valid: boolean } — never a firm name, so an
+ *  unknown slug cannot be used to enumerate firms. The page shows the
+ *  plain invalid-link page when valid is false. */
+export async function GET(req: NextRequest) {
+  const slug = req.nextUrl.searchParams.get("slug") ?? req.nextUrl.searchParams.get("firm");
+  try {
+    const firm = await resolveFirmBySlug(getDb(), slug);
+    return NextResponse.json({ valid: firm !== null });
+  } catch (e) {
+    if ((e as Error).name === "DatabaseNotConfiguredError") {
+      return NextResponse.json({ error: "Database not connected." }, { status: 503 });
+    }
+    return NextResponse.json({ error: "Something went wrong. Try again." }, { status: 500 });
+  }
+}
 
 const Body = z.object({
   slug: z.string().min(1),
@@ -17,8 +34,7 @@ const Body = z.object({
   intakeDescription: z.string().optional(),
 });
 
-export async function POST(req: NextRequest) {
-  const parsed = Body.safeParse(await req.json().catch(() => null));
+export async function POST(req: NextRequest) {  const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Check the form and try again." }, { status: 400 });
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
   try {

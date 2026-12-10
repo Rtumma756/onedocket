@@ -26,6 +26,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, getSessionContext } from "./lib/auth";
 import { getDb } from "./lib/db";
+import { isPendingExternalAllowedPath } from "./lib/portal-access";
 
 // Portal routes an external user may open. Everything else under
 // /app redirects to /app/my-cases.
@@ -50,20 +51,30 @@ function isPortalPath(pathname: string): boolean {
 export async function proxy(req: NextRequest): Promise<NextResponse> {
   if (req.method !== "GET") return NextResponse.next();
   const { pathname } = req.nextUrl;
-  if (isPortalPath(pathname)) return NextResponse.next();
   const token = req.cookies.get(SESSION_COOKIE)?.value;
   if (!token) return NextResponse.next();
   let roles: string[];
+  let status: string | undefined;
   try {
     const ctx = await getSessionContext(getDb(), token);
     if (!ctx) return NextResponse.next();
     roles = ctx.user.roles;
+    status = ctx.user.status;
   } catch {
     // No database, or the session cannot be resolved: fail open and
     // let the page's own session gate decide.
     return NextResponse.next();
   }
   if (!roles.some((r) => EXTERNAL_ROLES.includes(r))) return NextResponse.next();
+  // R11 — a pending external user (self-registered, not yet accepted)
+  // sees only the waiting room: My Cases, /app/intake and /app/profile.
+  // Every other /app route redirects them to /app/my-cases. The portal
+  // pages themselves show only empty states, so this is a conformance
+  // fix (the UAT contract), not a leak fix.
+  if (status === "pending" && !isPendingExternalAllowedPath(pathname)) {
+    return NextResponse.redirect(new URL("/app/my-cases", req.url));
+  }
+  if (isPortalPath(pathname)) return NextResponse.next();
   // /app itself is the firm home — a client belongs on My Cases.
   return NextResponse.redirect(new URL("/app/my-cases", req.url));
 }
