@@ -69,6 +69,29 @@ function callTool(name, args) {
   });
 }
 
+// upload_file is idempotent (same file + sha), but the connector grant
+// fails intermittently ("query ... connector grant") — Dec 10 production
+// deploy failed twice mid-upload on it. Retry grant errors so one flaky
+// call does not kill a 160-file deploy. create_deployment is NOT retried
+// here: a failed write may have completed, and a duplicate deployment
+// would be confusing (see connector doc).
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function callToolWithRetry(name, args, attempts = 5) {
+  let lastErr;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      return await callTool(name, args);
+    } catch (e) {
+      lastErr = e;
+      if (!/grant/i.test(e.message) || i === attempts) throw e;
+      const waitMs = 5000 * i;
+      console.log(`  ${name} grant error (attempt ${i}/${attempts}), retrying in ${waitMs / 1000}s...`);
+      await sleep(waitMs);
+    }
+  }
+  throw lastErr;
+}
+
 const saved = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(ROOT, ".vercel-project.json"), "utf-8")); }
   catch { return null; }
@@ -81,7 +104,7 @@ for (const rel of files) {
   const buf = fs.readFileSync(path.join(ROOT, rel));
   const sha = createHash("sha1").update(buf).digest("hex");
   console.log(`  ${rel} (${buf.length} bytes)`);
-  const res = await callTool("upload_file", {
+  const res = await callToolWithRetry("upload_file", {
     teamId: TEAM_ID,
     xVercelDigest: sha,
     contentLength: buf.length,
