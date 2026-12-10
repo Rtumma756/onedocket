@@ -34,7 +34,7 @@ export async function GET() {
     return new NextResponse(csv, {
       headers: {
         "Content-Type": "text/csv",
-        "Content-Disposition": `attachment; filename="onedocket-audit-${new Date().toISOString().slice(0, 10)}.csv"`,
+        "Content-Disposition": `attachment; filename="securcase-audit-${new Date().toISOString().slice(0, 10)}.csv"`,
       },
     });
   } catch (e) {

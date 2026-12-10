@@ -6,10 +6,13 @@
 // figures, clearly labelled — never live firm data. The proof strip
 // below shows STATIC DEMO figures (loadHomepageProof) — fixed
 // illustrative numbers, clearly labelled. The public page never queries
-// a firm's ledger. "Watch Demo" scrolls to the demo mockup (#demo),
-// whose caption links to the live demo firm sign-in
+// a firm's ledger. "Watch Demo" scrolls to the distinct live-demo
+// section below the hero (#demo), which reuses the dashboard mockup
+// and links to the live demo firm sign-in
 // (tremblay@harbourlaw.example + demo password) — there is no video.
-import type { CSSProperties } from "react";
+// "Get Started Free" carries the demo-firm registration link
+// (/auth/register?firm=harbour-law) so a first-time visitor lands on
+// a working form, never the bare invalid-link page.
 import Link from "next/link";
 import { loadHomepageProof } from "../lib/firm";
 import { fmtMoneyWhole } from "../lib/utils";
@@ -94,6 +97,76 @@ const MOCK_MATTERS = [
   { title: "Litigation – Case #4587", status: "Hearing", tone: "amber" as const, progress: 86 },
 ];
 
+// Laptop mockup — the real dashboard pattern (sidebar + stat cards +
+// My Matters list) with ILLUSTRATIVE demo figures, clearly labelled.
+// Shared by the hero and the distinct live-demo section below it.
+function DashboardMockup() {
+  return (
+    <>
+      <div className="overflow-hidden rounded-t-[16px] border border-[#1b2a4a] bg-[#1b2a4a] p-2 pb-0 shadow-[0_16px_40px_rgba(16,24,40,0.18)]">
+        <div className="flex overflow-hidden rounded-t-[10px] bg-[#f6f7f9] text-left">
+          <div className="hidden w-[150px] shrink-0 flex-col gap-0.5 bg-white p-3 sm:flex">
+            <div className="mb-2 flex items-center gap-1.5 px-1">
+              <SecurCaseMark className="h-5 w-5" />
+              <span className="text-[13px] font-bold text-[#1b2a4a]">
+                Secur<span className="text-[#1d4ed8]">Case</span>
+              </span>
+            </div>
+            {["Dashboard", "Clients", "Matters", "Documents", "Calendar", "Tasks", "Billing", "Reports"].map(
+              (item) => (
+                <span
+                  key={item}
+                  className={`rounded-[6px] px-2 py-1.5 text-[12px] ${
+                    item === "Dashboard" ? "bg-[#1d4ed8] font-semibold text-white" : "text-[#5b6577]"
+                  }`}
+                >
+                  {item}
+                </span>
+              ),
+            )}
+          </div>
+          <div className="min-w-0 flex-1 p-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[16px]">Welcome back</h2>
+              <span className="text-[12px] text-[#8a94a6]">Illustrative demo figures</span>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {[
+                { n: "24", l: "Active Matters" },
+                { n: "12", l: "Clients" },
+                { n: "5", l: "Due Today" },
+                { n: "3", l: "Upcoming" },
+              ].map((s) => (
+                <div key={s.l} className="rounded-[10px] border border-[#d9dee6] bg-white p-2.5">
+                  <div className="text-[20px] font-bold leading-none text-[#1a2233]">{s.n}</div>
+                  <div className="mt-1 text-[11px] leading-tight text-[#5b6577]">{s.l}</div>
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 rounded-[10px] border border-[#d9dee6] bg-white p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[13px] font-semibold">My Matters</span>
+                <span className="text-[12px] text-[#1d4ed8]">View All →</span>
+              </div>
+              {MOCK_MATTERS.map((m) => (
+                <div key={m.title} className="mt-2 flex items-center gap-2 border-t border-[#f2f4f7] pt-2 first:border-0 first:pt-0">
+                  <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{m.title}</span>
+                  <span className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-[#eef1f6] sm:block">
+                    <span className="block h-full rounded-full bg-[#22a06b]" style={{ width: `${m.progress}%` }} />
+                  </span>
+                  <Pill tone={m.tone}>{m.status}</Pill>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="mx-auto h-3 w-[92%] rounded-b-[12px] bg-[#d9dee6]" />
+      <div className="mx-auto h-1.5 w-[70%] rounded-b-[8px] bg-[#c3cad6]" />
+    </>
+  );
+}
+
 export default async function Homepage() {
   const proof = await loadHomepageProof();
   return (
@@ -134,7 +207,7 @@ export default async function Homepage() {
             Log In
           </span>
         </Link>
-        <Link href="/auth/register">
+        <Link href="/auth/register?firm=harbour-law">
           <Button>Get Started →</Button>
         </Link>
       </header>
@@ -161,7 +234,7 @@ export default async function Homepage() {
                   Manage every client, every matter and every deadline. All in one place.
                 </p>
                 <div className="mt-7 flex flex-wrap items-center gap-4">
-                  <Link href="/auth/register">
+                  <Link href="/auth/register?firm=harbour-law">
                     <Button>Get Started Free →</Button>
                   </Link>
                   <Link href="#demo">
@@ -181,95 +254,33 @@ export default async function Homepage() {
                 </p>
               </div>
 
-              {/* Demo dashboard mockup + floating feature cards */}
-              <div id="demo" className="relative scroll-mt-24">
-                <div className="relative">
-                  {/* Floating feature cards — grid on phone, floating around the laptop on desktop */}
-                  <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:pointer-events-none lg:absolute lg:inset-0 lg:z-10 lg:mb-0 lg:block">
-                    {FEATURE_CARDS.map((f, i) => (
-                      <div
-                        key={f.label}
-                        style={
-                          {
-                            "--sc-top": ["-8px", "12px", "-2px", "16px", "4px", "22px"][i],
-                            "--sc-left": ["0%", "17%", "34%", "51%", "68%", "83%"][i],
-                          } as CSSProperties
-                        }
-                        className={`sc-float flex flex-col items-center gap-1 rounded-[16px] border border-[#d9dee6] bg-white px-3 py-3 text-center shadow-[0_8px_24px_rgba(16,24,40,0.12)] lg:pointer-events-auto lg:absolute lg:w-[104px] lg:[left:var(--sc-left)] lg:[top:var(--sc-top)] ${i % 2 ? "sc-float-slow" : ""}`}
-                      >
-                        <FeatureIcon d={f.icon} />
-                        <span className="text-[13px] font-semibold leading-tight text-[#1a2233]">
-                          {f.label}
-                          <br />
-                          {f.sub}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Laptop mockup — the real dashboard pattern, illustrative figures */}
-                  <div className="relative mx-auto mt-2 max-w-[640px] lg:mt-24">
-                    <div className="overflow-hidden rounded-t-[16px] border border-[#1b2a4a] bg-[#1b2a4a] p-2 pb-0 shadow-[0_16px_40px_rgba(16,24,40,0.18)]">
-                      <div className="flex overflow-hidden rounded-t-[10px] bg-[#f6f7f9] text-left">
-                        <div className="hidden w-[150px] shrink-0 flex-col gap-0.5 bg-white p-3 sm:flex">
-                          <div className="mb-2 flex items-center gap-1.5 px-1">
-                            <SecurCaseMark className="h-5 w-5" />
-                            <span className="text-[13px] font-bold text-[#1b2a4a]">
-                              Secur<span className="text-[#1d4ed8]">Case</span>
-                            </span>
-                          </div>
-                          {["Dashboard", "Clients", "Matters", "Documents", "Calendar", "Tasks", "Billing", "Reports"].map(
-                            (item) => (
-                              <span
-                                key={item}
-                                className={`rounded-[6px] px-2 py-1.5 text-[12px] ${
-                                  item === "Dashboard" ? "bg-[#1d4ed8] font-semibold text-white" : "text-[#5b6577]"
-                                }`}
-                              >
-                                {item}
-                              </span>
-                            ),
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1 p-4">
-                          <div className="flex items-center justify-between">
-                            <h2 className="text-[16px]">Welcome back</h2>
-                            <span className="text-[12px] text-[#8a94a6]">Illustrative demo figures</span>
-                          </div>
-                          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                            {[
-                              { n: "24", l: "Active Matters" },
-                              { n: "12", l: "Clients" },
-                              { n: "5", l: "Due Today" },
-                              { n: "3", l: "Upcoming" },
-                            ].map((s) => (
-                              <div key={s.l} className="rounded-[10px] border border-[#d9dee6] bg-white p-2.5">
-                                <div className="text-[20px] font-bold leading-none text-[#1a2233]">{s.n}</div>
-                                <div className="mt-1 text-[11px] leading-tight text-[#5b6577]">{s.l}</div>
-                              </div>
-                            ))}
-                          </div>
-                          <div className="mt-3 rounded-[10px] border border-[#d9dee6] bg-white p-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[13px] font-semibold">My Matters</span>
-                              <span className="text-[12px] text-[#1d4ed8]">View All →</span>
-                            </div>
-                            {MOCK_MATTERS.map((m) => (
-                              <div key={m.title} className="mt-2 flex items-center gap-2 border-t border-[#f2f4f7] pt-2 first:border-0 first:pt-0">
-                                <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{m.title}</span>
-                                <span className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-[#eef1f6] sm:block">
-                                  <span className="block h-full rounded-full bg-[#22a06b]" style={{ width: `${m.progress}%` }} />
-                                </span>
-                                <Pill tone={m.tone}>{m.status}</Pill>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
+              {/* Demo dashboard mockup + floating feature cards.
+                  The cards sit in normal flow ABOVE the laptop (staggered
+                  row on desktop, grid on phone) — never absolute over it —
+                  so they cannot cover the dashboard: heading, title and
+                  all four stat tiles stay fully visible at any width.
+                  At lg the row wraps to 2x3 (six 104px cards cannot fit
+                  one row in the ~500px column); at xl it is one row. */}
+              <div className="relative">
+                <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:mb-3 lg:items-start xl:flex xl:gap-2">
+                  {FEATURE_CARDS.map((f, i) => (
+                    <div
+                      key={f.label}
+                      className={`sc-float flex flex-col items-center gap-1 rounded-[16px] border border-[#d9dee6] bg-white px-3 py-3 text-center shadow-[0_8px_24px_rgba(16,24,40,0.12)] xl:min-w-0 xl:flex-1 ${["lg:mt-0", "lg:mt-5", "lg:mt-1.5", "lg:mt-6", "lg:mt-3", "lg:mt-7"][i]} ${i % 2 ? "sc-float-slow" : ""}`}
+                    >
+                      <FeatureIcon d={f.icon} />
+                      <span className="text-[13px] font-semibold leading-tight text-[#1a2233]">
+                        {f.label}
+                        <br />
+                        {f.sub}
+                      </span>
                     </div>
-                    <div className="mx-auto h-3 w-[92%] rounded-b-[12px] bg-[#d9dee6]" />
-                    <div className="mx-auto h-1.5 w-[70%] rounded-b-[8px] bg-[#c3cad6]" />
-                  </div>
+                  ))}
+                </div>
+
+                {/* Laptop mockup — the real dashboard pattern, illustrative figures */}
+                <div className="relative mx-auto mt-2 max-w-[640px]">
+                  <DashboardMockup />
                 </div>
 
                 <div className="mt-2 flex justify-center">
@@ -301,6 +312,28 @@ export default async function Homepage() {
               ))}
             </div>
           </div>
+        </section>
+
+        {/* Live demo — a DISTINCT section below the hero. "Watch Demo"
+            scrolls here (the page visibly moves down to it); the hero
+            mockup above stays as the hero visual. No video — the real
+            product with demo data; the caption links to the live demo
+            firm sign-in. */}
+        <section id="demo" className="mx-auto max-w-[1200px] scroll-mt-24 px-4 py-14 sm:px-6">
+          <p className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#1d4ed8]">Live demo</p>
+          <h2 className="mt-2 text-[26px]">The real product — with demo data. No video.</h2>
+          <p className="mt-2 max-w-[640px] text-[17px] text-[#5b6577]">
+            This is the dashboard a firm sees on sign-in: matters, clients, deadlines and billing from one record.
+            Try it yourself — sign in as <span className="whitespace-nowrap font-mono">tremblay@harbourlaw.example</span>{" "}
+            with the demo password.
+          </p>
+          <div className="relative mx-auto mt-8 max-w-[720px]">
+            <DashboardMockup />
+          </div>
+          <p className="mt-4 text-center text-[13px] text-[#5b6577]">
+            The dashboard above is an illustrative demo — the figures are examples, not live firm data.{" "}
+            <Link href="/auth/signin">Open the live demo firm →</Link>
+          </p>
         </section>
 
         {/* Demo ledger proof — static DEMO figures, never live firm data */}
@@ -473,7 +506,7 @@ export default async function Homepage() {
             </Card>
           </div>
           <div className="mt-8">
-            <Link href="/auth/register">
+            <Link href="/auth/register?firm=harbour-law">
               <Button>Get Started Free</Button>
             </Link>
           </div>

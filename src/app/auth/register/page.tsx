@@ -61,16 +61,32 @@ function RegisterForm() {
     );
   }
 
+  // No slug, or an unknown slug: the plain invalid-link page — with a
+  // proper SecurCase header and a way forward. The demo firm is already
+  // public on the homepage, so linking its registration is fine; no
+  // other firm name or slug is ever listed here (R3).
   if (slugState === "invalid") {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#f6f7f9] px-4">
         <div className="w-full max-w-[420px]">
+          <div className="mb-6 text-center">
+            <SecurCaseLogo className="justify-center" />
+            <p className="mt-1 text-[13px] text-[#5b6577]">Register for SecurCase</p>
+          </div>
           <Card>
             <h1 className="text-[24px]">Registration link isn&apos;t valid</h1>
             <p className="mt-2 text-[15px] text-[#5b6577]">
               This registration link isn&apos;t valid. Ask the firm for its registration link.
             </p>
-            <p className="mt-4 text-[13px] text-[#5b6577]"><Link href="/">← Back to the homepage</Link></p>
+            <p className="mt-4 text-[15px] text-[#5b6577]">
+              Want to try SecurCase first?{" "}
+              <Link href="/auth/register?firm=harbour-law">Try the demo firm →</Link>
+            </p>
+            <p className="mt-4 text-[13px] text-[#5b6577]">
+              Already registered? <Link href="/auth/signin">Sign in</Link>
+              {" · "}
+              <Link href="/">← Back to the homepage</Link>
+            </p>
           </Card>
         </div>
       </div>

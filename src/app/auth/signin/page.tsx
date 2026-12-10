@@ -85,10 +85,13 @@ export default function SignInPage() {
             {" · "}
             New client? Ask the firm for its registration link.
           </p>
-          <p className="mt-4 text-[13px] text-[#5b6577]">
-            Demo firm: any <span className="font-mono">@harbourlaw.example</span> user — for example{" "}
-            <span className="font-mono">tremblay@harbourlaw.example</span> — with the demo password. Firm users are
-            asked to set up MFA on first sign-in.
+          <p className="mt-4 text-[13px] leading-relaxed text-[#5b6577]">
+            Demo firm — sign in with any <span className="whitespace-nowrap font-mono">@harbourlaw.example</span>{" "}
+            user, with the demo password.
+            <br />
+            For example: <span className="whitespace-nowrap font-mono">tremblay@harbourlaw.example</span>
+            <br />
+            Firm users are asked to set up MFA on first sign-in.
           </p>
         </Card>
         <p className="mt-4 text-center text-[13px] text-[#5b6577]">
