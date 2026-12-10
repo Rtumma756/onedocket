@@ -1,6 +1,8 @@
-// Placeholder for sections not built in Phase 4a. It says plainly what
-// is not built and which phase builds it — never a mock presented as
-// working.
+// Placeholder route for app sections. Every section that once routed
+// here is a real page now (Admin was the last, Dec 10) — the map below
+// is empty, so any /app/<section> that reaches here 404s. The page
+// stays so an unknown section fails closed with a 404 instead of
+// rendering a mock of a feature.
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";

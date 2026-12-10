@@ -1,7 +1,8 @@
 // SecurCase admin actions — role / permission changes.
 // Every change is permission-checked server-side AND audit-logged.
-// (UI for staff administration lands in a later phase; the function and
-// its tests ship in 4a so no later phase can add an unlogged path.)
+// The staff UI lives in src/app/app/admin (Dec 10 admin UI round);
+// these functions are its backend — they must never gain an
+// unlogged caller.
 import type { PrismaClient } from "@prisma/client";
 import { writeAuditEvent } from "./audit";
 import { PermissionDeniedError } from "./permissions";

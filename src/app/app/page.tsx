@@ -162,14 +162,12 @@ export default async function AppHome() {
 
       <div className="mt-6">
         <Callout>
-          <strong>What&apos;s built in Phase 4e:</strong> the client portal — My Cases (own matters, status, progress,
-          shared dates, shared documents, retainer balance, invoices), My Documents, Appointments and Billing &amp;
-          Payments for client-role users, with the firm pages closed to them — on top of Phase 4c (Trust &amp;
-          Retainers, Reports, case-outline view), Phase 4b (Matters, Clients, Docketing &amp; calendar, Documents,
-          Tasks, Time &amp; Billing) and the Phase 4a foundation. <strong>Not built yet:</strong> Administration (a
-          later phase), the AI Assistant (Phase 4d), and the portal&apos;s Messages, Tasks &amp; Requests and Profile
-          sections (a later phase). They are listed in the navigation so you can see where they will live, and each
-          one says plainly that it is not built yet.
+          <strong>What&apos;s built:</strong> the client portal — My Cases (own matters, status, progress,
+          shared dates, shared documents, retainer balance, invoices), My Documents, Appointments, Billing &amp;
+          Payments, Messages, Tasks &amp; Requests and Profile for client-role users, with the firm pages closed to
+          them — on top of Trust &amp; Retainers, Reports, case-outline view, Matters, Clients, Docketing &amp;
+          calendar, Documents, Tasks, Time &amp; Billing, the AI Assistant, and Administration (staff &amp; roles,
+          firm profile, firm-wide audit log, add a user) for the Firm Owner.
         </Callout>
       </div>
     </div>
