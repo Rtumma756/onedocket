@@ -21,7 +21,7 @@ import { PrismaClient } from "@prisma/client";
 import { ROLE_PERMISSION_MATRIX } from "../src/lib/permissions";
 import { matterAccessOrNull, visibleMattersWhere, type Actor } from "../src/lib/access";
 import { createClient, runConflictCheck } from "../src/lib/services/clients";
-import { createMatter, addParticipant } from "../src/lib/services/matters";
+import { createMatter, addParticipant, updateMatter } from "../src/lib/services/matters";
 import { createManualDocketEntry } from "../src/lib/services/docket";
 import { uploadDocument } from "../src/lib/services/documents";
 import { createTimeEntry, generateInvoice } from "../src/lib/services/billing";
@@ -187,5 +187,71 @@ describe.skipIf(!TEST_DB)("BUG 8 — detail pages enforce matter visibility (rea
     expect(await db!.matter.count({ where: visibleMattersWhere(unassignedLawyer) })).toBe(0);
     const asLawyer = await db!.matter.findMany({ where: visibleMattersWhere(lawyer) });
     expect(asLawyer.map((m) => m.id)).toContain(matterId);
+  });
+
+  // QA Obs 1 (Dec 10) — the matter's creator always keeps access: a
+  // matter created with NO responsible lawyer used to leave
+  // responsibleLawyerId NULL and 0 participant rows, so its creator
+  // (a plain Lawyer) got a bare 404 on detail/edit and the matter
+  // vanished from their list. createMatter now adds the creator as a
+  // participant; these tests pin that, plus the isolation that must
+  // survive it (same-firm unassigned and other-firm lawyers stay out).
+  it("creator with no responsible lawyer keeps detail/edit/list access", async () => {
+    const created = await createMatter(db!, lawyer, {
+      clientId, title: "Creator-only matter — no responsible lawyer",
+    });
+    expect(created.responsibleLawyerId).toBeNull();
+    const rows = await db!.matterParticipant.findMany({ where: { matterId: created.id } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].userId).toBe(lawyer.userId);
+    expect(rows[0].role).toBe("creator");
+    // Detail/edit gate: the exact call matters/[id] and matters/[id]/edit make.
+    const access = await matterAccessOrNull(db!, lawyer, created.id);
+    expect(access).not.toBeNull();
+    expect(access!.canRead).toBe(true);
+    expect(access!.canWrite).toBe(true);
+    const updated = await updateMatter(db!, lawyer, created.id, { title: "Creator-only matter — edited" });
+    expect(updated.title).toBe("Creator-only matter — edited");
+    // List: the creator's visible list includes the matter.
+    const listed = await db!.matter.findMany({ where: visibleMattersWhere(lawyer) });
+    expect(listed.map((m) => m.id)).toContain(created.id);
+    // Isolation still holds: same-firm unassigned lawyer and other-firm lawyer get null.
+    expect(await matterAccessOrNull(db!, unassignedLawyer, created.id)).toBeNull();
+    expect(await matterAccessOrNull(db!, otherFirmUser, created.id)).toBeNull();
+  });
+
+  it("creator who IS the responsible lawyer gets exactly one participant row", async () => {
+    const created = await createMatter(db!, lawyer, {
+      clientId, title: "Creator-is-responsible matter", responsibleLawyerId: lawyer.userId,
+    });
+    const rows = await db!.matterParticipant.findMany({ where: { matterId: created.id } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].userId).toBe(lawyer.userId);
+    expect(rows[0].role).toBe("responsible lawyer");
+    expect(await matterAccessOrNull(db!, lawyer, created.id)).not.toBeNull();
+  });
+
+  it("creator different from the responsible lawyer: both get participant rows", async () => {
+    const created = await createMatter(db!, lawyer, {
+      clientId, title: "Creator-plus-responsible matter", responsibleLawyerId: unassignedLawyer.userId,
+    });
+    const rows = await db!.matterParticipant.findMany({ where: { matterId: created.id } });
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.role).sort()).toEqual(["creator", "responsible lawyer"]);
+    expect(await matterAccessOrNull(db!, lawyer, created.id)).not.toBeNull();
+    expect(await matterAccessOrNull(db!, unassignedLawyer, created.id)).not.toBeNull();
+    expect(await matterAccessOrNull(db!, otherFirmUser, created.id)).toBeNull();
+  });
+
+  it("owner creating with no responsible lawyer adds no creator row (firm-wide access already covers them)", async () => {
+    const created = await createMatter(db!, owner, {
+      clientId, title: "Owner-created matter — no responsible lawyer",
+    });
+    expect(created.responsibleLawyerId).toBeNull();
+    const rows = await db!.matterParticipant.findMany({ where: { matterId: created.id } });
+    expect(rows).toHaveLength(0);
+    expect(await matterAccessOrNull(db!, owner, created.id)).not.toBeNull();
+    // …and the plain lawyer still has no access to the owner's matter.
+    expect(await matterAccessOrNull(db!, lawyer, created.id)).toBeNull();
   });
 });

@@ -8,7 +8,7 @@
 //     draft → Sent requires the invoices.approve permission.
 //   - Recording a payment against a Sent invoice updates collected /
 //     outstanding everywhere; an invoice is Paid when payments cover it.
-import { buildTimeEntry, entryDollars, findOverlap, UNBILLED_BILLABLE_STATUSES, type EntryStatus, type TimeEntryLike } from "../engines/finance";
+import { buildTimeEntry, entryDollars, entryRate, findOverlap, UNBILLED_BILLABLE_STATUSES, type EntryStatus, type TimeEntryLike } from "../engines/finance";
 import { writeAuditEvent } from "../audit";
 import {
   matterAccessFor, nextInvoiceNumber, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db,
@@ -599,11 +599,20 @@ export async function generateInvoice(db: Db, actor: Actor, input: GenerateInvoi
       status: "draft",
       items: {
         create: [
-          ...entries.map((e) => ({
-            timeEntryId: e.id,
-            description: `${e.description} (${Number(e.hours)} h × $${e.rate ?? 0})`,
-            amount: entryDollars({ hours: Number(e.hours), rate: e.rate ?? 0, category: e.activity, status: "Billable" } as TimeEntryLike),
-          })),
+          ...entries.map((e) => {
+            // The displayed rate is the RESOLVED rate (entryRate), not
+            // the raw stored rate: seeded/legacy entries carry rate
+            // NULL and resolve to the activity rate — the rate they
+            // were priced at. The raw rate rendered "× $0" while the
+            // amount was correct (QA Obs 2, Dec 10). The amount uses
+            // the same resolved rate via entryDollars.
+            const like = { hours: Number(e.hours), rate: e.rate ?? 0, category: e.activity, status: "Billable" } as TimeEntryLike;
+            return {
+              timeEntryId: e.id,
+              description: `${e.description} (${Number(e.hours)} h × $${entryRate(like)})`,
+              amount: entryDollars(like),
+            };
+          }),
           ...expenses.map((x) => ({ expenseEntryId: x.id, description: x.item, amount: x.amount })),
         ],
       },

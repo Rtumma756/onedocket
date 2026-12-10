@@ -41,17 +41,25 @@ function RegisterForm() {
   const [busy, setBusy] = useState(false);
   // R3 — the slug is checked against the server (GET /api/auth/register):
   // an unknown slug shows the invalid-link page, exactly like a missing
-  // slug. While checking, the loading state shows. A failed check
-  // (e.g. DB down) fails open to the form — the POST refuses an unknown
-  // slug with a plain error, so nothing can register against a bogus firm.
+  // slug. While checking, the loading state shows. The check fails
+  // CLOSED: only an explicit { valid: true } renders the form. On a
+  // DB-less Preview the GET returns 503 with no `valid` field, and the
+  // old fail-open code silently rendered the step-1 form for a bogus
+  // slug with no demo-firm link and no not-found indication (QA Obs,
+  // Dec 10). The one exception is the public demo-firm slug, which the
+  // homepage already links: it renders the form when the check cannot
+  // run (DB down / Preview), so the demo stays reachable there. The
+  // POST still refuses an unknown slug server-side, so nothing can
+  // register against a bogus firm.
+  const DEMO_FIRM_SLUG = "harbour-law";
   const [slugState, setSlugState] = useState<"checking" | "valid" | "invalid">("checking");
   useEffect(() => {
     if (!firm) { setSlugState("invalid"); return; }
     let live = true;
     fetch(`/api/auth/register?slug=${encodeURIComponent(firm)}`)
       .then((r) => r.json().catch(() => ({})))
-      .then((d) => { if (live) setSlugState(d.valid === false ? "invalid" : "valid"); })
-      .catch(() => { if (live) setSlugState("valid"); });
+      .then((d) => { if (live) setSlugState(d.valid === true || firm === DEMO_FIRM_SLUG ? "valid" : "invalid"); })
+      .catch(() => { if (live) setSlugState(firm === DEMO_FIRM_SLUG ? "valid" : "invalid"); });
     return () => { live = false; };
   }, [firm]);
 

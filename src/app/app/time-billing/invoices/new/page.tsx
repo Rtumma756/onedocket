@@ -5,7 +5,7 @@ import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
-import { entryDollars, UNBILLED_BILLABLE_STATUSES } from "@/lib/engines/finance";
+import { entryDollars, entryRate, UNBILLED_BILLABLE_STATUSES } from "@/lib/engines/finance";
 import { fmtDateLong } from "@/lib/access";
 import { fmtMoneyWhole } from "@/lib/utils";
 import {PageHeader,  Button, Card, Callout, Field, Input } from "@/components/ui/primitives";
@@ -92,7 +92,7 @@ export default async function GenerateInvoicePage({ searchParams }: { searchPara
                     <td data-label="Include" className="py-3 pr-2"><input type="checkbox" name="timeEntryIds" value={e.id} defaultChecked aria-label={`Include ${e.description}`} /></td>
                     <td data-label="Item" className="py-3 pr-2 font-semibold">
                       {e.description}
-                      <div className="text-[13px] font-normal text-[#5b6577]">{Number(e.hours)} h · {e.activity} · {e.user?.name ?? "—"} · ${e.rate ?? 0}/h</div>
+                      <div className="text-[13px] font-normal text-[#5b6577]">{Number(e.hours)} h · {e.activity} · {e.user?.name ?? "—"} · ${entryRate({ date: e.date.toISOString().slice(0, 10), hours: Number(e.hours), rate: e.rate ?? 0, category: e.activity, status: "Billable" })}/h</div>
                     </td>
                     <td data-label="Date" className="py-3 pr-2">{fmtDateLong(e.date)}</td>
                     <td data-label="Amount" className="py-3">{fmtMoneyWhole(entryDollars({ date: e.date.toISOString().slice(0, 10), hours: Number(e.hours), rate: e.rate ?? 0, category: e.activity, status: "Billable" }))}</td>

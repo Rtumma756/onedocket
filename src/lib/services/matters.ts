@@ -59,6 +59,26 @@ export async function createMatter(db: Db, actor: Actor, input: CreateMatterInpu
     responsibleLawyerId = lawyer.id;
   }
   const reference = await nextMatterReference(db, actor.organizationId);
+  // The matter's creator always keeps access. The responsible lawyer
+  // gets a participant row (as before); the creator gets one too,
+  // unless they already see every matter in the firm (Firm Owner /
+  // Managing Partner) or they ARE the responsible lawyer (one row,
+  // not two). Without the creator row, a matter created with no
+  // responsible lawyer left its creator — a plain Lawyer — with a
+  // bare 404 on detail/edit and invisible in their list (QA Obs 1,
+  // Dec 10). Participant rows are per-organisation and the creator
+  // is always in this organisation, so firm-to-firm isolation is
+  // untouched. The creator's row carries the same permissions as the
+  // responsible lawyer's: they did the work of opening the matter.
+  const MATTER_PARTICIPANT_PERMISSIONS = ["matters.read", "matters.write", "documents.read", "documents.write", "financials.read", "tasks.write", "docket.write"];
+  const participantRows: { userId: string; role: string; permissions: string[] }[] = [];
+  if (responsibleLawyerId) {
+    participantRows.push({ userId: responsibleLawyerId, role: "responsible lawyer", permissions: MATTER_PARTICIPANT_PERMISSIONS });
+  }
+  const creatorHasFirmWideAccess = actor.roles.includes("Firm Owner") || actor.roles.includes("Managing Partner");
+  if (!creatorHasFirmWideAccess && responsibleLawyerId !== actor.userId) {
+    participantRows.push({ userId: actor.userId, role: "creator", permissions: MATTER_PARTICIPANT_PERMISSIONS });
+  }
   const matter = await db.matter.create({
     data: {
       organizationId: actor.organizationId,
@@ -80,9 +100,7 @@ export async function createMatter(db: Db, actor: Actor, input: CreateMatterInpu
       triggerDate: input.triggerDate ? new Date(input.triggerDate) : null,
       triggerTime: input.triggerTime?.trim() || null,
       notes: input.notes?.trim() || null,
-      participants: responsibleLawyerId
-        ? { create: [{ userId: responsibleLawyerId, role: "responsible lawyer", permissions: ["matters.read", "matters.write", "documents.read", "documents.write", "financials.read", "tasks.write", "docket.write"] }] }
-        : undefined,
+      participants: participantRows.length ? { create: participantRows } : undefined,
     },
   });
   await writeAuditEvent(db, {
