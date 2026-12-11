@@ -9,6 +9,9 @@ export async function POST(req: Request) {
   const body = z.object({ start: z.string(), end: z.string() }).safeParse(await req.json().catch(() => null));
   if (!body.success) return apiError(400, "invalid_body", "Provide start and end.");
   const start = new Date(body.data.start), end = new Date(body.data.end);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
+    return apiError(400, "invalid_body", "Provide a valid start before end.");
+  }
   const [external, activities] = await Promise.all([
     getDb().connectEventMapping.findMany({
       where: { organizationId: gate.actor.organizationId, connection: { userId: gate.actor.userId }, status: { not: "cancelled" }, startsAt: { lt: end }, endsAt: { gt: start } },

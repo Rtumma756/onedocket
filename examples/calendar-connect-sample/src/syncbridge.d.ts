@@ -1,97 +1,123 @@
 /**
  * Public surface of the planned @syncbridge/react and @syncbridge/sdk
  * packages, declared here so this sample type-checks exactly as a
- * third-party consumer would write it. In a real install these types ship
- * with the packages and this file is deleted.
+ * third-party consumer would write it. Shapes mirror the REAL shipped
+ * API (src/lib/calendar-connect/client.ts + CONTRACT.md): sync modes
+ * import_only|export_only|two_way|availability_only, startsAt/endsAt,
+ * attendees as email strings, busy/free availability.
+ * In a real install these types ship with the packages and this file
+ * is deleted. The packages are NOT published yet.
  */
 declare module "@syncbridge/sdk" {
   export type Provider = "microsoft" | "google" | "zoom" | "caldav" | "ics";
-  export type SyncMode = "off" | "import" | "export" | "two_way";
+  export type SyncMode = "import_only" | "export_only" | "two_way" | "availability_only";
 
   export interface Connection {
     id: string;
     provider: Provider;
     accountEmail: string | null;
-    status: "pending" | "active" | "reauth_required" | "revoked" | "error";
+    displayName: string | null;
+    status: "pending" | "connected" | "error" | "revoked" | "disconnected";
     syncMode: SyncMode;
-    lastSyncAt: string | null;
+    busyOnlyPrivate: boolean;
+    health: string;
+    lastSyncedAt: string | null;
     lastError: string | null;
   }
 
   export interface CalendarEvent {
     id: string;
+    connectionId: string;
+    provider: Provider;
     title: string;
-    start: { dateTime: string; timeZone: string };
-    end: { dateTime: string; timeZone: string };
-    meeting: { provider: "teams" | "meet" | "zoom"; joinUrl: string } | null;
-    syncState: "synced" | "pending" | "conflict" | "local_only";
+    startsAt: string;
+    endsAt: string;
+    allDay: boolean;
+    status: string;
+    meetingUrl: string | null;
+    meetingProvider: string | null;
+    protectedRecord: boolean;
   }
 
   export interface CreateEventInput {
+    connectionId: string;
+    calendarId?: string;
     title: string;
-    start: { dateTime: string; timeZone: string };
-    end: { dateTime: string; timeZone: string };
-    attendees?: { email: string; name?: string }[];
-    /** Attach a video meeting; requires a matching connected provider. */
-    meeting?: { provider: "teams" | "meet" | "zoom" };
-    /** Export to the user's connected calendars per their sync mode. */
-    exportToConnectedCalendars?: boolean;
+    description?: string;
+    startsAt: string;
+    endsAt: string;
+    timezone?: string;
+    allDay?: boolean;
+    attendees?: string[];
+    meetingProvider?: "teams" | "meet" | "zoom";
   }
 
   export interface AvailabilityResult {
-    busy: { userId: string; start: string; end: string }[];
-    freeSlots: { start: string; end: string }[];
+    busy: { start: string; end: string }[];
+    free: boolean;
+  }
+
+  export interface SyncResultEntry {
+    connectionId: string;
+    provider: Provider;
+    ok: boolean;
+    imported?: number;
+    exported?: number;
+    error?: string;
   }
 
   export interface Health {
-    status: "ok" | "degraded";
-    featureEnabled: boolean;
-    providers: Record<Provider, "not_configured" | "ok" | "degraded">;
+    ok: boolean;
+    enabled: boolean;
+    connections: { id: string; provider: Provider; status: string; health: string; lastSyncedAt: string | null; lastError: string | null }[];
+    jobs: { queued: number; deadLetter: number };
   }
 
   export interface SyncBridgeClientOptions {
     baseUrl: string;
-    /** Host app supplies its own authenticated user context. */
-    getAuthToken: () => Promise<string | null>;
+    getAuthToken?: () => Promise<string | undefined> | string | undefined;
   }
 
   export class SyncBridgeClient {
     constructor(options: SyncBridgeClientOptions);
-    listConnections(): Promise<Connection[]>;
-    listEvents(range: { from: string; to: string }): Promise<CalendarEvent[]>;
-    createEvent(input: CreateEventInput): Promise<CalendarEvent>;
-    deleteEvent(id: string): Promise<void>;
-    queryAvailability(input: {
-      userIds: string[];
-      from: string;
-      to: string;
-      slotMinutes: number;
-    }): Promise<AvailabilityResult>;
-    syncNow(connectionId: string): Promise<{ jobId: string }>;
-    health(): Promise<Health>;
+    listConnections(): Promise<{ connections: Connection[] }>;
+    listEvents(opts: { start: string; end: string; connectionId?: string }): Promise<{ events: CalendarEvent[] }>;
+    createEvent(input: CreateEventInput): Promise<{ event: { id: string; externalEventId: string; meetingUrl: string | null; title: string; startsAt: string; endsAt: string } }>;
+    deleteEvent(id: string): Promise<{ ok: true }>;
+    checkAvailability(opts: { start: string; end: string }): Promise<AvailabilityResult>;
+    createMeeting(input: {
+      connectionId: string; title: string; startsAt: string; endsAt: string;
+      attendees?: string[]; timezone?: string;
+    }): Promise<{ meeting: { id: string | null; meetingId: string | null; url: string | null; joinUrl: string | null; provider: string } }>;
+    syncNow(connectionId?: string): Promise<{ ok: boolean; results: SyncResultEntry[] }>;
+    getHealth(): Promise<Health>;
   }
 }
 
 declare module "@syncbridge/react" {
   import type { ComponentType } from "react";
-  import type { Connection, SyncBridgeClient } from "@syncbridge/sdk";
+  import type { Connection } from "@syncbridge/sdk";
 
-  export interface SyncBridgeProps {
-    client: SyncBridgeClient;
-    /** Button label in the host toolbar. Default: "Sync Calendar". */
-    buttonLabel?: string;
-    /** White-and-blue theme tokens; host may override accent only. */
-    theme?: { accent?: string };
-    /** Called after connect/disconnect/sync-mode changes in the panel. */
-    onConnectionsChanged?: (connections: Connection[]) => void;
+  export interface SyncBridgeStatus {
+    connectedProviders: string[];
+    lastSyncedAt: string | null;
+    hasError: boolean;
+  }
+
+  export interface CalendarConnectProps {
+    /** REST base, default "/api/calendar-connect". */
+    apiBase?: string;
+    onChanged?: () => void;
+    status?: SyncBridgeStatus;
   }
 
   /**
-   * Toolbar button + connection-status indicator + in-place configuration
-   * panel/modal. Drop it into the host app's toolbar; there is no separate
-   * integrations page and no navigation away from the host screen.
+   * Toolbar pill ("Sync calendars") + text status + in-place
+   * configuration panel. This is the shipped SecurCase component name
+   * (CalendarConnect); the published package does not exist yet.
    */
-  export const SyncBridge: ComponentType<SyncBridgeProps>;
+  export const CalendarConnect: ComponentType<CalendarConnectProps>;
+  export type { Connection };
 }
 
 interface ImportMeta {

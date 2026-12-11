@@ -1,14 +1,13 @@
 import { useEffect, useState } from "react";
-import { SyncBridge } from "@syncbridge/react";
+import { CalendarConnect } from "@syncbridge/react";
 import type { CalendarEvent, Connection } from "@syncbridge/sdk";
 import { bookAppointment, syncBridge, todaysAppointments } from "./clinic";
 
 /**
  * Maple Clinic scheduling — an unrelated host app.
  * SyncBridge is embedded directly in this app's toolbar (white-and-blue):
- * connection status is always visible, and the "Sync Calendar" button opens
- * the configuration panel/modal in place. No integrations page, no leaving
- * the scheduler.
+ * a "Sync calendars" pill + text status, opening the configuration panel
+ * in place. No integrations page, no leaving the scheduler.
  */
 export default function App() {
   const [appointments, setAppointments] = useState<CalendarEvent[]>([]);
@@ -17,7 +16,7 @@ export default function App() {
 
   const refresh = async () => {
     setAppointments(await todaysAppointments());
-    setConnections(await syncBridge.listConnections());
+    setConnections((await syncBridge.listConnections()).connections);
   };
 
   useEffect(() => {
@@ -37,9 +36,9 @@ export default function App() {
         meetingProvider: "zoom",
       });
       setNotice(
-        event.meeting
-          ? `Booked. Video link: ${event.meeting.joinUrl}`
-          : "Booked (no video provider connected yet — use Sync Calendar).",
+        event.meetingUrl
+          ? `Booked. Video link: ${event.meetingUrl}`
+          : "Booked (no video link returned — check the connected provider).",
       );
       await refresh();
     } catch (err) {
@@ -48,7 +47,7 @@ export default function App() {
     }
   };
 
-  const connected = connections.filter((c) => c.status === "active");
+  const connected = connections.filter((c) => c.status === "connected");
 
   return (
     <div style={{ fontFamily: "system-ui, sans-serif", background: "#fff", color: "#0f2a4a" }}>
@@ -69,15 +68,14 @@ export default function App() {
             ? `Connected: ${connected.map((c) => c.provider).join(", ")}`
             : "No calendar connected"}
         </span>
-        {/* Status dot + "Sync Calendar" button + in-place config panel. */}
-        <SyncBridge
-          client={syncBridge}
-          buttonLabel="Sync Calendar"
-          theme={{ accent: "#1d6fe0" }}
-          onConnectionsChanged={(next) => {
-            setConnections(next);
-            void refresh();
+        {/* "Sync calendars" pill + text status + in-place config panel. */}
+        <CalendarConnect
+          status={{
+            connectedProviders: connected.map((c) => c.provider),
+            lastSyncedAt: connected[0]?.lastSyncedAt ?? null,
+            hasError: connections.some((c) => c.status === "error" || c.status === "revoked"),
           }}
+          onChanged={() => void refresh()}
         />
       </header>
 
@@ -94,14 +92,13 @@ export default function App() {
           <ul>
             {appointments.map((a) => (
               <li key={a.id}>
-                {new Date(a.start.dateTime).toLocaleTimeString()} — {a.title}
-                {a.meeting && (
+                {new Date(a.startsAt).toLocaleTimeString()} — {a.title}
+                {a.meetingUrl && (
                   <>
                     {" "}
-                    · <a href={a.meeting.joinUrl}>Join video visit</a>
+                    · <a href={a.meetingUrl}>Join video visit</a>
                   </>
                 )}
-                {a.syncState === "pending" && " · syncing…"}
               </li>
             ))}
           </ul>

@@ -72,6 +72,9 @@ export interface CalendarEventInput {
   /** Read-only block (deadline, court event): shown on the grid, never
    *  draggable, never editable here — it belongs to another flow. */
   readOnly?: boolean;
+  /** Imported from a connected external calendar (SyncBridge): read-only
+   *  here, edited in the source calendar — not a court event. */
+  isImported?: boolean;
   /** Time logged against this activity (this occurrence's wall span) —
    *  read-only display data from the server page's batch query. */
   loggedEntries?: LoggedEntryInput[];
@@ -361,7 +364,9 @@ export default function CalendarClient({
     if (r.readOnly) {
       setNotice({
         tone: "amber",
-        text: `“${r.title}” is a court event — it is created from the docket flow, not edited on the calendar.${r.description ? ` ${r.description}.` : ""}`,
+        text: r.isImported
+          ? `“${r.title}” was imported from a connected calendar — edit it in that calendar and it will sync here.${r.description ? ` ${r.description}.` : ""}`
+          : `“${r.title}” is a court event — it is created from the docket flow, not edited on the calendar.${r.description ? ` ${r.description}.` : ""}`,
       });
       return;
     }

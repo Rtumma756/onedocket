@@ -2,8 +2,8 @@
 
 Everything only the owner can do, in one place. **No provider credentials
 are authorized yet** — until items below are done, Microsoft/Google/Zoom
-cannot be live-tested and stay labelled not-live. CalDAV/ICS need nothing
-from this list and can be tested first.
+cannot be live-tested and stay labelled not-live. ICS is live-proven;
+CalDAV needs no registration but still needs a live account round.
 
 **How to hand secrets back:** secure vault / Vercel env vars only — never
 chat, email, or repo. For each item, hand back the named values + expiry
@@ -14,10 +14,10 @@ OAuth needs a stable Preview domain registered too, else test OAuth on
 localhost/production host — doc 03):
 
 ```
-https://<production-host>/api/calendar-connect/v1/oauth/microsoft/callback
-https://<production-host>/api/calendar-connect/v1/oauth/google/callback
-https://<production-host>/api/calendar-connect/v1/oauth/zoom/callback
-http://localhost:3000/api/calendar-connect/v1/oauth/{microsoft,google}/callback
+https://<production-host>/api/calendar-connect/oauth/callback
+https://<production-host>/api/calendar-connect/oauth/callback
+https://<production-host>/api/calendar-connect/oauth/callback
+http://localhost:3000/api/calendar-connect/oauth/callback
 ```
 (Zoom allows one primary redirect URL → separate dev app for localhost.)
 
@@ -47,7 +47,7 @@ Create in **Google Cloud Console**:
 - OAuth consent screen: External, app name `SyncBridge`, authorized domain =
   production domain, scopes exactly
   `https://www.googleapis.com/auth/calendar.events`,
-  `https://www.googleapis.com/auth/calendar.readonly`, `openid email profile`;
+  `https://www.googleapis.com/auth/calendar.readonly`, `openid email`;
   add test users while in Testing.
 - OAuth client (Web application) with redirect URIs above.
 - **Hand back via vault:** Client ID, client secret, project id,
@@ -68,7 +68,7 @@ Create at **marketplace.zoom.us → Develop → Build App → General App**:
   `user:read:user`, `meeting:write:meeting`, `meeting:read:meeting`,
   `meeting:update:meeting`, `meeting:delete:meeting`,
   `meeting:read:list_meetings`.
-- Event subscriptions → `https://<production-host>/api/calendar-connect/v1/webhooks/zoom`
+- Event subscriptions → `https://<production-host>/api/calendar-connect/webhooks/zoom`
   (`meeting.updated`, `meeting.deleted`).
 - **Hand back via vault:** Client ID, client secret, webhook secret token,
   Zoom plan type (Free/Pro — rate limits).
@@ -83,19 +83,20 @@ Create at **marketplace.zoom.us → Develop → Build App → General App**:
   env; backup copy in vault — loss = mass reauth).
 - `CRON_SECRET` (generated).
 - Confirm production host/domain to bake into redirect URIs and
-  `CALENDAR_CONNECT_BASE_URL`.
+  `CALENDAR_CONNECT_ORIGIN`.
 
 ## E. Business / product decisions owed
 
-1. **Default sync mode consent:** proposal — connect defaults to `off`;
-   user explicitly picks import / export / two-way per connection.
-   *Recommendation: approve as proposed (no silent two-way).*
-2. **Busy-block default:** proposal — matter-linked events export as
-   "Busy — SecurCase" blocks unless the user explicitly enables
-   matter-details export per connection. *Recommendation: approve
-   busy-block default (confidentiality first).*
-3. **Availability visibility:** opt-in per user, busy-times only.
-   *Recommendation: approve opt-in.*
+1. **Default sync mode:** shipped default is `two_way` at connect (ICS
+   forced import-only, Zoom availability-only), changeable any time in
+   Manage sync settings. *Decision owed: keep two-way default, or switch
+   the default to import-only before Beta firms connect real calendars?*
+2. **Busy-block default:** shipped — automatic export is generic
+   ("SecurCase appointment", no matter details); private imports render
+   as busy blocks when `busyOnlyPrivate` is on (default). Matter details
+   leave only via per-event explicit authorization in the events API.
+3. **Availability visibility:** shipped own-only — the availability API
+   returns the signed-in user's own busy times, never another user's.
 4. **Data residency note:** SyncBridge mirrors live with SecurCase's
    Postgres (current region — confirm and state it; the hosted DB pooler
    region on record is Canada Central for Supabase, while Vercel function
@@ -108,7 +109,7 @@ Create at **marketplace.zoom.us → Develop → Build App → General App**:
    until live provider rounds + pre-handover gate pass.
 6. **Paid-infra trigger:** guaranteed sub-daily background sync is
    impossible on Vercel Hobby (daily cron). *Recommendation: ship Beta on
-   webhook + opportunistic + daily reconciliation; revisit only on real
+   webhooks (queued jobs) + daily cron reconciliation + manual Sync now; revisit only on real
    firm demand — no Pro spend now (always-free rule).*
 7. **Name:** working name **SyncBridge** adopted; trademark/domain check
    before external exposure (same caution as other product names).

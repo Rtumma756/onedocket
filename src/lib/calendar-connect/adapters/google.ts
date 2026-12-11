@@ -176,7 +176,13 @@ export class GoogleAdapter implements CalendarProviderAdapter {
     let pageToken: string | undefined;
     let nextSyncCursor: string | null = null;
     for (let page = 0; page < 50; page++) {
-      const params = new URLSearchParams({ singleEvents: "false", maxResults: String(opts.pageSize ?? 250), showDeleted: "true" });
+      // expandRecurring => singleEvents=true so occurrences appear in
+      // the calendar range (QA D-11); syncToken forbids singleEvents
+      // changes mid-stream, so incremental pulls keep masters.
+      const params = new URLSearchParams({
+        singleEvents: opts.expandRecurring && !opts.syncCursor ? "true" : "false",
+        maxResults: String(opts.pageSize ?? 250), showDeleted: "true",
+      });
       if (opts.syncCursor) {
         params.set("syncToken", opts.syncCursor);
       } else {
@@ -281,8 +287,10 @@ export class GoogleAdapter implements CalendarProviderAdapter {
     );
     return {
       connectionId: ctx.connection.id, provider: "google",
-      externalId: channel.resourceId ?? channel.id,
-      resource: calendarId,
+      // externalId is the channel id — that is what X-Goog-Channel-Id
+      // carries back, so webhook matching needs it (QA D-1).
+      externalId: channel.id,
+      resource: channel.resourceId ? `${calendarId}::${channel.resourceId}` : calendarId,
       expiresAt: channel.expiration ? new Date(Number(channel.expiration)) : new Date(Date.now() + ttlSeconds * 1000),
       status: "active",
     };
@@ -291,9 +299,10 @@ export class GoogleAdapter implements CalendarProviderAdapter {
   async unsubscribe(ctx: AdapterContext, externalId: string): Promise<void> {
     // Google stop needs both channel id and resourceId; externalId carries resourceId,
     // channel id is passed via credentials when the host stored it. Best effort.
+    const resourceId = ctx.credentials?.resourceId ?? externalId;
     await providerFetch(ctx.fetch, "google", "stop channel", `${this.base(ctx)}/channels/stop`, {
       method: "POST", headers: bearerHeaders(ctx.accessToken),
-      body: JSON.stringify({ id: ctx.credentials?.channelId ?? externalId, resourceId: externalId }),
+      body: JSON.stringify({ id: externalId, resourceId }),
     });
   }
 }

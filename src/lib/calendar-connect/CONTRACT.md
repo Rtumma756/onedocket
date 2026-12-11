@@ -1,181 +1,171 @@
-# SyncBridge REST Contract
+# SyncBridge REST Contract (as shipped)
 
-Base: `/api/calendar-connect` · All routes require an authenticated session
-unless noted (OAuth callback + provider webhooks are validated by
-state/signature instead). Feature-flagged by `CALENDAR_CONNECT_ENABLED`;
-when off, every route returns `404 {error:{code:"feature_disabled",...}}`.
+Base: `/api/calendar-connect` · User routes require an authenticated firm
+session with MFA complete. OAuth callback is validated by state;
+provider webhooks by per-subscription clientState/channel token or Zoom
+HMAC; cron by `CRON_SECRET` bearer (required — unset refuses).
+Feature-flagged by `CALENDAR_CONNECT_ENABLED` (`true|1|yes|on`); when
+off, user routes return `404 {error:{code:"feature_disabled",...}}`.
 
-Errors everywhere: `{ "error": { "code": string, "message": string } }`
-Codes: `auth_expired | auth_revoked | forbidden | not_found | conflict |
-rate_limited | provider_outage | network | validation | unsupported |
-read_only | protected_record | cross_tenant | duplicate_invitation |
-sync_cursor_expired | feature_disabled | unknown`
-(these are `CalendarConnectError.code` values from the core).
+Errors everywhere: `{ "error": { "code": string, "message": string } }`.
+Failed syncs are honest: connect/reconnect/sync return `502` with the
+error (and per-connection results for `/sync`), never fake success.
 
-Core library: `import { ... } from "@/lib/calendar-connect"` (see index.ts header).
-Prisma mapping: `CalendarConnection` (tenantId = organizationId),
-`ConnectCalendar`, `ConnectEventMapping`, `ConnectSyncJob`,
-`ConnectWebhookSubscription`, `ConnectOAuthState` — core store interfaces
-(`MappingStore`, `InternalEventStore`, `SyncStateStore`, `JobStore`,
-`CredentialStore`) map 1:1 onto these models.
+Core library: `import { ... } from "@/lib/calendar-connect"` (see
+index.ts header). Prisma mapping: `CalendarConnection`
+(tenantId = organizationId), `ConnectCalendar` (per-calendar
+`syncCursor`), `ConnectEventMapping`, `ConnectSyncJob` (`dedupeKey`
+unique), `ConnectWebhookSubscription`, `ConnectOAuthState`.
 
 ## Providers
 
-`GET /providers` → `{ providers: [{ id, name, capabilities, configured, conferencingOnly }] }`
-Ids: `microsoft` (Outlook+Teams), `google` (Calendar+Meet), `zoom`
-(conferencing only), `caldav`, `ics` (read-only subscription).
-Source: `PROVIDERS` from core; `configured` checks env client credentials.
+`GET /providers` → `{ providers: [{ id, name, capabilities: string[],
+configured, conferencingOnly }] }`. `configured` requires the
+encryption key plus provider credentials (ICS/CalDAV: key only);
+unconfigured providers show "Soon" in the UI. Microsoft/Google/Zoom/
+CalDAV are **not live-tested** yet; only ICS import is live-proven.
 
 ## Connections
 
-`GET /connections` → `{ connections: ConnectionSummary[] }`
-(current user + organization only)
+`GET /connections` → `{ connections: ConnectionSummary[] }` (own only;
+never tokens/cursors).
 
 `POST /connections`
 ```json
 { "provider": "microsoft|google|zoom|caldav|ics",
-  "syncMode": "import_only|export_only|two_way|availability_only",   // optional, default two_way
-  "icsUrl": "https://…/basic.ics",                                    // ics only
-  "caldav": { "serverUrl": "https://…", "username": "…", "password": "…" } }  // caldav only
+  "syncMode": "import_only|export_only|two_way|availability_only",
+  "icsUrl": "https://…/basic.ics",
+  "caldav": { "serverUrl": "https://…", "username": "…", "password": "…" } }
 ```
-→ `{ connection: ConnectionSummary, authorizationUrl?: string }`
-- OAuth providers: creates `CalendarConnection(status=pending)` +
-  `ConnectOAuthState` (stateHash + encrypted PKCE verifier, 10-min expiry)
-  via `OAuthConnectionManager.beginAuthorization`, returns `authorizationUrl`
-  for the browser redirect. No tokens yet.
-- CalDAV: validates via `caldavConnect(...)`, stores password encrypted
-  (`encryptSecret`) in `encryptedTokens`, discovers + upserts calendars,
-  `status=connected`.
-- ICS: validates via `fetchIcsEvents(icsUrl)`, stores URL in config,
-  `status=connected`, syncMode forced `import_only`.
+Default `syncMode` is `two_way`; ICS coerces to `import_only`, Zoom to
+`availability_only`. OAuth → `{ authorizationUrl }` (PKCE + hashed
+single-use state, 10-min expiry). ICS/CalDAV → `201 { connection, sync }`
+after a successful initial sync, `502 { connection, error }` if it
+failed, `409 already_connected` for a duplicate feed/account.
 
-`DELETE /connections/:id` → `{ ok: true }`
-Revokes tokens where the provider supports it (`revokeTokens`; Microsoft has
-no revoke endpoint — local deletion only), deletes webhook subscriptions,
-then the connection (cascade mappings/calendars/jobs). 404 if not owned.
+`PATCH /connections/:id` `{ syncMode?, busyOnlyPrivate?,
+selectedCalendarIds? }` → `{ connection }`. Provider mode restrictions
+enforced (Zoom/ICS cannot be patched into two-way/export).
 
-`POST /connections/:id/reconnect` → `{ authorizationUrl?, connection? }`
-OAuth: fresh state+PKCE authorization URL for the same connection row.
-CalDAV/ICS: re-validates stored credentials/URL.
+`DELETE /connections/:id` → `{ ok: true }`. Unsubscribes webhooks,
+revokes tokens where supported (Microsoft: local wipe only), wipes
+credentials. Imported appointments stop rendering; SecurCase
+appointments are untouched.
 
-`GET /connections/:id/calendars` → `{ calendars: CalendarInfo[] }`
-Refreshes from provider (`getAdapter(provider).listCalendars(tokens)`),
-upserts `ConnectCalendar` rows, returns them with `selected` flags.
+`POST /connections/:id/reconnect` → OAuth `{ authorizationUrl }`;
+ICS/CalDAV re-sync → `{ ok, sync, connection }` or `502`.
 
-`PATCH /connections/:id`
-```json
-{ "syncMode": "two_way", "busyOnlyPrivate": true, "selectedCalendarIds": ["<ConnectCalendar.id>", …] }
-```
-→ `{ connection: ConnectionSummary }`
+`GET /connections/:id/calendars` → `{ calendars: [{ id, externalId,
+name, isPrimary, selected, canWrite, timezone }] }`.
 
 ## OAuth callback
 
-`GET /oauth/callback?code&state` (no session required; state is the proof)
-Looks up `ConnectOAuthState` by `hashState(state)`, checks expiry,
-decrypts PKCE verifier, `exchangeCode(provider, {code, codeVerifier, redirectUri})`,
-encrypts the token set into `CalendarConnection.encryptedTokens`
-(`encryptJson(tokens, keyring)`), sets `status=connected`, `tokenExpiresAt`,
-`scopes`, deletes the state row, enqueues an `initial` sync job, and
-redirects to `redirectAfter` (or a default settings page).
-Invalid/expired state → `400 {error:{code:"validation"}}`, no token exchange.
+`GET /oauth/callback?code&state` — the single redirect URI for all
+providers: `https://<host>/api/calendar-connect/oauth/callback`.
+Validates state (expiry + user + org, single-use), exchanges the code,
+fetches account identity (email/id/display name) and granted scopes,
+encrypts tokens at rest, dedupes onto an existing row for the same
+provider account, runs initial sync, redirects to `/app/calendar`
+(`?syncbridge=connected` or `?syncbridge=error&message=…`).
 
 ## Events
 
-Event shape is the core `NormalizedEvent` (title, start/end as
-`{kind:"dateTime",iso,timeZone}` or `{kind:"date",date}`, allDay, status,
-visibility, showAs, attendees, recurrence, meeting{provider,joinUrl}, …).
-Private/confidential events from other users are returned busy-only
-(title `"Busy"`, no description/attendees/meeting) when the connection's
-`busyOnlyPrivate` is on — see `applyBusyOnlyPrivate`.
-
-`GET /events?start=<ISO>&end=<ISO>&connectionId=<id?>` → `{ events: NormalizedEvent[] }`
-Merged mapped events in the window for the current user/organization.
+`GET /events?start&end&connectionId?` → `{ events: [...] }` with
+`startsAt/endsAt` ISO strings. Busy blocks (availability-only, or
+private + `busyOnlyPrivate`) strip title, matterId, meeting URL,
+recurrence, and parked-change details. Matter association is stripped
+when the matter is no longer visible to the user (ethical wall).
 
 `POST /events`
 ```json
-{ "connectionId": "…", "calendarId": "<external calendar id>",
-  "title": "…", "description": "…", "location": "…",
-  "start": "<ISO>", "end": "<ISO>", "allDay": false, "timeZone": "America/Toronto",
-  "attendees": [{ "email": "…", "name": "…" }],
-  "visibility": "default|private|confidential",
-  "recurrenceRule": "FREQ=WEEKLY;BYDAY=MO",
-  "matterId": "…", "meetingProvider": "teams|meet|zoom" }
+{ "connectionId": "…", "calendarId": "…?", "title": "…",
+  "description": "…?", "startsAt": "…", "endsAt": "…",
+  "timezone": "America/Toronto", "allDay": false,
+  "attendees": ["client@example.com"],
+  "matterId": "…?", "shareMatterDetails": false,
+  "meetingProvider": "teams|meet|zoom?" }
 ```
-→ `{ event: NormalizedEvent }` — pushed via `SyncEngine.pushEvent`
-(origin-tagged, duplicate-invitation + protected-record guards enforced;
-`409 duplicate_invitation`, `403 protected_record`).
-Read-only (ICS) target → `400 read_only`.
+→ `201 { event: { id, externalEventId, meetingUrl, title, startsAt,
+endsAt } }`. ICS/Zoom/import-only/availability-only → `400`. Provider
+copy is confidentiality-stripped unless `shareMatterDetails` is
+explicitly true (ethical-wall checked).
 
-`PATCH /events/:id` — partial of the POST body → `{ event }`
-`:id` is the host/mapping id. Protected records (court hearing / statutory
-deadline) require the host's re-confirmation flow; silent external edits are
-parked in `ConnectEventMapping.pendingExternalChange`, never applied.
+`PATCH /events/:id` `{ title?, startsAt?, endsAt?, matterId?,
+shareMatterDetails?, confirmProtectedChange?, rejectProtectedChange? }`
+→ `{ ok: true }`. Same mode + confidentiality gates as POST. Protected
+records accept only confirm/reject of a parked change, alone; confirm
+clears `pendingExternalChange` (DbNull) and moves the internal record.
 
-`DELETE /events/:id` → `{ ok: true }` — propagates cancel to the provider.
+`DELETE /events/:id` → `{ ok: true }`; protected → `403`, mode-blocked
+→ `400`.
 
 ## Availability & meetings
 
-`POST /availability` `{ "start": "<ISO>", "end": "<ISO>", "emails": ["…"]? }`
-→ `{ slots: AvailabilitySlot[], byEmail?: { [email]: AvailabilitySlot[] } }`
-Busy/free only; private event details never leak.
+`POST /availability` `{ start, end }` → `{ busy: [{start,end}], free }`
+(own busy times only).
 
-`POST /meetings`
-```json
-{ "provider": "microsoft|google|zoom", "title": "…", "start": "<ISO>", "end": "<ISO>",
-  "attendees": [{ "email": "…" }], "calendarId": "…", "connectionId": "…", "timeZone": "…" }
-```
-→ `{ meeting: { provider: "teams|meet|zoom", joinUrl, meetingId? }, event?: NormalizedEvent }`
-Teams = Graph onlineMeeting / isOnlineMeeting event; Meet = conferenceData
-createRequest; Zoom = scheduled meeting (conferencing only, no calendar).
+`POST /meetings` `{ connectionId, title, startsAt, endsAt,
+attendees?: string[], calendarId?, timezone? }` →
+`201 { meeting: { id, meetingId, url, joinUrl, provider } }`.
 
-## Sync
+## Sync, status, health, cron
 
-`POST /sync` `{ "connectionId": "…?" }` → `{ queued: true, jobIds: string[] }`
-Enqueues `incremental` jobs (deduped per connection) in `ConnectSyncJob`;
-worker runs `SyncEngine` with backoff/dead-letter policy from core `jobs.ts`.
+`POST /sync` `{ connectionId? }` → `{ ok, results: [{ connectionId,
+provider, ok, imported, updated, parked, deleted, exported,
+exportUpdated, exportDeleted, skipped, latencyMs, jobId, error? }] }`;
+`502` when any connection failed.
 
-`GET /sync/status` →
-```json
-{ "connections": [{ "connectionId": "…", "provider": "microsoft", "status": "connected",
-  "health": "healthy|degraded|failing|unknown", "lastSyncedAt": "…", "lastError": null,
-  "pendingJobs": 0, "deadLetterJobs": 0 }] }
-```
+Host sync (equivalent of the core engine, Prisma-backed): import with
+per-calendar cursors + reconcile deletions on full pulls; export of own
+`CalendarActivity` rows in `two_way`/`export_only` (generic title,
+origin-tagged, fingerprint-deduped, protected flag for
+court/deadline-linked activities, never cross-account copies);
+protected external changes parked for confirm/reject.
 
-## Webhooks (provider → server, no session)
+`GET /sync/status` → `{ connections, jobs }` — own connections and own
+jobs only. `GET /health` → `{ ok, enabled, connections, jobs:
+{ queued, deadLetter } }` — own only.
 
-`POST /webhooks/:provider`
-- Microsoft: `?validationToken=…` handshake → echo as `text/plain` 200.
-  Notifications validated by `clientState` hash; duplicates deduped.
-- Google: `X-Goog-Channel-Token` validated; `sync` state = handshake ack.
-- Zoom: `x-zm-signature` HMAC validated; `endpoint.url_validation`
-  → `{ plainToken, encryptedToken }`.
-Core: `validateWebhook(provider, headers, body, opts)` / `WebhookReceiver`.
-A valid change enqueues an `incremental` sync job — webhooks are hints,
-reconciliation sync is the safety net for missed deliveries.
-Always `200` fast for valid deliveries (even duplicates).
+`GET /cron` — drains due jobs on their own rows (attempts accumulate,
+backoff, dead-letter at 8) and queues deduped reconciles for stale
+connections. Requires `Authorization: Bearer $CRON_SECRET`; unset
+secret ⇒ `401`.
 
-## Health
+## Webhooks
 
-`GET /health` → `{ ok: boolean, enabled: boolean, connections?: ConnectionSummary[] }`
+`POST /webhooks/:provider` — Microsoft `validationToken` echo +
+per-subscription `clientState` validation; Google channel token
+validation (`sync` = handshake); Zoom HMAC over the raw body +
+`url_validation` challenge, attributed by host account. Unauthenticated
+or unmatched deliveries queue nothing. Valid deliveries queue one
+deduped (`dedupeKey`) sync job per matched connection. Subscriptions
+are created/renewed on connect/sync for Microsoft/Google when
+`CALENDAR_CONNECT_ORIGIN` is set; Zoom is app-level; ICS/CalDAV poll.
 
-## Environment
+## Environment (single documented set)
 
 | Var | Purpose |
 |---|---|
 | `CALENDAR_CONNECT_ENABLED` | feature flag (`true`/`1`/`yes`/`on`) |
-| `CALENDAR_CONNECT_ENCRYPTION_KEY` | 32-byte base64/hex AES-256-GCM key (v1) |
-| `CALENDAR_CONNECT_ENCRYPTION_KEY_V2`, `…_KEY_CURRENT` | key rotation |
-| `CALENDAR_CONNECT_MICROSOFT_CLIENT_ID` / `_SECRET`, `…_MICROSOFT_TENANT` | Graph OAuth app |
-| `CALENDAR_CONNECT_GOOGLE_CLIENT_ID` / `_SECRET` | Google OAuth app |
-| `CALENDAR_CONNECT_ZOOM_CLIENT_ID` / `_SECRET` | Zoom OAuth app |
-| `CALENDAR_CONNECT_REDIRECT_URI` | OAuth redirect (…/api/calendar-connect/oauth/callback) |
+| `CALENDAR_CONNECT_ENCRYPTION_KEY` (+ `_V2`, `_KEY_CURRENT`) | AES-256-GCM keyring |
+| `CALENDAR_CONNECT_ORIGIN` | public origin for OAuth redirect + webhooks (`CALENDAR_CONNECT_BASE_URL` legacy alias) |
+| `CALENDAR_CONNECT_MICROSOFT_CLIENT_ID` / `_SECRET`, `…_MICROSOFT_TENANT` | Graph OAuth app (bare `MICROSOFT_*` legacy alias) |
+| `CALENDAR_CONNECT_GOOGLE_CLIENT_ID` / `_SECRET` | Google OAuth app (bare alias likewise) |
+| `CALENDAR_CONNECT_ZOOM_CLIENT_ID` / `_SECRET` | Zoom OAuth app (bare alias likewise) |
 | `CALENDAR_CONNECT_ZOOM_WEBHOOK_SECRET` | Zoom webhook HMAC secret |
+| `CALENDAR_CONNECT_SYNC_WINDOW_PAST_DAYS` / `_FUTURE_DAYS` | sync window (default 30/180) |
+| `CRON_SECRET` | cron bearer; required for `/cron` |
+
+Scopes in code = docs: Microsoft `openid profile offline_access
+User.Read Calendars.ReadWrite OnlineMeetings.ReadWrite`; Google
+`openid email calendar.events calendar.readonly`; Zoom granular
+`meeting:*:meeting`, `meeting:read:list_meetings`, `user:read:user`.
 
 ## SDK
 
-`CalendarConnectClient` (core `client.ts`) implements the 13 ops:
-connectProvider, disconnectProvider, listConnections, listCalendars,
-listEvents, createEvent, updateEvent, deleteEvent, checkAvailability,
-createMeeting, syncNow, getSyncStatus, subscribeToEventChanges
-(polling over `/sync/status`; provider webhooks land server-side).
-Plus listProviders / reconnectProvider / updateConnection / getHealth.
+`CalendarConnectClient` (core `client.ts`) implements the 13 ops with
+exactly these payloads/shapes: connectProvider, disconnectProvider,
+listConnections, listCalendars, listEvents, createEvent, updateEvent,
+deleteEvent, checkAvailability, createMeeting, syncNow, getSyncStatus,
+subscribeToEventChanges (polling `/sync/status`). Plus listProviders /
+reconnectProvider / updateConnection / getHealth.

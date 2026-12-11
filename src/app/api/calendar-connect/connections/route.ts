@@ -2,10 +2,12 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
 import {
-  apiError, appOrigin, assertSafeExternalUrl, auditConnect, providerConfigured,
-  publicConnection, randomToken, requireConnectActor, sha256,
+  apiError, appOrigin, assertSafeExternalUrl, auditConnect, coerceSyncMode,
+  oauthRedirectUri, providerConfigured, publicConnection, randomToken,
+  requireConnectActor, sha256,
 } from "@/lib/connect-host";
 import { encryptJson, syncConnection } from "@/lib/connect-sync";
+import { buildAuthorizationUrl } from "@/lib/calendar-connect";
 
 export const dynamic = "force-dynamic";
 
@@ -33,38 +35,65 @@ export async function POST(req: Request) {
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", "Check the connection details and try again.");
   const { provider } = parsed.data;
-  let { syncMode } = parsed.data;
+  const syncMode = coerceSyncMode(provider, parsed.data.syncMode);
   if (!providerConfigured(provider)) {
-    return apiError(409, "provider_not_configured", `The ${provider} app registration is not configured yet. Ask your firm administrator to finish setup.`);
+    return apiError(409, "provider_not_configured", `The ${provider} connection is not configured yet. Ask your firm administrator to finish setup.`);
   }
-  if (provider === "ics") syncMode = "import_only";
-  if (provider === "zoom" && syncMode === "two_way") syncMode = "availability_only";
   const db = getDb();
   try {
     if (provider === "ics" || provider === "caldav") {
       const credentials = provider === "ics"
         ? { icsUrl: assertSafeExternalUrl(parsed.data.icsUrl ?? "").toString() }
-        : { serverUrl: assertSafeExternalUrl(parsed.data.caldav?.serverUrl ?? "").toString(), username: parsed.data.caldav!.username, password: parsed.data.caldav!.password };
+        : {
+            serverUrl: assertSafeExternalUrl(parsed.data.caldav?.serverUrl ?? "").toString(),
+            username: parsed.data.caldav!.username, password: parsed.data.caldav!.password,
+          };
+      // Duplicate guard (QA D-12): same feed/server+account already
+      // connected for this user -> point at the existing connection
+      // instead of silently creating a second copy.
+      const accountKey = provider === "ics" ? credentials.icsUrl : `${credentials.serverUrl}|${credentials.username}`;
+      const existing = await db.calendarConnection.findMany({
+        where: { organizationId: actor.organizationId, userId: actor.userId, provider, status: { not: "disconnected" } },
+        select: { id: true, providerAccountId: true },
+      });
+      const dupe = existing.find((c) => c.providerAccountId === accountKey);
+      if (dupe) {
+        return apiError(409, "already_connected", "This calendar is already connected. Use Sync now or Reconnect on the existing connection.");
+      }
       const connection = await db.calendarConnection.create({
         data: {
           organizationId: actor.organizationId, userId: actor.userId, provider, syncMode,
-          status: "connected", accountEmail: provider === "caldav" ? parsed.data.caldav!.username : null,
+          status: "connected",
+          accountEmail: provider === "caldav" ? parsed.data.caldav!.username : null,
+          providerAccountId: accountKey,
+          displayName: provider === "ics" ? `ICS feed (${new URL((credentials as { icsUrl: string }).icsUrl).hostname})` : null,
           encryptedTokens: await encryptJson(credentials),
         },
       });
-      const result = await syncConnection(actor, connection.id, "initial").catch((e: Error) => ({ error: e.message }));
-      await auditConnect(actor, "connect.connection.create", connection.id, { provider });
-      const fresh = await db.calendarConnection.findUnique({ where: { id: connection.id } });
-      return NextResponse.json({ connection: publicConnection(fresh!), sync: result }, { status: 201 });
+      // Honest result (QA D-6): a failed initial sync is an error
+      // response, not a 201 "Connected". The connection row stays so
+      // the user can fix/reconnect; status/lastError carry the failure.
+      try {
+        const sync = await syncConnection(actor, connection.id, "initial", { origin: appOrigin(req) });
+        await auditConnect(actor, "connect.connection.create", connection.id, { provider });
+        const fresh = await db.calendarConnection.findUnique({ where: { id: connection.id } });
+        return NextResponse.json({ connection: publicConnection(fresh!), sync }, { status: 201 });
+      } catch (e) {
+        const fresh = await db.calendarConnection.findUnique({ where: { id: connection.id } });
+        return NextResponse.json(
+          {
+            connection: fresh ? publicConnection(fresh) : null,
+            error: { code: "initial_sync_failed", message: e instanceof Error ? e.message : "The first sync failed. Check the details and try Reconnect." },
+          },
+          { status: 502 },
+        );
+      }
     }
     // OAuth providers: one-click authorization, PKCE + state.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const core: any = await import("@/lib/calendar-connect");
     const state = randomToken();
     const codeVerifier = randomToken(48);
     const { createHash } = await import("crypto");
     const codeChallenge = createHash("sha256").update(codeVerifier).digest("base64url");
-    const redirectUri = `${appOrigin(req)}/api/calendar-connect/oauth/callback`;
     await db.connectOAuthState.create({
       data: {
         stateHash: sha256(state), organizationId: actor.organizationId, userId: actor.userId,
@@ -72,9 +101,9 @@ export async function POST(req: Request) {
         redirectAfter: "/app/calendar", expiresAt: new Date(Date.now() + 10 * 60 * 1000),
       },
     });
-    const authorizationUrl = typeof core.buildAuthorizationUrl === "function"
-      ? core.buildAuthorizationUrl(provider, { state, codeChallenge, redirectUri })
-      : core.createOAuthManager(provider).buildAuthorizationUrl({ state, codeChallenge, redirectUri });
+    const authorizationUrl = buildAuthorizationUrl(provider, {
+      state, codeChallenge, redirectUri: oauthRedirectUri(req),
+    });
     return NextResponse.json({ authorizationUrl });
   } catch (e) {
     return apiError(400, "connect_failed", e instanceof Error ? e.message : "Could not start the connection.");

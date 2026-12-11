@@ -62,10 +62,12 @@ export function oauthConfigFor(provider: ProviderId, env: Record<string, string 
         authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
         tokenEndpoint: "https://oauth2.googleapis.com/token",
         revocationEndpoint: "https://oauth2.googleapis.com/revoke",
+        // Least privilege (QA D-3): events write + readonly for
+        // calendarList/freeBusy. NOT the full auth/calendar scope.
         scopes: [
           "openid", "email",
-          "https://www.googleapis.com/auth/calendar",
           "https://www.googleapis.com/auth/calendar.events",
+          "https://www.googleapis.com/auth/calendar.readonly",
         ],
         extraAuthParams: { access_type: "offline", prompt: "consent", include_granted_scopes: "true" },
         clientIdEnv: "CALENDAR_CONNECT_GOOGLE_CLIENT_ID",
@@ -78,7 +80,12 @@ export function oauthConfigFor(provider: ProviderId, env: Record<string, string 
         authorizationEndpoint: "https://zoom.us/oauth/authorize",
         tokenEndpoint: "https://zoom.us/oauth/token",
         revocationEndpoint: "https://zoom.us/oauth/revoke",
-        scopes: ["meeting:write", "meeting:read", "user:read"],
+        // Granular scopes (QA D-3); legacy meeting:write/user:read retired.
+        scopes: [
+          "meeting:write:meeting", "meeting:read:meeting",
+          "meeting:update:meeting", "meeting:delete:meeting",
+          "meeting:read:list_meetings", "user:read:user",
+        ],
         clientIdEnv: "CALENDAR_CONNECT_ZOOM_CLIENT_ID",
         clientSecretEnv: "CALENDAR_CONNECT_ZOOM_CLIENT_SECRET",
         tokenAuth: "basic",
@@ -88,13 +95,32 @@ export function oauthConfigFor(provider: ProviderId, env: Record<string, string 
   }
 }
 
-export function isOAuthConfigured(provider: ProviderId, env: Record<string, string | undefined> = process.env): boolean {
+/** Legacy bare env names accepted as aliases (docs name CALENDAR_CONNECT_*). */
+export const LEGACY_OAUTH_ENV: Record<string, [string, string]> = {
+  microsoft: ["MICROSOFT_CLIENT_ID", "MICROSOFT_CLIENT_SECRET"],
+  google: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
+  zoom: ["ZOOM_CLIENT_ID", "ZOOM_CLIENT_SECRET"],
+};
+
+export function oauthCredentials(
+  provider: ProviderId,
+  env: Record<string, string | undefined> = process.env,
+): { clientId?: string; clientSecret?: string } {
   try {
     const cfg = oauthConfigFor(provider, env);
-    return !!env[cfg.clientIdEnv] && !!env[cfg.clientSecretEnv];
+    const legacy = LEGACY_OAUTH_ENV[String(provider)];
+    return {
+      clientId: env[cfg.clientIdEnv] ?? (legacy ? env[legacy[0]] : undefined),
+      clientSecret: env[cfg.clientSecretEnv] ?? (legacy ? env[legacy[1]] : undefined),
+    };
   } catch {
-    return false;
+    return {};
   }
+}
+
+export function isOAuthConfigured(provider: ProviderId, env: Record<string, string | undefined> = process.env): boolean {
+  const { clientId, clientSecret } = oauthCredentials(provider, env);
+  return !!clientId && !!clientSecret;
 }
 
 // ---- PKCE + state ----------------------------------------------------------
@@ -150,8 +176,9 @@ export class OAuthConnectionManager {
   }
 
   private credentials(): { clientId: string; clientSecret: string } {
-    const clientId = this.clientId ?? this.env[this.config.clientIdEnv];
-    const clientSecret = this.clientSecret ?? this.env[this.config.clientSecretEnv];
+    const fromEnv = oauthCredentials(this.config.provider, this.env);
+    const clientId = this.clientId ?? fromEnv.clientId;
+    const clientSecret = this.clientSecret ?? fromEnv.clientSecret;
     if (!clientId || !clientSecret) {
       throw new CalendarConnectError(
         "validation",
@@ -352,4 +379,54 @@ export class EncryptedMemoryCredentialStore implements CredentialStore {
   rawBlob(connectionId: string): string | undefined {
     return this.blobs.get(connectionId);
   }
+}
+
+// ---- Account identity (QA D-12) -------------------------------------------
+
+export interface AccountIdentity {
+  accountEmail?: string;
+  providerAccountId?: string;
+  displayName?: string;
+}
+
+/** Fetch the connected account's identity so the drawer can show a real
+ *  account instead of "Connected account". Best-effort: returns {} on
+ *  failure (identity must never block a successful token exchange). */
+export async function fetchAccountIdentity(
+  provider: ProviderId,
+  accessToken: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<AccountIdentity> {
+  const headers = { Authorization: `Bearer ${accessToken}`, Accept: "application/json" };
+  try {
+    if (provider === "microsoft") {
+      const res = await fetchFn("https://graph.microsoft.com/v1.0/me?$select=id,displayName,mail,userPrincipalName", { headers, signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) return {};
+      const me = (await res.json()) as Record<string, string | undefined>;
+      return { providerAccountId: me.id, displayName: me.displayName, accountEmail: me.mail ?? me.userPrincipalName };
+    }
+    if (provider === "google") {
+      const res = await fetchFn("https://openidconnect.googleapis.com/v1/userinfo", { headers, signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) return {};
+      const me = (await res.json()) as Record<string, string | undefined>;
+      return { providerAccountId: me.sub, displayName: me.name, accountEmail: me.email };
+    }
+    if (provider === "zoom") {
+      const res = await fetchFn("https://api.zoom.us/v2/users/me", { headers, signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) return {};
+      const me = (await res.json()) as Record<string, string | undefined>;
+      return {
+        providerAccountId: me.id,
+        accountEmail: me.email,
+        displayName: [me.first_name, me.last_name].filter(Boolean).join(" ") || undefined,
+      };
+    }
+  } catch { /* best-effort */ }
+  return {};
+}
+
+/** Granted scopes as a list (token response scope is space-delimited). */
+export function scopesList(tokens: { scope?: string; scopes?: string[] }): string[] {
+  if (Array.isArray(tokens.scopes) && tokens.scopes.length) return tokens.scopes;
+  return tokens.scope ? tokens.scope.split(/\s+/).filter(Boolean) : [];
 }

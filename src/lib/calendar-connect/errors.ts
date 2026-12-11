@@ -60,9 +60,30 @@ export function parseRetryAfterMs(headers: Headers, now = Date.now()): number | 
   return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
 }
 
+/** Read a response body with a hard size cap (QA D-11). */
+export async function readCappedText(res: Response, maxBytes = 10 * 1024 * 1024): Promise<string> {
+  const declared = Number(res.headers.get("content-length") ?? 0);
+  if (declared > maxBytes) throw new Error("Provider response is too large.");
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error("Provider response is too large.");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
+}
+
 export async function throwForResponse(res: Response, provider: string, what: string): Promise<never> {
   let text = "";
-  try { text = await res.text(); } catch { /* ignore */ }
+  try { text = await readCappedText(res, 64 * 1024); } catch { /* ignore */ }
   const code = classifyHttpStatus(res.status, text);
   // Never echo provider bodies wholesale (may contain tokens); keep a short hint.
   const hint = text.slice(0, 200).replace(/"(access_token|refresh_token|password)"\s*:\s*"[^"]*"/gi, '"$1":"[redacted]"');
@@ -83,7 +104,9 @@ export async function providerFetch(
 ): Promise<Response> {
   let res: Response;
   try {
-    res = await fetchFn(url, init);
+    // Timeout on every provider call (QA D-11): a hung provider must
+    // not hang the sync function to its platform cap.
+    res = await fetchFn(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(30_000) });
   } catch (e) {
     throw new CalendarConnectError("network", `${provider} ${what} network error: ${(e as Error).message}`, { provider });
   }
@@ -100,7 +123,7 @@ export async function providerJson<T>(
 ): Promise<T> {
   const res = await providerFetch(fetchFn, provider, what, url, init);
   if (res.status === 204) return undefined as T;
-  const text = await res.text();
+  const text = await readCappedText(res);
   return (text ? JSON.parse(text) : undefined) as T;
 }
 

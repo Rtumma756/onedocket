@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
-import { apiError, auditConnect, requireConnectActor } from "@/lib/connect-host";
+import { apiError, auditConnect, externalSafeEvent, requireConnectActor } from "@/lib/connect-host";
 import { decryptJson } from "@/lib/connect-sync";
+import { getAdapter, type ProviderId } from "@/lib/calendar-connect";
 export const dynamic = "force-dynamic";
 
 async function ownMapping(actor: { organizationId: string; userId: string }, id: string) {
@@ -10,6 +12,17 @@ async function ownMapping(actor: { organizationId: string; userId: string }, id:
     where: { id, organizationId: actor.organizationId, connection: { userId: actor.userId } },
     include: { connection: true, calendar: true },
   });
+}
+
+/** Mode/provider gate for writes (QA D-8): import-only, availability-
+ *  only, ICS and Zoom connections never accept event edits/deletes. */
+function writeBlock(m: { connection: { provider: string; syncMode: string } }): string | null {
+  if (m.connection.provider === "ics") return "ICS feeds are read-only.";
+  if (m.connection.provider === "zoom") return "Zoom is for meetings only; calendar events cannot be edited through it.";
+  if (m.connection.syncMode === "import_only" || m.connection.syncMode === "availability_only") {
+    return "This connection is not set to export events, so its events cannot be edited here.";
+  }
+  return null;
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -21,64 +34,120 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const body = z.object({
     title: z.string().optional(), startsAt: z.string().optional(), endsAt: z.string().optional(),
     matterId: z.string().nullable().optional(),
+    shareMatterDetails: z.boolean().optional(),
     confirmProtectedChange: z.boolean().optional(),
+    rejectProtectedChange: z.boolean().optional(),
   }).safeParse(await req.json().catch(() => null));
   if (!body.success) return apiError(400, "invalid_body", "Check the changes and try again.");
   const db = getDb();
+  const hasEdit = Boolean(body.data.title || body.data.startsAt || body.data.endsAt);
+
+  // Protected records (QA D-5, Gate G3): the ONLY permitted actions are
+  // confirming or rejecting a parked external change. A confirm with
+  // no parked change, or a confirm riding along with direct edits, is
+  // refused — never a fall-through to a direct adapter update.
+  if (m.protectedRecord) {
+    if (body.data.confirmProtectedChange || body.data.rejectProtectedChange) {
+      if (hasEdit || body.data.matterId !== undefined) {
+        return apiError(400, "protected_record", "Confirm or reject the parked change on its own — protected court dates cannot be edited directly.");
+      }
+      if (!m.pendingExternalChange) {
+        return apiError(409, "no_pending_change", "There is no parked external change to confirm for this protected record.");
+      }
+      if (body.data.rejectProtectedChange) {
+        await db.connectEventMapping.update({
+          where: { id }, data: { pendingExternalChange: Prisma.DbNull },
+        });
+        await auditConnect(gate.actor, "connect.protected_change.reject", id, {});
+        return NextResponse.json({ ok: true, rejected: true });
+      }
+      const change = m.pendingExternalChange as { title?: string; startsAt?: string; endsAt?: string; status?: string; deleted?: boolean };
+      const startsAt = change.startsAt ? new Date(change.startsAt) : m.startsAt;
+      const endsAt = change.endsAt ? new Date(change.endsAt) : m.endsAt;
+      await db.$transaction(async (tx) => {
+        await tx.connectEventMapping.update({
+          where: { id },
+          data: {
+            // Internal-origin mappings keep the internal title; the
+            // external title is the generic stripped one.
+            title: m.origin === "internal" ? m.title : (change.title ?? m.title),
+            startsAt, endsAt,
+            status: change.deleted ? "cancelled" : (change.status ?? m.status),
+            pendingExternalChange: Prisma.DbNull,
+            lastSyncedAt: new Date(),
+          },
+        });
+        // Lawyer-confirmed change also moves the internal record —
+        // this is the re-confirmation Gate G3 requires.
+        if (m.internalEventId && !change.deleted) {
+          await tx.calendarActivity.updateMany({
+            where: { id: m.internalEventId, organizationId: gate.actor.organizationId },
+            data: { startsAt, endsAt },
+          });
+        }
+      });
+      await auditConnect(gate.actor, "connect.protected_change.confirm", id, {});
+      return NextResponse.json({ ok: true, confirmed: true });
+    }
+    return apiError(403, "protected_record", "This is a protected court date or deadline. It can only change in SecurCase with lawyer re-confirmation.");
+  }
+  if (body.data.confirmProtectedChange || body.data.rejectProtectedChange) {
+    return apiError(409, "no_pending_change", "This event is not a protected record with a parked change.");
+  }
+
   // Matter association (ethical-wall checked).
+  let matterReference: string | null = null;
+  const effectiveMatterId = body.data.matterId !== undefined ? body.data.matterId : m.matterId;
   if (body.data.matterId !== undefined) {
     if (body.data.matterId) {
       const { matterAccessFor } = await import("@/lib/access");
-      try { await matterAccessFor(db, gate.actor, body.data.matterId); }
-      catch { return apiError(403, "matter_forbidden", "You are not assigned to that matter."); }
+      try {
+        const { matter } = await matterAccessFor(db, gate.actor, body.data.matterId);
+        matterReference = matter.reference;
+      } catch { return apiError(403, "matter_forbidden", "You are not assigned to that matter."); }
     }
     await db.connectEventMapping.update({ where: { id }, data: { matterId: body.data.matterId } });
-    if (!body.data.title && !body.data.startsAt && !body.data.endsAt && !body.data.confirmProtectedChange) {
-      return NextResponse.json({ ok: true });
-    }
+    if (!hasEdit) return NextResponse.json({ ok: true });
+  } else if (effectiveMatterId && body.data.shareMatterDetails) {
+    const { matterAccessFor } = await import("@/lib/access");
+    try {
+      const { matter } = await matterAccessFor(db, gate.actor, effectiveMatterId);
+      matterReference = matter.reference;
+    } catch { return apiError(403, "matter_forbidden", "You are not assigned to that matter."); }
   }
-  // Protected records: only a lawyer confirming the parked external
-  // change (G3) may apply it; direct edits via Connect are refused.
-  if (m.protectedRecord && !body.data.confirmProtectedChange) {
-    return apiError(403, "protected_record", "This is a protected court date or deadline. It can only change in SecurCase with lawyer re-confirmation.");
-  }
-  if (body.data.confirmProtectedChange && m.pendingExternalChange) {
-    const change = m.pendingExternalChange as { title?: string; startsAt?: string; endsAt?: string; status?: string };
-    await db.connectEventMapping.update({
-      where: { id },
-      data: {
-        title: change.title ?? m.title,
-        startsAt: change.startsAt ? new Date(change.startsAt) : m.startsAt,
-        endsAt: change.endsAt ? new Date(change.endsAt) : m.endsAt,
-        status: change.status ?? m.status, pendingExternalChange: undefined,
+
+  const blocked = writeBlock(m);
+  if (blocked) return apiError(400, "mode_blocks_export", blocked);
+
+  const newTitle = body.data.title ?? m.title;
+  const newStarts = body.data.startsAt ?? m.startsAt.toISOString();
+  const newEnds = body.data.endsAt ?? m.endsAt.toISOString();
+  // Confidentiality (QA D-8): PATCH goes through the same external-safe
+  // filter as POST — raw stored titles never leave SecurCase by default.
+  const safe = externalSafeEvent({
+    title: newTitle, matterReference,
+    shareMatterDetails: Boolean(body.data.shareMatterDetails),
+  });
+  try {
+    const adapter = getAdapter(m.connection.provider as ProviderId);
+    await adapter.updateEvent(await decryptJson(m.connection.encryptedTokens) as never, {
+      calendarId: m.calendar?.externalId ?? "primary", externalId: m.externalEventId,
+      event: {
+        title: safe.title, description: safe.description ?? undefined,
+        start: { kind: "dateTime", iso: newStarts, timeZone: m.timezone },
+        end: { kind: "dateTime", iso: newEnds, timeZone: m.timezone },
+        allDay: m.allDay, timeZone: m.timezone, status: "confirmed",
+        visibility: "private", showAs: "busy", attendees: [],
+        providerVersion: m.providerVersion ?? undefined,
       },
     });
-    await auditConnect(gate.actor, "connect.protected_change.confirm", id, {});
-    return NextResponse.json({ ok: true });
-  }
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const core: any = await import("@/lib/calendar-connect");
-    const adapter = core.getAdapter(m.connection.provider);
-    if (typeof adapter.updateEvent === "function") {
-      await adapter.updateEvent(await decryptJson(m.connection.encryptedTokens), {
-        calendarId: m.calendar?.externalId ?? "primary", externalId: m.externalEventId,
-        event: {
-          title: body.data.title ?? m.title,
-          start: { kind: "dateTime", iso: body.data.startsAt ?? m.startsAt.toISOString(), timeZone: m.timezone },
-          end: { kind: "dateTime", iso: body.data.endsAt ?? m.endsAt.toISOString(), timeZone: m.timezone },
-        },
-      });
-    }
   } catch (e) {
     return apiError(502, "provider_error", e instanceof Error ? e.message : "The provider could not update the event.");
   }
   await db.connectEventMapping.update({
     where: { id },
     data: {
-      title: body.data.title ?? m.title,
-      startsAt: body.data.startsAt ? new Date(body.data.startsAt) : m.startsAt,
-      endsAt: body.data.endsAt ? new Date(body.data.endsAt) : m.endsAt,
+      title: newTitle, startsAt: new Date(newStarts), endsAt: new Date(newEnds),
       origin: "internal", lastSyncedAt: new Date(),
     },
   });
@@ -92,13 +161,13 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const m = await ownMapping(gate.actor, id);
   if (!m) return apiError(404, "not_found", "Event not found.");
   if (m.protectedRecord) return apiError(403, "protected_record", "Protected court dates and deadlines cannot be deleted through calendar sync.");
+  const blocked = writeBlock(m);
+  if (blocked) return apiError(400, "mode_blocks_export", blocked);
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const core: any = await import("@/lib/calendar-connect");
-    const adapter = core.getAdapter(m.connection.provider);
-    if (typeof adapter.deleteEvent === "function") {
-      await adapter.deleteEvent(await decryptJson(m.connection.encryptedTokens), { calendarId: m.calendar?.externalId ?? "primary", externalId: m.externalEventId });
-    }
+    const adapter = getAdapter(m.connection.provider as ProviderId);
+    await adapter.deleteEvent(await decryptJson(m.connection.encryptedTokens) as never, {
+      calendarId: m.calendar?.externalId ?? "primary", externalId: m.externalEventId,
+    });
   } catch (e) {
     return apiError(502, "provider_error", e instanceof Error ? e.message : "The provider could not delete the event.");
   }

@@ -5,6 +5,7 @@
  */
 import { CalendarConnectError, providerFetch } from "../errors";
 import { expandRecurring, parseIcs } from "../ics";
+import { guardedCalendarFetch } from "../ssrf";
 import { eventTimeToDate } from "../time";
 import type {
   AdapterContext, CalendarInfo, CalendarProviderAdapter,
@@ -26,7 +27,9 @@ export interface FetchIcsOptions {
 
 /** Fetch + parse a real ICS feed. Throws typed errors on HTTP/network failure. */
 export async function fetchIcsEvents(url: string, opts: FetchIcsOptions = {}): Promise<NormalizedEvent[]> {
-  const fetchFn = opts.fetch ?? fetch;
+  // User-supplied URL: SSRF-guarded fetch (redirect hops re-validated,
+  // timeout + size cap) even when a fetch is injected (QA D-11).
+  const fetchFn = guardedCalendarFetch(opts.fetch ?? fetch);
   const res = await providerFetch(fetchFn, "ics", "fetch feed", normalizeIcsUrl(url), {
     headers: { Accept: "text/calendar, text/plain, */*" },
   });
@@ -75,9 +78,12 @@ export class IcsAdapter implements CalendarProviderAdapter {
   }
 
   async listEvents(ctx: AdapterContext, calendarId: string, opts: ListEventsOptions = {}): Promise<ListEventsResult> {
+    // Default import window -30/+180d like every other adapter: a feed
+    // must not import its entire history/future (QA D-11).
     const events = await fetchIcsEvents(this.feedUrl(ctx), {
       fetch: ctx.fetch,
-      timeMin: opts.timeMin, timeMax: opts.timeMax,
+      timeMin: opts.timeMin ?? new Date(Date.now() - 30 * 86400_000).toISOString(),
+      timeMax: opts.timeMax ?? new Date(Date.now() + 180 * 86400_000).toISOString(),
       expandRecurring: opts.expandRecurring,
     });
     return {

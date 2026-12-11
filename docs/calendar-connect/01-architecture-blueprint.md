@@ -21,11 +21,11 @@ application-permission (tenant-wide, no-user) access, domain-wide delegation.
 
 ```
 ┌──────────────────────────── Host app (SecurCase or third party) ───────────────────────────┐
-│  <SyncBridge/> React component        SDK client (typed fetch wrapper)                │
+│  <CalendarConnect/> React component        SDK client (typed fetch wrapper)                │
 └──────────────┬──────────────────────────────────────────┬──────────────────────────────────┘
                │ session cookie / bearer (host-issued)     │
 ┌──────────────▼──────────────────────────────────────────▼──────────────────────────────────┐
-│  SyncBridge API  /api/calendar-connect/v1/*   (Next.js route handlers)              │
+│  SyncBridge API  /api/calendar-connect/*   (Next.js route handlers)              │
 │  auth + tenant isolation → validation (zod) → service layer → audit log                    │
 ├────────────────────────────────────────────────────────────────────────────────────────────┤
 │  Provider adapters (one interface, five implementations)                                   │
@@ -130,14 +130,17 @@ echoing back through delta/webhooks do not bounce.
 
 ## 5. Conflict policy and protected deadlines (the legal core)
 
-`syncMode` is chosen **per connection, explicitly, by the user** — never
-silently defaulted into two-way:
+`syncMode` is per connection. The shipped default at connect is
+`two_way` (the user can change it any time in Manage sync settings);
+ICS is forced `import_only` and Zoom `availability_only`
+(conferencing-only) — those restrictions are enforced in the API, not
+just the UI:
 
 | Mode | Meaning |
 |------|---------|
-| `off` | Connected for availability/meetings only; no event mirroring. |
-| `import` | Provider → SecurCase read mirror. External edits update the mirror. |
-| `export` | SecurCase → provider push of selected events. |
+| `availability_only` | Imported events render as busy blocks only (Zoom: meetings only, no calendar sync). |
+| `import_only` | Provider → SecurCase mirror. External edits update the mirror. |
+| `export_only` | Own SecurCase activities → selected external calendar. |
 | `two_way` | Both directions with the conflict rules below. |
 
 Conflict rules, in order:
@@ -145,17 +148,20 @@ Conflict rules, in order:
 1. **Protected events (court deadlines, limitation dates, anything flagged
    `protected`) are authoritative in SecurCase.** They may be *exported* as a
    copy, but an external edit/delete of that copy **never** changes the
-   SecurCase record. Instead it creates a visible **conflict task** for the
-   responsible lawyer ("External copy of *Filing deadline — Chen* was moved to
-   Jun 3 in Outlook. SecurCase still says Jun 1. [Restore external copy]
-   [Open in SecurCase]"). No silent alteration, ever.
-2. **Confidentiality gate:** matter-linked events export only if the
-   connection has `exportMatterDetails` explicitly enabled; otherwise they
-   export as **busy blocks** ("Busy — SecurCase", no title/matter/client), or
-   not at all, per the connection's `busyBlockDefault` (decision owed, doc 08).
-3. Ordinary (non-protected) two-way conflicts: last-writer-wins by
-   provider/SecurCase `updatedAt`, **with both versions kept in the audit log**
-   and a conflict notice in the UI. Deletes propagate only for events Connect
+   SecurCase record. Instead it creates a visible **parked protected-date change** for the
+   responsible lawyer in the Connected calendars panel, with Confirm /
+   Reject. Confirming is the lawyer re-confirmation that moves the
+   SecurCase record; rejecting discards the external change. No silent
+   alteration, ever.
+2. **Confidentiality gate:** automatic export never shares matter details —
+   activities leave SecurCase as generic "SecurCase appointment" blocks
+   (no title, description, matter reference). Sharing details is possible
+   only per-event through the events API with explicit
+   `shareMatterDetails: true` after an ethical-wall check.
+3. Ordinary (non-protected) two-way edits: an external edit of an event we
+   exported moves the internal activity's time; the next export carries
+   the internal state back out (fingerprint-deduped, origin-tagged, so
+   echoes never loop). Deletes propagate only for events Connect
    created or the user opted into two-way; a provider-side delete of an
    imported event removes the mirror, not any SecurCase-native record.
 4. Attendee responses (accept/decline) sync as status only; they never move
@@ -167,15 +173,17 @@ Conflict rules, in order:
   queries are scoped by both; cross-tenant access is a 404, not a 403 (no
   existence leak). See doc 05 §5.
 - A connection belongs to a **person**, not a firm: a lawyer's Outlook is
-  theirs. Firm admins can see that a connection exists and its health, never
-  its event contents (ethical walls, doc 05 §6).
+  theirs. Connections, jobs, and health are own-only in the API — there is
+  no firm-admin view of another user's connections or event contents
+  (ethical walls, doc 05 §6).
 - Host apps embedding Connect supply their own authenticated user context;
   Connect trusts only the host-issued session/bearer, never a client-sent
   `userId` (doc 02 §2).
 
 ## 7. Feature flag and rollout
 
-`CALENDAR_CONNECT_ENABLED` (server) + per-organization opt-in. Flag off ⇒ API
+`CALENDAR_CONNECT_ENABLED` (server; `true|1|yes|on`). There is no
+per-organization opt-in in the shipped code. Flag off ⇒ API
 returns `404 feature_disabled`, UI hidden, workers no-op, existing data
 untouched. Rollout: Preview → internal firm → Beta-labelled opt-in firms →
 general. The Beta label stays until live provider rounds pass (doc 07).
@@ -231,10 +239,10 @@ requires a vendor. The adapter interface keeps that door open: a
 
 SyncBridge is integrated **directly into the SecurCase calendar toolbar** —
 not a separate integration/settings page. White-and-blue theme. The toolbar
-always shows connection status (dot + provider, last-synced on hover/tap);
-a **"Sync Calendar"** button opens the configuration panel/modal in place
-(connect providers, sync mode, calendar selection, busy-block and
-matter-details consent toggles, Sync now, conflicts, health) without
-navigating away from the calendar. The embeddable `<SyncBridge/>` component
-is exactly that toolbar button + status indicator + panel, so a third-party
-host gets the same UX by dropping it into its own toolbar.
+shows a **"Sync calendars" pill** plus a text status ("✓ Up to date" /
+"⚠ Needs attention" / "⚠ Sync may be stale" / "Not connected"). The pill
+opens the Connected calendars panel in place (connect providers, Manage
+sync settings, calendar selection, busy-block toggle, Sync now,
+Reconnect, Disconnect, parked protected-date confirm/reject) without
+navigating away from the calendar. The shipped component is
+`<CalendarConnect/>`; a published embeddable package does not exist yet.

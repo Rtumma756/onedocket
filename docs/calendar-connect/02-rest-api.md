@@ -1,210 +1,111 @@
-# 02 — REST API (provider-independent)
+# 02 — REST API (as shipped)
 
-Base path: `/api/calendar-connect/v1`. JSON in/out. All timestamps RFC 3339
-UTC (`2026-12-11T15:00:00Z`) plus an IANA `timeZone` where wall-clock meaning
-matters. The same shapes are exposed by the TypeScript SDK
-(`examples/calendar-connect-sample/` shows consumption).
+Base path: `/api/calendar-connect`. JSON in/out. This document describes
+the routes that actually exist in `src/app/api/calendar-connect/` — the
+TypeScript SDK (`CalendarConnectClient`) sends exactly these shapes.
 
-> **Status:** Beta contract. No live Microsoft/Google/Zoom account has been
-> exercised against it yet (pending app registrations, doc 08). CalDAV/ICS
-> paths need no registration. Mock-provider responses in tests are labelled
-> `provider: "mock"` and must never be shown to users as live data.
+> **Status:** Beta. No live Microsoft/Google/Zoom/CalDAV account has been
+> exercised yet (pending app registrations / a CalDAV account, doc 08).
+> Only ICS import is live-proven.
 
-## 1. Conventions
+## Conventions
 
-- **IDs** are opaque UUIDs issued by Connect. Provider ids never appear.
-- **Pagination:** cursor-based — `?limit=50&cursor=<opaque>` →
-  `{ "data": [...], "nextCursor": "..." | null }`. `limit` max 200.
-- **Idempotency:** `POST` creates accept `Idempotency-Key: <uuid>`; replaying
-  the same key + body within 24 h returns the original response.
-- **Errors:** `{ "error": { "code": "...", "message": "...", "details": {...} } }`
-  with codes: `unauthenticated` 401, `forbidden` 403, `not_found` 404,
-  `feature_disabled` 404, `validation_error` 422, `conflict` 409,
-  `reauth_required` 409, `provider_error` 502, `provider_rate_limited` 429
-  (with `Retry-After`), `sync_in_progress` 409.
-- **Versioning:** path version (`v1`); additive changes only within a version.
+- **Auth:** host session cookie; firm user with MFA complete. Tenant +
+  user are derived server-side; every resource is scoped to
+  `(organizationId, userId)` — another user's/firm's id reads as
+  `404 not_found`. Feature flag off ⇒ `404 feature_disabled`.
+- **Errors:** `{ "error": { "code": string, "message": string } }`.
+- **Sync modes:** `import_only | export_only | two_way |
+  availability_only`. Default at connect: `two_way`; ICS is forced
+  `import_only` (or `availability_only`), Zoom `availability_only`
+  (conferencing-only). Mode restrictions are enforced on PATCH and on
+  event writes, not just in the UI.
+- **Honest results:** a failed initial sync returns `502` with the
+  connection + error; `POST /sync` returns `502` with per-connection
+  results when any connection fails. Success is never reported for a
+  failed sync.
 
-## 2. Authentication and tenant isolation
-
-- Caller presents the **host app's** session (cookie) or a host-issued bearer
-  token. Connect derives `organizationId` + `userId` from that credential
-  server-side; **any `organizationId`/`userId` in the request body or query is
-  ignored** (and its presence is not an error — it is simply not trusted).
-- Every resource is scoped to `(organizationId, userId)`. Requesting another
-  user's or another firm's resource returns **404 `not_found`** (no existence
-  leak across tenants or across ethical walls).
-- Firm-admin role may read connection *health* for the firm
-  (`GET /admin/connections`) but never event contents of another user.
-- Server-to-server embedders use a scoped API key (`cc_live_…`, stored hashed)
-  **plus** a signed user-context header; an API key alone cannot read events.
-- All mutations write an audit-log entry (actor, action, resource, before/after
-  hash — never event titles of confidential matters).
-
-## 3. Connections
+## Routes
 
 | Method & path | Purpose |
 |---|---|
-| `GET /connections` | List my connections |
-| `POST /connections/start` | Begin OAuth (or CalDAV/ICS setup); returns `{ authorizationUrl }` or a setup form descriptor |
-| `GET /connections/{id}` | One connection + health |
-| `PATCH /connections/{id}` | `syncMode`, `exportMatterDetails`, `busyBlockDefault`, selected calendars |
-| `DELETE /connections/{id}` | Disconnect: revoke at provider where supported, delete tokens, keep/delete mirrors per `?purge=true` |
-| `POST /connections/{id}/reauth` | Restart OAuth for `reauth_required` connections |
+| `GET /providers` | Providers + `configured` (env credentials **and** encryption key present; otherwise the UI shows "Soon") |
+| `GET /connections` | My connections (never tokens/cursors) |
+| `POST /connections` | Connect. OAuth → `{ authorizationUrl }`. ICS/CalDAV → `201 { connection, sync }`, or `502` if the first sync failed, `409` if the same feed/account is already connected |
+| `PATCH /connections/{id}` | `{ syncMode?, busyOnlyPrivate?, selectedCalendarIds? }` (external ids or row ids) |
+| `DELETE /connections/{id}` | Disconnect: unsubscribe webhooks, revoke where supported, wipe credentials. Imported appointments stop showing; SecurCase appointments are untouched |
+| `POST /connections/{id}/reconnect` | OAuth → `{ authorizationUrl }`; ICS/CalDAV → re-sync, `502` on failure |
+| `GET /connections/{id}/calendars` | Stored calendars with `selected` / `canWrite` |
+| `GET /oauth/callback?code&state` | Single redirect URI for every OAuth provider: `https://<host>/api/calendar-connect/oauth/callback`. Populates account identity + granted scopes; same provider account reconnects onto its existing row |
+| `GET /events?start&end&connectionId?` | My mapped events; busy blocks stripped (title/matter/meeting/parked-change details), matter association stripped when no longer visible to me |
+| `POST /events` | Create on a connection's calendar (see shape below). ICS/Zoom/import-only/availability-only → `400` |
+| `PATCH /events/{id}` | Edit (confidentiality-filtered like POST) or confirm/reject a parked protected change |
+| `DELETE /events/{id}` | Delete at provider + cancel mapping. Protected → `403`; mode-blocked → `400` |
+| `POST /availability` | `{ start, end }` → `{ busy: [{start,end}], free }` — own times only |
+| `POST /meetings` | `{ connectionId, title, startsAt, endsAt, attendees?: string[], calendarId?, timezone? }` → `{ meeting: { id, meetingId, url, joinUrl, provider } }` |
+| `POST /sync` | `{ connectionId? }` → `{ ok, results[] }` (`502` when any result failed) |
+| `GET /sync/status` | My connections + my recent sync jobs (own-only) |
+| `GET /health` | `{ ok, enabled, connections, jobs: { queued, deadLetter } }` — own-only |
+| `POST /webhooks/{provider}` | Provider → server (below) |
+| `GET /cron` | Worker drain. `Authorization: Bearer $CRON_SECRET` **required** — unset secret ⇒ `401`, never runs unauthenticated |
 
-`POST /connections/start` body:
+`POST /connections` body:
 
 ```json
-{ "provider": "microsoft" | "google" | "zoom" | "caldav" | "ics",
-  "syncMode": "off" | "import" | "export" | "two_way",
-  "returnTo": "/app/calendar?connected=1" }
+{ "provider": "microsoft|google|zoom|caldav|ics",
+  "syncMode": "two_way",
+  "icsUrl": "https://…/basic.ics",
+  "caldav": { "serverUrl": "https://…", "username": "…", "password": "…" } }
 ```
 
-For CalDAV the body instead carries `{ serverUrl, username, appPassword }`
-(sent once over TLS, encrypted at rest, never echoed); for ICS `{ feedUrl }`
-(validated per doc 05 §7 SSRF rules). OAuth providers return
-`{ "authorizationUrl": "https://…" }`; the callback lands on
-`/api/calendar-connect/v1/oauth/{provider}/callback` (doc 03) and redirects to
-`returnTo` with `?connectionId=…` or `?error=…`.
-
-Connection object:
+`POST /events` body:
 
 ```json
-{ "id": "…", "provider": "microsoft", "accountEmail": "lawyer@firm.ca",
-  "status": "active", "syncMode": "two_way",
-  "exportMatterDetails": false, "busyBlockDefault": "busy_block",
-  "scopes": ["Calendars.ReadWrite", "OnlineMeetings.ReadWrite", "offline_access"],
-  "lastSyncAt": "2026-12-11T15:02:00Z", "lastError": null,
-  "createdAt": "…", "updatedAt": "…" }
+{ "connectionId": "…", "calendarId": "…?", "title": "…", "description": "…?",
+  "startsAt": "2026-12-12T15:00:00Z", "endsAt": "2026-12-12T16:00:00Z",
+  "timezone": "America/Toronto", "allDay": false,
+  "attendees": ["client@example.com"],
+  "matterId": "…?", "shareMatterDetails": false,
+  "meetingProvider": "teams|meet|zoom?" }
 ```
 
-`syncMode` defaults to **`off`** at connect time; the user must explicitly
-choose a sync direction (consent decision, doc 08). Connecting never silently
-starts two-way sync.
+Without `shareMatterDetails: true` (ethical-wall checked), the provider
+copy is generic ("SecurCase appointment", no description/matter data).
 
-## 4. Calendars
+`PATCH /events/{id}` body: `{ title?, startsAt?, endsAt?, matterId?,
+shareMatterDetails?, confirmProtectedChange?, rejectProtectedChange? }`.
+Protected records accept **only** a confirm/reject of a parked external
+change, on its own — a confirm with nothing parked, or combined with
+direct edits, is refused. Confirming clears the parked change and moves
+the internal record (lawyer re-confirmation, Gate G3).
 
-| Method & path | Purpose |
-|---|---|
-| `GET /connections/{id}/calendars` | List calendars on a connection (refreshes from provider) |
-| `PATCH /calendars/{id}` | `{ "selected": true, "color": "#…" }` — selection controls sync inclusion |
+## Sync behaviour
 
-```json
-{ "id": "…", "connectionId": "…", "name": "Calendar", "timeZone": "America/Toronto",
-  "isPrimary": true, "accessRole": "owner", "selected": true, "color": null }
-```
+- Window −30/+180 days (env-overridable, doc 04). Recurring series are
+  expanded into occurrences on import where the provider allows it.
+- `two_way`/`export_only`: own scheduled `CalendarActivity` rows push to
+  the selected writable calendar — generic title, origin-tagged,
+  fingerprint-deduped, `protectedRecord` set for court/deadline-linked
+  activities. One connection's imports are never copied into another.
+- Per-calendar cursors (deltaLink / syncToken / CalDAV sync-token);
+  full pulls (initial/reconcile) reconcile external deletions.
+- Jobs are durable rows: attempts accumulate on the triggering row,
+  exponential backoff, dead-letter at `maxAttempts` (8). Webhook and
+  reconcile jobs dedupe on `dedupeKey`.
 
-Zoom connections have no calendars (`[]`); ICS connections have exactly one
-read-only calendar.
+## Webhooks
 
-## 5. Events
-
-| Method & path | Purpose |
-|---|---|
-| `GET /events?from=&to=&calendarIds=&expand=instances` | List events in window (mirrored + SecurCase-native), cursor-paginated |
-| `POST /events` | Create event (optionally push to selected export calendars; optionally attach meeting) |
-| `GET /events/{id}` | One event |
-| `PATCH /events/{id}` | Update (partial). Protected events: see below |
-| `DELETE /events/{id}` | Delete (propagates per sync mode; `?scope=series\|instance`) |
-| `POST /events/{id}/respond` | `{ "response": "accepted\|declined\|tentative" }` for invitations |
-
-Event object:
-
-```json
-{ "id": "…", "calendarId": "…" | null, "source": "securcase" | "provider",
-  "title": "Client call — Chen", "description": null, "location": null,
-  "start": { "dateTime": "2026-12-12T15:00:00Z", "timeZone": "America/Toronto" },
-  "end":   { "dateTime": "2026-12-12T16:00:00Z", "timeZone": "America/Toronto" },
-  "allDay": false, "recurrence": null,
-  "attendees": [{ "email": "…", "name": "…", "response": "accepted" }],
-  "organizer": { "email": "…", "name": "…" },
-  "status": "confirmed", "visibility": "private",
-  "meeting": { "provider": "teams", "joinUrl": "https://…" } | null,
-  "protected": false, "matterId": null,
-  "syncState": "synced" | "pending" | "conflict" | "local_only",
-  "createdAt": "…", "updatedAt": "…" }
-```
-
-Rules:
-
-- `protected: true` events (court deadlines) can be created/edited **only**
-  through SecurCase's docketing flow, not this API; `PATCH`/`DELETE` here
-  returns `403 forbidden` with code detail `protected_event`. External copies
-  are export-only mirrors (doc 01 §5).
-- `matterId`-linked events export as busy blocks unless the target connection
-  has `exportMatterDetails: true` (doc 01 §5 rule 2). The API response always
-  shows the real title to the owner; the *provider copy* is what is redacted.
-- Recurrence is an RRULE string (RFC 5545) + `exceptions[]` on read with
-  `expand=instances`. Editing one instance requires `?scope=instance` and an
-  `originalStart`.
-- Creating with `"meeting": { "provider": "teams" | "meet" | "zoom" }`
-  provisions the meeting on the matching connection and attaches `joinUrl`;
-  if no such connection exists → `422 validation_error`
-  (`meeting_provider_not_connected`), event not created (no partial writes).
-
-## 6. Availability
-
-`POST /availability/query`
-
-```json
-{ "userIds": ["…"], "from": "…", "to": "…", "slotMinutes": 30,
-  "workingHours": { "timeZone": "America/Toronto", "start": "09:00", "end": "17:00" } }
-→ { "busy": [{ "userId": "…", "start": "…", "end": "…" }],
-    "freeSlots": [{ "start": "…", "end": "…" }] }
-```
-
-Availability returns **times only — never titles, attendees, or matter info**,
-and only for users who have opted into firm-visible availability. Backed by
-Graph `getSchedule`/free-busy, Google `freebusy.query`, or mirrored events
-for CalDAV/ICS.
-
-## 7. Meetings
-
-| Method & path | Purpose |
-|---|---|
-| `POST /meetings` | `{ provider, title, start, durationMinutes, attendees? }` → `{ joinUrl, meetingId, provider }` |
-| `GET /meetings/{id}` | Meeting details |
-| `PATCH /meetings/{id}` | Reschedule/rename |
-| `DELETE /meetings/{id}` | Cancel meeting (event, if any, remains unless deleted separately) |
-
-Teams meetings are created via the event (`isOnlineMeeting`) on Microsoft 365
-calendars; Meet via `conferenceData` on Google; Zoom via `POST /users/me/meetings`
-and the join URL is copied onto the event (Zoom has no calendar of its own here).
-
-## 8. Sync
-
-| Method & path | Purpose |
-|---|---|
-| `POST /connections/{id}/sync` | Sync now (push outbox + pull delta). `202 { jobId }`; `409 sync_in_progress` if running |
-| `GET /sync/jobs/{jobId}` | Job status: `queued\|running\|succeeded\|failed`, counts, errors |
-| `GET /conflicts` | Open conflict tasks (incl. protected-deadline external edits) |
-| `POST /conflicts/{id}/resolve` | `{ "resolution": "restore_external" \| "keep_securcase" \| "accept_external" }` — `accept_external` is **rejected for protected events** |
-
-## 9. Webhooks
-
-Inbound (provider → Connect), not called by clients:
-
-- `POST /webhooks/microsoft` — Graph validation handshake (`validationToken`
-  echo) + `clientState` verification (doc 05 §4).
-- `POST /webhooks/google` — channel id/token header verification.
-- `POST /webhooks/zoom` — `x-zm-signature` HMAC verification + URL validation
-  challenge.
-
-Outbound (Connect → host app, optional): host registers
-`POST /webhook-subscriptions { url, events: ["connection.status_changed",
-"event.synced", "conflict.created"] }`; deliveries are HMAC-SHA256 signed
-(`X-Connect-Signature`), retried with backoff, dead-lettered after 8 attempts.
-
-## 10. Health
-
-| Method & path | Purpose |
-|---|---|
-| `GET /health` | `{ status, featureEnabled, providers: { microsoft: "not_configured\|ok\|degraded", … } }` — `not_configured` until credentials exist; never fakes `ok` |
-| `GET /connections/{id}/health` | Last sync, token expiry state, subscription expiry, DLQ count, last error |
-| `GET /admin/connections` | Firm-admin: connection existence + health only, no contents |
-
-## 11. Rate limits (Connect's own)
-
-Per user: 120 req/min general, 10 sync-now/hour/connection, 30 meeting
-creates/day (well under Zoom's 100/day/user cap, doc 06). `429` +
-`Retry-After` when exceeded. Provider throttling is surfaced as
-`provider_rate_limited`, distinct from Connect's own limit.
+- `POST /webhooks/microsoft` — `?validationToken=` handshake echo;
+  notifications validated by `clientState` against the **matching**
+  subscription's stored hash. Unknown subscription ⇒ ack, queue nothing.
+- `POST /webhooks/google` — channel id + token validated against the
+  matching watch channel; `sync` state is a handshake ack.
+- `POST /webhooks/zoom` — `x-zm-signature` HMAC over the raw body
+  (`CALENDAR_CONNECT_ZOOM_WEBHOOK_SECRET`) + `endpoint.url_validation`
+  challenge; attributed to connections by Zoom host account id only.
+- ICS/CalDAV have no webhooks (`404`). Subscriptions are created on
+  connect/sync for Microsoft/Google when a public origin is configured
+  (`CALENDAR_CONNECT_ORIGIN`); polling reconcile covers the rest.
+- An unauthenticated or unmatched delivery queues **nothing** — there is
+  no fan-out across tenants. Valid deliveries queue one deduped sync job
+  per matched connection; jobs drain on the daily cron or Sync now.

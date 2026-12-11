@@ -3,14 +3,16 @@
 SyncBridge is a provider-independent calendar/conferencing layer for
 SecurCase (Canadian legal practice SaaS; Next.js 16 / React 19 / TypeScript /
 Prisma / Postgres on Vercel Hobby). It is also designed to be embeddable in
-unrelated products via a React component (`SyncBridge`) and a small
+unrelated products via a React component (`CalendarConnect`) and a small
 TypeScript SDK — see `examples/calendar-connect-sample/`.
 
 > **Honesty / status (read first).** This is **Beta**. No Microsoft, Google,
 > or Zoom provider credentials have been authorized yet, so **no live
 > Microsoft/Google/Zoom connection has been tested**. Anything shown with a
 > mock/fixture provider is labelled as such and must never be presented as
-> live. CalDAV and ICS need no app registration and can be tested first.
+> live. Only ICS has had a live round (a real public feed). CalDAV needs no
+> app registration but has **not** had a live round yet — it is not
+> live-proven.
 > Protected court deadlines are authoritative **inside SecurCase only**;
 > an external calendar change never silently alters them (see
 > `01-architecture-blueprint.md` §5). No confidential matter data is sent to
@@ -36,8 +38,8 @@ TypeScript SDK — see `examples/calendar-connect-sample/`.
 | Microsoft Graph (Outlook / Microsoft 365) | Read/write | Teams meeting on event | OAuth 2.0 delegated (Entra) | **No — pending app registration** |
 | Google Calendar | Read/write | Google Meet (`conferenceData`) | OAuth 2.0 delegated | **No — pending app registration + verification** |
 | Zoom | — (conferencing only) | Zoom meeting | OAuth 2.0 user-managed General app | **No — pending app registration** |
-| CalDAV (iCloud, Fastmail, Nextcloud, …) | Read/write | — | Username + app password (Basic over TLS) | Testable now, no registration |
-| ICS subscription (`.ics` URL) | Read-only | — | URL (may embed a secret token) | Testable now, no registration |
+| CalDAV (iCloud, Fastmail, Nextcloud, …) | Read/write | — | Username + app password (Basic over TLS) | **No — no live round yet** (no registration needed) |
+| ICS subscription (`.ics` URL) | Read-only | — | URL (may embed a secret token) | **Yes — live public feed imported** |
 
 ## Standing constraints
 
@@ -53,18 +55,20 @@ TypeScript SDK — see `examples/calendar-connect-sample/`.
 
 **SyncBridge** is the working product name (formerly referred to as
 "SecurCase Connect" — that alias is retired; technical identifiers such as
-the `/api/calendar-connect/v1` path and `CALENDAR_CONNECT_*` env vars are
-kept stable to avoid breaking in-flight work).
+the `/api/calendar-connect` path and `CALENDAR_CONNECT_*` env vars are
+the shipped identifiers).
 
 There is **no separate integrations page**. SyncBridge lives **directly in
 the SecurCase calendar toolbar** (white-and-blue theme):
 
-- A visible **connection-status indicator** in the toolbar (e.g. coloured dot
-  + provider initials; grey = not connected, blue = synced, amber =
-  attention/reauth, red = error), with last-synced time on hover/tap.
-- A simple **"Sync Calendar" button** in the toolbar that opens the
-  configuration **panel/modal in place** — connect/disconnect providers,
-  choose sync mode, pick calendars, busy-block/confidentiality toggles,
-  Sync now, conflict tasks — **without navigating away** from the calendar.
-- The same `<SyncBridge/>` component renders that toolbar button + status +
-  panel when embedded in a third-party app (see sample app).
+- A **"Sync calendars" pill** in the toolbar with a text status next to it
+  ("✓ Up to date", "⚠ Needs attention", "⚠ Sync may be stale", or
+  "Not connected") and a warning badge when a connection needs attention.
+- The pill opens the **Connected calendars panel in place** — connect/
+  disconnect providers, Manage sync settings (sync mode, busy-block
+  toggle, calendar selection), Sync now, Reconnect, and confirm/reject
+  for parked protected-date changes — **without navigating away**.
+- The shipped component is `<CalendarConnect/>`
+  (`src/components/calendar-connect/CalendarConnect.tsx`). The sample app
+  shows the planned embeddable shape against stub declarations; the
+  `@syncbridge/*` packages are not published yet.

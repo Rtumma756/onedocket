@@ -1,36 +1,109 @@
-// SecurCase host integration for Calendar Connect.
+// SecurCase host integration for Calendar Connect (SyncBridge).
 // Server-side auth + tenant isolation for every Connect operation:
 // a connection belongs to one user in one organization; every query
 // is scoped by both. Matter association goes through matterAccessFor
 // (ethical walls). Protected records (court hearings / statutory
 // deadlines) are never mutated by external sync — changes land in
 // pendingExternalChange for lawyer re-confirmation (Gate G3).
-import { createHash, randomBytes } from "crypto";
+//
+// Env names are the core CALENDAR_CONNECT_* set (single documented set,
+// QA D-3). Legacy bare names (MICROSOFT_CLIENT_ID …) are accepted as
+// aliases only so an already-configured environment keeps working;
+// docs name the CALENDAR_CONNECT_* set.
+import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { getDb, isDatabaseConfigured } from "./db";
 import { getCurrentSession } from "./session";
 import { matterAccessFor, type Actor } from "./access";
+import { isCalendarConnectEnabled } from "./calendar-connect/flag";
+import { LEGACY_OAUTH_ENV, oauthConfigFor } from "./calendar-connect/oauth";
+import type { ProviderId } from "./calendar-connect/types";
 
 export const CONNECT_PROVIDERS = [
-  { id: "microsoft", name: "Microsoft Outlook & Teams", capabilities: ["Calendar sync", "Teams meetings", "Two-way"], env: ["MICROSOFT_CLIENT_ID", "MICROSOFT_CLIENT_SECRET"] },
-  { id: "google", name: "Google Calendar & Meet", capabilities: ["Calendar sync", "Google Meet", "Two-way"], env: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
-  { id: "zoom", name: "Zoom", capabilities: ["Zoom meetings", "Attach to calendar events"], env: ["ZOOM_CLIENT_ID", "ZOOM_CLIENT_SECRET"], conferencingOnly: true },
-  { id: "caldav", name: "CalDAV", capabilities: ["Calendar sync", "Two-way"], env: [] },
-  { id: "ics", name: "ICS calendar feed", capabilities: ["Import only", "Read-only subscription"], env: [] },
+  { id: "microsoft", name: "Microsoft Outlook & Teams", capabilities: ["Calendar sync", "Teams meetings", "Two-way"] },
+  { id: "google", name: "Google Calendar & Meet", capabilities: ["Calendar sync", "Google Meet", "Two-way"] },
+  { id: "zoom", name: "Zoom", capabilities: ["Zoom meetings", "Attach to calendar events"], conferencingOnly: true },
+  { id: "caldav", name: "CalDAV", capabilities: ["Calendar sync", "Two-way"] },
+  { id: "ics", name: "ICS calendar feed", capabilities: ["Import only", "Read-only subscription"] },
 ] as const;
 
 export type ConnectProviderId = (typeof CONNECT_PROVIDERS)[number]["id"];
+export type ConnectSyncMode = "import_only" | "export_only" | "two_way" | "availability_only";
 
-export function connectEnabled(): boolean {
-  return process.env.CALENDAR_CONNECT_ENABLED === "true";
+/** Modes each provider may actually run (QA D-7): ICS read-only import,
+ *  Zoom conferencing-only (availability label; never calendar export). */
+export function allowedSyncModes(provider: string): ConnectSyncMode[] {
+  if (provider === "ics") return ["import_only", "availability_only"];
+  if (provider === "zoom") return ["availability_only"];
+  return ["import_only", "export_only", "two_way", "availability_only"];
 }
-export function providerConfigured(id: string): boolean {
-  const p = CONNECT_PROVIDERS.find((x) => x.id === id);
-  if (!p) return false;
-  return p.env.every((k) => Boolean(process.env[k]));
+export function modeAllowed(provider: string, mode: string): boolean {
+  return (allowedSyncModes(provider) as string[]).includes(mode);
 }
-export function appOrigin(req: Request): string {
-  return process.env.CALENDAR_CONNECT_ORIGIN ?? new URL(req.url).origin;
+/** Coerce a requested mode to the closest allowed one at connect time. */
+export function coerceSyncMode(provider: string, mode: ConnectSyncMode): ConnectSyncMode {
+  if (modeAllowed(provider, mode)) return mode;
+  if (provider === "ics") return "import_only";
+  if (provider === "zoom") return "availability_only";
+  return mode;
+}
+
+export function connectEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return isCalendarConnectEnabled(env);
+}
+
+/** Encryption must be configured before ANY provider (incl. ICS/CalDAV,
+ *  whose credentials are stored encrypted) shows as connectable (D-12). */
+export function encryptionConfigured(env: Record<string, string | undefined> = process.env): boolean {
+  if (env.CALENDAR_CONNECT_ENCRYPTION_KEY) return true;
+  return Object.keys(env).some((k) => /^CALENDAR_CONNECT_ENCRYPTION_KEY_V\d+$/.test(k) && env[k]);
+}
+
+/** Core CALENDAR_CONNECT_* names win; legacy bare names are an alias.
+ *  Copies an alias into the core name (process env only) so the core
+ *  OAuth manager, which reads core names, sees the same credentials. */
+export function resolveProviderEnv(
+  provider: string,
+  env: Record<string, string | undefined> = process.env,
+): { clientId?: string; clientSecret?: string } {
+  let cfg;
+  try { cfg = oauthConfigFor(provider as ProviderId, env); } catch { return {}; }
+  const legacy = LEGACY_OAUTH_ENV[provider];
+  const clientId = env[cfg.clientIdEnv] ?? (legacy ? env[legacy[0]] : undefined);
+  const clientSecret = env[cfg.clientSecretEnv] ?? (legacy ? env[legacy[1]] : undefined);
+  if (env === process.env) {
+    if (clientId && !env[cfg.clientIdEnv]) env[cfg.clientIdEnv] = clientId;
+    if (clientSecret && !env[cfg.clientSecretEnv]) env[cfg.clientSecretEnv] = clientSecret;
+  }
+  return { clientId, clientSecret };
+}
+
+export function providerConfigured(
+  id: string,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (!CONNECT_PROVIDERS.some((x) => x.id === id)) return false;
+  if (!encryptionConfigured(env)) return false;
+  if (id === "ics" || id === "caldav") return true;
+  const { clientId, clientSecret } = resolveProviderEnv(id, env);
+  return Boolean(clientId && clientSecret);
+}
+
+/** Public origin for OAuth redirect + webhook URLs. One name:
+ *  CALENDAR_CONNECT_ORIGIN (CALENDAR_CONNECT_BASE_URL accepted as a
+ *  legacy alias, QA D-3). Falls back to the request origin. */
+export function appOrigin(
+  req: Request,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const configured = env.CALENDAR_CONNECT_ORIGIN ?? env.CALENDAR_CONNECT_BASE_URL;
+  return (configured ?? new URL(req.url).origin).replace(/\/$/, "");
+}
+export function oauthRedirectUri(req: Request): string {
+  return `${appOrigin(req)}/api/calendar-connect/oauth/callback`;
+}
+export function webhookUrl(req: Request, provider: string): string {
+  return `${appOrigin(req)}/api/calendar-connect/webhooks/${provider}`;
 }
 
 export function apiError(status: number, code: string, message: string) {
@@ -80,25 +153,29 @@ export function publicConnection(c: {
 export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export const randomToken = (bytes = 32) => randomBytes(bytes).toString("base64url");
 
-/** SSRF guard for user-supplied ICS/CalDAV URLs: https only, no
- *  loopback/private/link-local hosts, no credentials in URL. */
-export function assertSafeExternalUrl(raw: string): URL {
-  let url: URL;
-  try { url = new URL(raw); } catch { throw new Error("That URL is not valid."); }
-  if (url.protocol !== "https:") throw new Error("Only https calendar URLs are supported.");
-  if (url.username || url.password) throw new Error("Remove credentials from the URL.");
-  const host = url.hostname.toLowerCase();
-  if (
-    host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") ||
-    /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === "::1" || host.startsWith("[")
-  ) throw new Error("That calendar host is not allowed.");
-  return url;
+/** Constant-time bearer check. Unset secret = refuse (QA D-2): the cron
+ *  endpoint must never be triggerable unauthenticated. */
+export function cronAuthorized(
+  authHeader: string | null,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const secret = env.CRON_SECRET;
+  if (!secret) return false;
+  const a = Buffer.from(authHeader ?? "");
+  const b = Buffer.from(`Bearer ${secret}`);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** Confidentiality filter for anything leaving SecurCase: matter
- *  title/reference/description are stripped unless the user explicitly
- *  authorized sharing for this event. Default export is busy/generic. */
+// SSRF guard lives in the core (calendar-connect/ssrf.ts) so adapters
+// enforce it on every fetch too; re-exported here for host routes.
+export {
+  assertSafeCalendarUrl as assertSafeExternalUrl,
+  assertSafeCaldavHref,
+  isBlockedCalendarHost,
+  safeCalendarFetch,
+} from "./calendar-connect/ssrf";
+
+/** Confidentiality filter for anything leaving SecurCase. */
 export function externalSafeEvent(input: {
   title: string; description?: string | null; matterReference?: string | null;
   shareMatterDetails?: boolean;
@@ -112,24 +189,36 @@ export function externalSafeEvent(input: {
   return { title: "SecurCase appointment", description: null };
 }
 
-/** Associate an imported event with a matter (ethical-wall checked). */
+/** Busy-block decision shared by calendar page + events API (D-9). */
+export function isBusyBlock(
+  connection: { syncMode: string; busyOnlyPrivate: boolean },
+  mapping: { visibility: string },
+): boolean {
+  return connection.syncMode === "availability_only" ||
+    (connection.busyOnlyPrivate && mapping.visibility !== "default");
+}
+
 export async function associateMatter(actor: ConnectActor, mappingId: string, matterId: string | null) {
   const db = getDb();
   const mapping = await db.connectEventMapping.findFirst({
     where: { id: mappingId, organizationId: actor.organizationId, connection: { userId: actor.userId } },
   });
   if (!mapping) throw new Error("Event not found.");
-  if (matterId) await matterAccessFor(db, actor, matterId); // throws if invisible
+  if (matterId) await matterAccessFor(db, actor, matterId);
   return db.connectEventMapping.update({ where: { id: mapping.id }, data: { matterId } });
 }
 
-/** Protected-record guard: external change to a protected mapping is
- *  parked for lawyer re-confirmation, never applied (Gate G3). */
+/** Protected-record guard (Gate G3): park, never apply. */
 export function guardProtectedChange<T extends { protectedRecord: boolean }>(
   mapping: T, change: Record<string, unknown>,
 ): { applied: boolean; pendingExternalChange?: Record<string, unknown> } {
   if (!mapping.protectedRecord) return { applied: true };
   return { applied: false, pendingExternalChange: { ...change, receivedAt: new Date().toISOString() } };
+}
+
+/** Protected = court/deadline-linked internal activity (QA D-4). */
+export function isProtectedActivity(a: { category: string; docketEntryId?: string | null }): boolean {
+  return a.category === "court" || a.category === "filing" || Boolean(a.docketEntryId);
 }
 
 export async function auditConnect(actor: ConnectActor, action: string, entityId: string, after?: unknown) {

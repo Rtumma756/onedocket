@@ -5,9 +5,10 @@ claim otherwise.
 
 ## Status limitations (today)
 
-1. **Microsoft, Google, Zoom are not live-tested.** No app registrations /
-   credentials exist yet (doc 08). Code paths may exist against mocks;
-   mocks are labelled and are not evidence.
+1. **Microsoft, Google, Zoom, and CalDAV are not live-tested.** No app
+   registrations / credentials exist yet (doc 08), and no CalDAV account
+   round has run. Only ICS has a live round (real public feed). Simulated
+   adapter tests are labelled and are not live evidence.
 2. **Google beyond test users needs verification** (sensitive scopes):
    Testing = ≤100 test users + 7-day refresh-token expiry; unverified
    production = warning screen + 100-new-user cap (doc 03 §2).
@@ -21,9 +22,9 @@ claim otherwise.
 ## Platform limitations (Vercel Hobby / always-free)
 
 6. **No guaranteed sub-daily background sync.** Cron runs once/day (±59 min);
-   faster sync depends on webhooks + opportunistic drain on API activity.
-   Idle app + missed webhook ⇒ up to ~24 h staleness, with Sync now as the
-   manual override (doc 04 §4).
+   webhooks queue jobs that drain on that cron (or manual Sync now).
+   Idle app ⇒ up to ~24 h staleness, with Sync now as the manual
+   override (doc 04 §4).
 7. **300 s function cap:** very large initial syncs / sweeps chunk across
    invocations; a single huge calendar's first sync can take several passes.
 8. **Log retention ~1 hour** on Hobby; durable diagnostics live in DB health
@@ -53,9 +54,10 @@ claim otherwise.
 17. **Teams meetings require a Microsoft 365 work/school calendar**;
     personal Outlook.com accounts get calendar sync without Teams meeting
     creation. Meet links require the event to live on Google Calendar.
-18. **Conflict resolution for ordinary events is last-writer-wins** with
-    audit + notice (protected events excepted — doc 01 §5). Simultaneous
-    edits on both sides can lose the earlier edit's fields.
+18. **Ordinary two-way edits are not field-merged in the host sync:** an
+    external edit of an exported event moves the internal activity's time;
+    internal edits push back out on the next sync. Simultaneous edits can
+    overwrite each other (protected events excepted — doc 01 §5).
 19. **One primary export calendar per connection** in v1; multi-calendar
     fan-out export is future work.
 20. **Data residency:** provider-side data resides in provider clouds

@@ -2,7 +2,8 @@
 
 > **Status:** none of Microsoft/Google/Zoom has been registered yet — these
 > steps are for the owner to perform (consolidated ask list: doc 08).
-> CalDAV/ICS (§5–§6) need no registration and can be tested today.
+> CalDAV/ICS (§5–§6) need no registration. Only ICS has had a live round;
+> CalDAV has not been live-tested yet.
 > Redirect URI pattern (replace host per environment; register **each**
 > environment separately — Preview URLs change, so register the stable
 > production host + `http://localhost:3000` for dev, and treat Preview OAuth
@@ -10,9 +11,9 @@
 > is assigned):
 >
 > ```
-> https://<host>/api/calendar-connect/v1/oauth/microsoft/callback
-> https://<host>/api/calendar-connect/v1/oauth/google/callback
-> https://<host>/api/calendar-connect/v1/oauth/zoom/callback
+> https://<host>/api/calendar-connect/oauth/callback
+> https://<host>/api/calendar-connect/oauth/callback
+> https://<host>/api/calendar-connect/oauth/callback
 > ```
 >
 > Secrets go **only** into the secure vault / Vercel env vars (doc 04) —
@@ -35,7 +36,7 @@ whole tenant.
      accounts"** — required so lawyers from any firm tenant (and Outlook.com
      users) can connect.
    - Redirect URI: platform **Web**,
-     `https://<host>/api/calendar-connect/v1/oauth/microsoft/callback`
+     `https://<host>/api/calendar-connect/oauth/callback`
      (add the localhost variant as a second URI).
    - Register. Copy **Application (client) ID** and **Directory (tenant) ID**
      (tenant id is informational; we authorize against `common`).
@@ -49,7 +50,7 @@ whole tenant.
    - `OnlineMeetings.ReadWrite` — create/read Teams meetings
    - `User.Read` — sign-in + read profile (display connected account email)
    - `offline_access` — refresh token (without it, connections die in ~1 hour)
-   - (`openid`, `profile`, `email` are added by default for sign-in.)
+   - Plus `openid`, `profile` for sign-in/identity (exactly the scopes in code).
    Do **not** add `Calendars.ReadWrite.All`, `Mail.*`, or any application
    permission — broader scopes fail our own security review (doc 05) and
    scare firm IT admins.
@@ -75,7 +76,7 @@ whole tenant.
 
 Authorize endpoint used by Connect:
 `https://login.microsoftonline.com/common/oauth2/v2.0/authorize` with
-`scope=openid profile email offline_access Calendars.ReadWrite OnlineMeetings.ReadWrite User.Read`,
+`scope=openid profile offline_access Calendars.ReadWrite OnlineMeetings.ReadWrite User.Read`,
 PKCE S256 + `state`. Token endpoint:
 `https://login.microsoftonline.com/common/oauth2/v2.0/token`.
 Graph base: `https://graph.microsoft.com/v1.0`.
@@ -100,7 +101,7 @@ delegated scopes; user-consentable; tenant restriction behaviour),
    - **Scopes:** add exactly
      - `https://www.googleapis.com/auth/calendar.events` — view/edit events on all calendars the user can access (create/update/delete/respond, Meet links via `conferenceData`)
      - `https://www.googleapis.com/auth/calendar.readonly` — list calendars / read calendar metadata
-     - `openid`, `email`, `profile` (identity, to display the account)
+     - `openid`, `email` (identity, to display the account — exactly the scopes in code)
      Do not request the full `.../auth/calendar` scope (calendar management/
      sharing) — narrower scopes pass verification faster and are easier to
      justify.
@@ -109,8 +110,8 @@ delegated scopes; user-consentable; tenant restriction behaviour),
 4. **Credentials → Create credentials → OAuth client ID → Web application.**
    - Name `SyncBridge Web`.
    - Authorized redirect URIs:
-     `https://<host>/api/calendar-connect/v1/oauth/google/callback` and
-     `http://localhost:3000/api/calendar-connect/v1/oauth/google/callback`.
+     `https://<host>/api/calendar-connect/oauth/callback` and
+     `http://localhost:3000/api/calendar-connect/oauth/callback`.
    - Copy **Client ID** and **Client secret** into the vault.
 5. **Verification status — read carefully:**
    - Calendar scopes are **sensitive** scopes. (Some vendor blogs call
@@ -164,7 +165,7 @@ classic scopes (`meeting:write`) are being phased out in favour of
    Marketplace publication/review, which is a later business decision, doc 08).
 3. **Basic Information:** name `SyncBridge`, description, support contact.
 4. **OAuth Information:**
-   - Redirect URL: `https://<host>/api/calendar-connect/v1/oauth/zoom/callback`
+   - Redirect URL: `https://<host>/api/calendar-connect/oauth/callback`
      (Zoom allows one primary redirect URL; HTTPS required except localhost.
      If localhost + production both need testing, create a second dev app.)
    - Add the same URL to the OAuth allow list.
@@ -179,7 +180,7 @@ classic scopes (`meeting:write`) are being phased out in favour of
    No recording, webinar, phone, or `:admin` scopes. If scopes change later,
    connected users must re-authorize.
 6. **Event subscriptions (webhooks):** enable, endpoint
-   `https://<host>/api/calendar-connect/v1/webhooks/zoom`, subscribe to
+   `https://<host>/api/calendar-connect/webhooks/zoom`, subscribe to
    `meeting.updated`, `meeting.deleted`; copy the **Secret Token** (webhook
    signing) into the vault.
 7. Complete **Local Test** on your own Zoom account before handing back.

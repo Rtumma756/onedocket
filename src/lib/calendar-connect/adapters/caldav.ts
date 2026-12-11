@@ -7,6 +7,8 @@
 import { CalendarConnectError, providerFetch } from "../errors";
 import { expandRecurring, parseIcs, serializeIcs } from "../ics";
 import { withOriginMarker } from "../mapping";
+import { assertSafeCaldavHref, guardedCalendarFetch } from "../ssrf";
+import { readCappedText } from "../errors";
 import { eventTimeToIso } from "../time";
 import type {
   AdapterContext, CalendarInfo, CalendarProviderAdapter,
@@ -20,6 +22,30 @@ function authHeaders(ctx: AdapterContext, extra?: Record<string, string>): Recor
     headers.Authorization = `Basic ${Buffer.from(`${ctx.credentials.username}:${ctx.credentials.password ?? ""}`).toString("base64")}`;
   }
   return headers;
+}
+
+/** All CalDAV traffic goes to a user-supplied server: SSRF-guarded. */
+function safeFetch(ctx: AdapterContext): typeof fetch {
+  return guardedCalendarFetch(ctx.fetch);
+}
+
+/** A stored calendar/resource URL must be https + unblocked, and on
+ *  either the configured server host or the host discovery redirected
+ *  to (e.g. iCloud pXX-caldav) — never an arbitrary foreign host. */
+async function assertCaldavTarget(ctx: AdapterContext, url: string): Promise<void> {
+  try {
+    assertSafeCaldavHref(url, serverUrl(ctx));
+    return;
+  } catch (e) {
+    if (!(e instanceof Error) || !e.message.includes("different host")) throw e;
+  }
+  const adapter = new CalDavAdapter();
+  const { principalUrl, calendarHomeUrl } = await adapter.discover(ctx);
+  const allowed = new Set([new URL(principalUrl).hostname.toLowerCase(), new URL(calendarHomeUrl).hostname.toLowerCase()]);
+  assertSafeCaldavHref(url, serverUrl(ctx), [...allowed][0]);
+  if (!allowed.has(new URL(url).hostname.toLowerCase())) {
+    throw new Error("CalDAV calendar URL is on an undiscovered host; refusing to send credentials there.");
+  }
 }
 
 function serverUrl(ctx: AdapterContext): string {
@@ -114,15 +140,19 @@ export class CalDavAdapter implements CalendarProviderAdapter {
     // 1) Try the well-known redirect target / principal discovery on the base.
     for (const candidate of [`${base}/.well-known/caldav`, base]) {
       try {
-        const res = await providerFetch(ctx.fetch, "caldav", "principal discovery", candidate, {
+        const res = await providerFetch(safeFetch(ctx), "caldav", "principal discovery", candidate, {
           method: "PROPFIND",
           headers: authHeaders(ctx, { Depth: "0", "Content-Type": "application/xml; charset=utf-8" }),
           body: `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:current-user-principal/></d:prop></d:propfind>`,
-          redirect: "follow",
+          redirect: "manual", // hops re-validated by guardedCalendarFetch
         });
-        const xml = await res.text();
+        const xml = await readCappedText(res);
         principalUrl = xmlHref(xml, "current-user-principal");
-        if (principalUrl) { principalUrl = resolveUrl(candidate, principalUrl); break; }
+        if (principalUrl) {
+          // Server-returned href: same-host + https before credentials follow it.
+          principalUrl = assertSafeCaldavHref(principalUrl, candidate, res.url ? new URL(res.url).hostname : undefined).toString();
+          break;
+        }
       } catch (e) {
         if (e instanceof CalendarConnectError && e.code !== "not_found" && e.code !== "validation") throw e;
         // fall through to next candidate
@@ -132,14 +162,17 @@ export class CalDavAdapter implements CalendarProviderAdapter {
       // Many servers accept the base URL itself as the calendar home.
       return { principalUrl: base, calendarHomeUrl: base };
     }
-    const res = await providerFetch(ctx.fetch, "caldav", "calendar-home-set discovery", principalUrl, {
+    const res = await providerFetch(safeFetch(ctx), "caldav", "calendar-home-set discovery", principalUrl, {
       method: "PROPFIND",
       headers: authHeaders(ctx, { Depth: "0", "Content-Type": "application/xml; charset=utf-8" }),
       body: `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-home-set/></d:prop></d:propfind>`,
     });
-    const xml = await res.text();
+    const xml = await readCappedText(res);
     const home = xmlHref(xml, "calendar-home-set");
-    return { principalUrl, calendarHomeUrl: home ? resolveUrl(principalUrl, home) : principalUrl };
+    return {
+      principalUrl,
+      calendarHomeUrl: home ? assertSafeCaldavHref(home, principalUrl, res.url ? new URL(res.url).hostname : new URL(base).hostname).toString() : principalUrl,
+    };
   }
 
   async validateConnection(ctx: AdapterContext) {
@@ -149,7 +182,7 @@ export class CalDavAdapter implements CalendarProviderAdapter {
 
   async listCalendars(ctx: AdapterContext): Promise<CalendarInfo[]> {
     const { calendarHomeUrl } = await this.discover(ctx);
-    const res = await providerFetch(ctx.fetch, "caldav", "list calendars", calendarHomeUrl, {
+    const res = await providerFetch(safeFetch(ctx), "caldav", "list calendars", calendarHomeUrl, {
       method: "PROPFIND",
       headers: authHeaders(ctx, { Depth: "1", "Content-Type": "application/xml; charset=utf-8" }),
       body: `<?xml version="1.0" encoding="utf-8"?>
@@ -157,14 +190,16 @@ export class CalDavAdapter implements CalendarProviderAdapter {
   <d:prop><d:displayname/><d:resourcetype/><cs:getctag/><c:supported-calendar-component-set/><d:current-user-privilege-set/></d:prop>
 </d:propfind>`,
     });
-    const xml = await res.text();
+    const xml = await readCappedText(res);
     const calendars: CalendarInfo[] = [];
     for (const response of xmlBlocks(xml, "response")) {
       const href = xmlText(response, "href");
       if (!href) continue;
       const isCalendar = /<(?:[A-Za-z0-9_-]+:)?calendar[\s/>]/.test(response);
       if (!isCalendar) continue;
-      const url = resolveUrl(calendarHomeUrl, href);
+      let url: string;
+      try { url = assertSafeCaldavHref(href, calendarHomeUrl, new URL(serverUrl(ctx)).hostname).toString(); }
+      catch { continue; } // foreign-host calendar href: never send credentials there
       const privileges = response.toLowerCase();
       const canWrite = !privileges.includes("current-user-privilege-set") || privileges.includes("write");
       calendars.push({
@@ -183,6 +218,7 @@ export class CalDavAdapter implements CalendarProviderAdapter {
   }
 
   async listEvents(ctx: AdapterContext, calendarId: string, opts: ListEventsOptions = {}): Promise<ListEventsResult> {
+    await assertCaldavTarget(ctx, calendarId);
     const calendarUrl = calendarId.endsWith("/") ? calendarId : `${calendarId}/`;
     if (opts.syncCursor) {
       const result = await this.syncCollection(ctx, calendarUrl, opts.syncCursor);
@@ -191,7 +227,7 @@ export class CalDavAdapter implements CalendarProviderAdapter {
     }
     const timeMin = opts.timeMin ?? new Date(Date.now() - 30 * 86400_000).toISOString();
     const timeMax = opts.timeMax ?? new Date(Date.now() + 180 * 86400_000).toISOString();
-    const res = await providerFetch(ctx.fetch, "caldav", "calendar-query REPORT", calendarUrl, {
+    const res = await providerFetch(safeFetch(ctx), "caldav", "calendar-query REPORT", calendarUrl, {
       method: "REPORT",
       headers: authHeaders(ctx, { Depth: "1", "Content-Type": "application/xml; charset=utf-8" }),
       body: `<?xml version="1.0" encoding="utf-8"?>
@@ -202,11 +238,16 @@ export class CalDavAdapter implements CalendarProviderAdapter {
   </c:comp-filter></c:comp-filter></c:filter>
 </c:calendar-query>`,
     });
-    const xml = await res.text();
+    const xml = await readCappedText(res);
     const events = this.parseMultistatus(xml, calendarUrl, calendarId);
     const syncToken = xmlText(xml, "sync-token");
+    const expanded = opts.expandRecurring ? expandRecurring(events, new Date(timeMin), new Date(timeMax)) : events;
     return {
-      events: opts.expandRecurring ? expandRecurring(events, new Date(timeMin), new Date(timeMax)) : events,
+      // Expanded occurrences share the resource href; suffix the
+      // recurrence id so each occurrence maps distinctly (QA D-4).
+      events: expanded.map((e) => e.recurrence?.recurrenceId && e.externalId && !e.externalId.includes("#")
+        ? { ...e, externalId: `${e.externalId}#${e.recurrence.recurrenceId.kind === "dateTime" ? e.recurrence.recurrenceId.iso : e.recurrence.recurrenceId.date}` }
+        : e),
       deletedExternalIds: [],
       nextSyncCursor: syncToken ?? null,
     };
@@ -215,7 +256,7 @@ export class CalDavAdapter implements CalendarProviderAdapter {
   private async syncCollection(ctx: AdapterContext, calendarUrl: string, syncToken: string): Promise<ListEventsResult | null> {
     let res: Response;
     try {
-      res = await providerFetch(ctx.fetch, "caldav", "sync-collection REPORT", calendarUrl, {
+      res = await providerFetch(safeFetch(ctx), "caldav", "sync-collection REPORT", calendarUrl, {
         method: "REPORT",
         headers: authHeaders(ctx, { Depth: "1", "Content-Type": "application/xml; charset=utf-8" }),
         body: `<?xml version="1.0" encoding="utf-8"?>
@@ -231,7 +272,7 @@ export class CalDavAdapter implements CalendarProviderAdapter {
       }
       throw e;
     }
-    const xml = await res.text();
+    const xml = await readCappedText(res);
     const events: NormalizedEvent[] = [];
     const deletedExternalIds: string[] = [];
     for (const response of xmlBlocks(xml, "response")) {
@@ -285,13 +326,14 @@ export class CalDavAdapter implements CalendarProviderAdapter {
   }
 
   async createEvent(ctx: AdapterContext, calendarId: string, event: NormalizedEvent): Promise<NormalizedEvent> {
+    await assertCaldavTarget(ctx, calendarId);
     const uid = event.iCalUid ?? `${event.internalId ?? cryptoRandom()}@syncbridge`;
     const toWrite: NormalizedEvent = {
       ...event, iCalUid: uid,
       description: event.originTag ? withOriginMarker(event.description, event.originTag) : event.description,
     };
     const url = this.resourceUrl(calendarId, toWrite);
-    const res = await providerFetch(ctx.fetch, "caldav", "PUT event", url, {
+    const res = await providerFetch(safeFetch(ctx), "caldav", "PUT event", url, {
       method: "PUT",
       headers: authHeaders(ctx, { "Content-Type": "text/calendar; charset=utf-8", "If-None-Match": "*" }),
       body: serializeIcs([toWrite]),
@@ -306,16 +348,18 @@ export class CalDavAdapter implements CalendarProviderAdapter {
       description: event.originTag ? withOriginMarker(event.description, event.originTag) : event.description,
     };
     const url = /^https?:\/\//.test(externalId) ? externalId : this.resourceUrl(calendarId, toWrite);
+    await assertCaldavTarget(ctx, url);
     const headers = authHeaders(ctx, { "Content-Type": "text/calendar; charset=utf-8" });
     if (event.providerVersion) headers["If-Match"] = `"${event.providerVersion}"`;
-    const res = await providerFetch(ctx.fetch, "caldav", "PUT event (update)", url, {
+    const res = await providerFetch(safeFetch(ctx), "caldav", "PUT event (update)", url, {
       method: "PUT", headers, body: serializeIcs([toWrite]),
     });
     return { ...toWrite, externalId: url, calendarId, providerVersion: res.headers.get("etag")?.replace(/^"|"$/g, "") ?? event.providerVersion };
   }
 
   async deleteEvent(ctx: AdapterContext, _calendarId: string, externalId: string): Promise<void> {
-    await providerFetch(ctx.fetch, "caldav", "DELETE event", externalId, {
+    await assertCaldavTarget(ctx, externalId);
+    await providerFetch(safeFetch(ctx), "caldav", "DELETE event", externalId, {
       method: "DELETE", headers: authHeaders(ctx),
     });
   }

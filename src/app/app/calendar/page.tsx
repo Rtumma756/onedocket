@@ -26,6 +26,7 @@ import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { PageHeader } from "@/components/ui/primitives";
 import CalendarClient, { type CalendarEventInput } from "./CalendarClient";
 import { CalendarConnect } from "@/components/calendar-connect/CalendarConnect";
+import { isCalendarConnectEnabled } from "@/lib/calendar-connect/flag";
 import type { View } from "react-big-calendar";
 
 export const dynamic = "force-dynamic";
@@ -162,7 +163,7 @@ export default async function CalendarPage({
   // Private/confidential imports render as busy blocks when configured.
   // Fail-soft: before the Connect migration is applied on a database,
   // the calendar must keep working exactly as before.
-  const connectEnabled = process.env.CALENDAR_CONNECT_ENABLED === "true";
+  const connectEnabled = isCalendarConnectEnabled(); // true|1|yes|on, same as core (QA D-16)
   let importedEvents: CalendarEventInput[] = [];
   let syncBridgeStatus = { connectedProviders: [] as string[], lastSyncedAt: null as string | null, hasError: false };
   if (connectEnabled) {
@@ -194,10 +195,21 @@ export default async function CalendarPage({
         orderBy: { startsAt: "asc" },
         take: 500,
       });
+      // Ethical-wall recheck (QA D-9): matter reference/title render
+      // only while the user can still see that matter.
+      const mappingMatterIds = [...new Set(mappings.map((m) => m.matterId).filter(Boolean))] as string[];
+      const visibleMappingMatterIds = mappingMatterIds.length
+        ? new Set((await db.matter.findMany({
+            where: { id: { in: mappingMatterIds }, ...visibleMattersWhere(actor) }, select: { id: true },
+          })).map((m) => m.id))
+        : new Set<string>();
       importedEvents = mappings
-        .filter((m) => m.connection.syncMode !== "export_only")
+        // Internal-origin mappings are our own exports — the activity
+        // itself already renders; showing the mapping would duplicate it.
+        .filter((m) => m.connection.syncMode !== "export_only" && m.origin !== "internal")
         .map((m): CalendarEventInput => {
           const busyBlock = m.connection.syncMode === "availability_only" || (m.connection.busyOnlyPrivate && m.visibility !== "default");
+          const matterVisible = !busyBlock && m.matterId ? visibleMappingMatterIds.has(m.matterId) : false;
           return {
             id: `connect-${m.id}`,
             baseId: m.id,
@@ -207,14 +219,15 @@ export default async function CalendarPage({
             allDay: m.allDay,
             category: "meeting",
             status: "scheduled",
-            matterId: m.matterId,
-            matterReference: m.matter?.reference ?? null,
-            matterTitle: m.matter?.title ?? null,
+            matterId: matterVisible ? m.matterId : null,
+            matterReference: matterVisible ? (m.matter?.reference ?? null) : null,
+            matterTitle: matterVisible ? (m.matter?.title ?? null) : null,
             assigneeId: ctx.user.id,
             assigneeName: null,
             description: busyBlock ? null : `Imported from ${m.connection.provider}${m.meetingUrl ? ` · ${m.meetingUrl}` : ""}`,
-            recurrenceRule: m.recurrenceRule,
+            recurrenceRule: busyBlock ? null : m.recurrenceRule,
             readOnly: true,
+            isImported: true,
           };
         });
     } catch {
@@ -306,7 +319,7 @@ export default async function CalendarPage({
         title="Calendar"
         subtitle={
           <>
-            <span className="block text-[15px] text-[#5b6577]">Your schedule, all in one place.</span>
+            {connectEnabled && <span className="block text-[15px] text-[#5b6577]">Your schedule, all in one place.</span>}
             <span className="block text-[17px] font-semibold text-[#1a2233]">{dateTitle}</span>
             {activities.length} scheduled {activities.length === 1 ? "activity" : "activities"} ·{" "}
             {entries.length} {entries.length === 1 ? "deadline" : "deadlines"} · {courtEvents.length} court{" "}

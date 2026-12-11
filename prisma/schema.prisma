@@ -1027,6 +1027,7 @@ model ConnectCalendar {
   color        String?
   timezone     String?
   canWrite     Boolean               @default(true)
+  syncCursor   String? // per-calendar delta link / syncToken / CalDAV sync-token (never shared across calendars)
   createdAt    DateTime              @default(now())
   updatedAt    DateTime              @updatedAt
   mappings     ConnectEventMapping[]
@@ -1088,6 +1089,7 @@ model ConnectSyncJob {
   lockedAt       DateTime?
   lastError      String?
   payload        Json                @default("{}")
+  dedupeKey      String?             @unique // webhook delivery / reconcile dedup; null = not deduped
   result         Json?
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt

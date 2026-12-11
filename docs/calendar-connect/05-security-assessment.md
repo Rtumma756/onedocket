@@ -48,9 +48,10 @@ chain. Out of scope: provider-side compromise of Microsoft/Google/Zoom.
 - Google: `access_type=offline&prompt=consent` to guarantee refresh token;
   handle the Testing-status 7-day refresh expiry as `reauth_required`, not
   as an error storm.
-- Token refresh: single-flight lock per connection (concurrent refreshes can
-  invalidate rotating refresh tokens — Microsoft rotates; store the newest
-  atomically). `invalid_grant` ⇒ `reauth_required`, park jobs, notify user.
+- Token refresh: rotation preserved (newest refresh token stored).
+  `invalid_grant`/401 ⇒ connection marked `revoked`, user reconnects.
+  (No single-flight lock yet — concurrent syncs of one connection could
+  race a rotating refresh token; residual, tracked in doc 07 spirit.)
 
 ## 4. Webhook validation
 
@@ -59,23 +60,25 @@ chain. Out of scope: provider-side compromise of Microsoft/Google/Zoom.
   event data in our configuration (basic notifications + delta pull), so a
   forged notification can at most trigger a harmless delta sync.
 - **Google:** verify `X-Goog-Channel-ID` matches a stored channel and
-  `X-Goog-Channel-Token` matches the per-channel secret; unknown channel ⇒
-  404 + audit. Payload is a ping, not data.
+  `X-Goog-Channel-Token` matches the per-channel secret hash; unknown
+  channel ⇒ ack (202) and queue nothing. Payload is a ping, not data.
 - **Zoom:** verify `x-zm-signature` HMAC-SHA256 with the webhook secret token
   over `v0:{timestamp}:{body}`, reject stale timestamps (>5 min), answer the
   `endpoint.url_validation` challenge with the encrypted token per Zoom spec.
-- Outbound webhooks to host apps: HMAC-signed, host verifies; URLs validated
-  with the same SSRF rules as §7.
-- All webhook handlers: ack fast, enqueue, process async; idempotent on
-  provider event/notification id (replays are no-ops).
+- No outbound webhooks to host apps exist in the shipped code.
+- All webhook handlers: validate against the matching subscription only,
+  enqueue a deduped sync job (delivery-id `dedupeKey`; replays are
+  no-ops), process on cron/Sync now. Unauthenticated or unmatched
+  deliveries queue nothing — never a fan-out across tenants.
+- Cron drain requires `CRON_SECRET`; unset ⇒ refuse (401).
 
 ## 5. Tenant isolation
 
 - Every Connect row: `organizationId` + `userId`; every query scoped by both,
   derived from the session/bearer — never from client input (doc 02 §2).
 - Cross-tenant / cross-user id access ⇒ **404** (no existence oracle).
-- API keys (embedders): hashed at rest, scoped, revocable, and insufficient
-  alone to read events (signed user context required).
+- No embedder API keys exist in the shipped code; the host session is the
+  only credential.
 - Background jobs carry the tenant context from the DB row, re-validated at
   execution; a job whose connection was deleted/revoked no-ops.
 - Tests required before handover: cross-tenant read/write attempts on every
@@ -97,7 +100,7 @@ chain. Out of scope: provider-side compromise of Microsoft/Google/Zoom.
   creates an event with attendees on that provider (that is the feature;
   the consent screen + UI copy must say so).
 - Protected deadlines: external copies are mirrors; external edits create
-  conflict tasks, never mutate the SecurCase record (doc 01 §5). Audit log
+  parked protected-date changes (confirm/reject in the panel), never mutate the SecurCase record (doc 01 §5). Audit log
   records every conflict and resolution.
 - Data residency: mirrored data lives in the existing SecurCase Postgres
   region; provider data lives wherever the provider keeps it (Microsoft/
@@ -112,27 +115,26 @@ chain. Out of scope: provider-side compromise of Microsoft/Google/Zoom.
 
 The highest-risk surface: the server fetches arbitrary URLs. Controls:
 
-1. **Scheme allowlist:** `https` only (http allowed solely for explicit
-   localhost dev). No `file:`, `gopher:`, etc.
-2. **DNS resolution check:** resolve host, reject private/loopback/link-local/
-   metadata ranges (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16 incl.
-   169.254.169.254, ::1, fc00::/7, fe80::/10). Re-check on every redirect and
-   re-resolve per request (DNS-rebinding / TOCTOU mitigation: connect to the
-   validated IP with Host/SNI preserved where the HTTP client allows; at
-   minimum, short TTL + re-validation per fetch).
-3. **Redirects:** max 3, each re-validated against rules 1–2; no redirect to
-   a different scheme.
-4. **Ports:** 443 default; non-standard ports allowed only if not in a
-   denylist of internal service ports (e.g. 22, 2379, 5432, 6379, 9200,
-   11211, 27017) — CalDAV on 8443 etc. remains possible.
-5. **Response caps:** timeout 10 s, max body 10 MB (ICS) / 25 MB (CalDAV
-   REPORT), content-type sanity (`text/calendar`, `text/xml`/`application/xml`),
-   decompression bomb guard (cap inflated size).
-6. **Credential safety:** CalDAV Basic auth sent only to the validated origin
-   over TLS, never forwarded across a cross-origin redirect. ICS URLs treated
-   as secrets (§2).
-7. **Rate limit** per connection (poll intervals, doc 06) so Connect can't be
-   used as a traffic amplifier against a third party.
+Implemented in `src/lib/calendar-connect/ssrf.ts`, enforced at connect
+time and on every ICS/CalDAV fetch:
+
+1. **Scheme allowlist:** `https` only (`webcal://` upgraded to https).
+   No URL credentials.
+2. **Host blocklist:** localhost/`.local`/`.internal`, private/loopback/
+   link-local/CGNAT IPv4 literals (incl. 169.254.169.254), all IPv6
+   literals, bare-integer/hex host forms.
+3. **Redirects:** manual, max 5 hops, every hop re-validated against
+   rules 1–2 before following.
+4. **Response caps:** 20 s timeout, 10 MB streamed size cap (declared or
+   actual). Provider API calls also carry a 30 s timeout + size cap.
+5. **Credential safety:** CalDAV server-returned hrefs must be https and
+   on the configured server host (or the discovery-redirect host) before
+   Basic-auth credentials follow them; foreign-host hrefs are refused.
+
+Residuals, stated plainly: **DNS rebinding** (a public name resolving to
+a private IP) is not closed — that needs a resolving fetch agent pinning
+the validated IP; **non-standard ports** are not denylisted; there is no
+per-connection fetch rate limit beyond daily/manual sync cadence.
 
 ## 8. Threat model (summary)
 
@@ -140,11 +142,11 @@ The highest-risk surface: the server fetches arbitrary URLs. Controls:
 |---|---|---|
 | Refresh-token theft from DB | AES-256-GCM, key outside DB | Key + DB both compromised ⇒ revoke all, mass reauth |
 | OAuth code interception / CSRF | PKCE S256, single-use bound `state`, exact redirect URIs | Low |
-| Forged webhooks | clientState / channel token / HMAC; payloads are pings, truth via authenticated pull | Forged ping ⇒ wasted sync only |
+| Forged webhooks | Per-subscription clientState / channel token / Zoom HMAC; unmatched queues nothing | Forged ping ⇒ rejected, nothing queued |
 | Cross-tenant access | (org,user) scoping, 404s, session-derived identity | Requires test gate (§5) |
-| Ethical-wall breach via admin/availability | Health-only admin view; busy-times-only availability; opt-in | Social/UX copy must stay honest |
+| Ethical-wall breach via admin/availability | Own-only connections/jobs/health; own busy-times-only availability; matter recheck on read | Social/UX copy must stay honest |
 | Confidential title leak to provider | Busy-block default; explicit opt-in for details | User opt-in is user's call; warn plainly |
-| External edit moves court deadline | Protected events authoritative in SecurCase; conflict task | User ignoring conflict task — UI escalation |
+| External edit moves court deadline | Protected events authoritative in SecurCase; parked protected-date change | User ignoring parked protected-date change — UI escalation |
 | SSRF via CalDAV/ICS URL | §7 controls | DNS rebinding residual; monitor |
 | Provider throttling / outage | Backoff, `Retry-After`, DLQ, daily reconciliation | Sync delay, never data loss in SecurCase |
 | Malicious ICS content (parser exploits, huge RRULE) | Size caps, expansion limits (max instances/window), sanitized rendering (no HTML injection from titles/descriptions) | Parser CVEs — keep deps patched |

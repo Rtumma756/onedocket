@@ -13,19 +13,20 @@ Sources: <https://cronradar.com/blog/vercel-cron-jobs>,
 ## 1. Environment variables
 
 Set in Vercel (Production + Preview separately) and local `.env`. Never commit
-values; `.env.example` gets names only. Missing provider vars ⇒ that provider
-reports `not_configured` in `/health` and its Connect button is hidden —
+values; `.env.example` gets names only. Missing provider vars (or a missing
+encryption key) ⇒ that provider reports `configured: false` from
+`GET /providers` and its Connect button shows "Soon" (disabled) —
 the app must boot and run fine with **none** of these set.
 
 | Variable | Purpose | Required |
 |---|---|---|
-| `CALENDAR_CONNECT_ENABLED` | Master feature flag (`true`/`false`) | Yes (default `false`) |
+| `CALENDAR_CONNECT_ENABLED` | Master feature flag (`true`/`1`/`yes`/`on`) | Yes (default off) |
 | `CALENDAR_CONNECT_ENCRYPTION_KEY` | AES-256-GCM key for tokens/passwords (32-byte, base64). Distinct from `MFA_ENCRYPTION_KEY`. Losing it = all connections must reauth | When enabled |
-| `CALENDAR_CONNECT_BASE_URL` | Public base URL for OAuth redirects/webhooks (per environment) | When enabled |
-| `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | Entra app (doc 03 §1) | For Microsoft |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth client (doc 03 §2) | For Google |
-| `ZOOM_CLIENT_ID` / `ZOOM_CLIENT_SECRET` | Zoom General app (doc 03 §3) | For Zoom |
-| `ZOOM_WEBHOOK_SECRET_TOKEN` | Zoom webhook HMAC verification | For Zoom webhooks |
+| `CALENDAR_CONNECT_ORIGIN` | Public base URL for OAuth redirects/webhooks (per environment) | When enabled |
+| `CALENDAR_CONNECT_MICROSOFT_CLIENT_ID` / `CALENDAR_CONNECT_MICROSOFT_CLIENT_SECRET` | Entra app (doc 03 §1) | For Microsoft |
+| `CALENDAR_CONNECT_GOOGLE_CLIENT_ID` / `CALENDAR_CONNECT_GOOGLE_CLIENT_SECRET` | Google OAuth client (doc 03 §2) | For Google |
+| `CALENDAR_CONNECT_ZOOM_CLIENT_ID` / `CALENDAR_CONNECT_ZOOM_CLIENT_SECRET` | Zoom General app (doc 03 §3) | For Zoom |
+| `CALENDAR_CONNECT_ZOOM_WEBHOOK_SECRET` | Zoom webhook HMAC verification | For Zoom webhooks |
 | `CRON_SECRET` | Bearer secret Vercel Cron sends; worker endpoints reject without it | When enabled |
 | `CALENDAR_CONNECT_SYNC_WINDOW_PAST_DAYS` / `_FUTURE_DAYS` | Sync window (defaults 30 / 180) | No |
 
@@ -36,18 +37,20 @@ key versioning (`keyVersion` column; re-encrypt lazily on next token use).
 
 ## 2. Feature flag behaviour
 
-Flag off (or per-org opt-in off): API `404 feature_disabled`, UI entry points
-hidden, cron/worker endpoints no-op `200 {skipped:true}`, webhook endpoints
+Flag off: user API `404 feature_disabled`, UI entry points hidden, cron
+no-ops `200 {ok:true, disabled:true}`, webhook endpoints
 still acknowledge provider validation handshakes (so subscriptions don't get
 torn down) but enqueue nothing. Data is retained untouched — flipping the
 flag is the instant rollback for the feature.
 
 ## 3. Database migration & rollback
 
-- Additive Prisma migration only: new tables (`CalendarConnection`,
-  `CalendarCalendar`, `CalendarEventLink`, `CalendarOutboxJob`,
-  `CalendarSyncState`, `CalendarConflict`, `CalendarWebhookSubscription`,
-  audit reuse). No changes to existing matter/deadline tables in the Connect
+- Additive Prisma migrations only: `20261211170000_calendar_connect` (tables
+  `calendar_connections`, `connect_calendars`, `connect_event_mappings`,
+  `connect_sync_jobs`, `connect_webhook_subscriptions`,
+  `connect_oauth_states`) plus `20261211190000_calendar_connect_fix_round`
+  (per-calendar `syncCursor`, job `dedupeKey`). No changes to existing
+  matter/deadline tables in the Connect
   migration — protected-deadline linkage is by nullable FK from Connect side.
 - Apply to hosted DB via session-mode pooler (port 5432) per workspace rules;
   verify hosted schema matches deployed code before handover (pre-handover
@@ -116,7 +119,7 @@ dependency with their own terms; not adopted silently).
 
 | Env | OAuth apps | Notes |
 |---|---|---|
-| Local | localhost redirect URIs registered (doc 03); Zoom needs its own dev app (single redirect URL) | CalDAV/ICS fully testable |
+| Local | localhost redirect URIs registered (doc 03); Zoom needs its own dev app (single redirect URL) | ICS live-proven; CalDAV needs a live account round |
 | Preview | Same provider apps **only if** a stable Preview domain is registered as redirect; otherwise OAuth connect testing happens on local/prod host and Preview tests UI + CalDAV/ICS + mocks (labelled) | Never point Preview at production DB |
 | Production | Production redirect URIs; flag on per-org opt-in | Beta label until live rounds pass |
 

@@ -1,10 +1,10 @@
 /**
  * SyncBridge SDK client — talks to the host REST API under
- * /api/calendar-connect (see CONTRACT.md for the full contract).
- * 13 core ops + providers/reconnect/update/health helpers.
+ * /api/calendar-connect. Payloads and response shapes match the real
+ * routes exactly (QA D-14; see CONTRACT.md). 13 core ops + helpers.
  */
 import { CalendarConnectError } from "./errors";
-import type { AvailabilitySlot, CalendarInfo, MeetingInfo, NormalizedEvent, ProviderId, SyncMode } from "./types";
+import type { ProviderId, SyncMode } from "./types";
 
 export interface ConnectionSummary {
   id: string;
@@ -17,6 +17,7 @@ export interface ConnectionSummary {
   health: string;
   lastSyncedAt?: string | null;
   lastError?: string | null;
+  createdAt?: string;
 }
 
 export interface ConnectProviderInput {
@@ -26,33 +27,71 @@ export interface ConnectProviderInput {
   caldav?: { serverUrl: string; username: string; password: string };
 }
 
+/** POST /events body — exactly the route shape. */
 export interface CreateEventInput {
-  connectionId?: string;
+  connectionId: string;
   calendarId?: string;
   title: string;
   description?: string;
-  location?: string;
-  start: string;
-  end: string;
+  startsAt: string;
+  endsAt: string;
+  timezone?: string;
   allDay?: boolean;
-  timeZone?: string;
-  attendees?: { email: string; name?: string }[];
-  visibility?: "default" | "private" | "confidential";
-  recurrenceRule?: string;
+  /** Email strings (route shape), not attendee objects. */
+  attendees?: string[];
   matterId?: string;
+  shareMatterDetails?: boolean;
   meetingProvider?: "teams" | "meet" | "zoom";
 }
 
+/** PATCH /events/:id body — exactly the route shape. */
+export interface UpdateEventInput {
+  title?: string;
+  startsAt?: string;
+  endsAt?: string;
+  matterId?: string | null;
+  shareMatterDetails?: boolean;
+  confirmProtectedChange?: boolean;
+  rejectProtectedChange?: boolean;
+}
+
+export interface ConnectEventSummary {
+  id: string;
+  connectionId: string;
+  provider: ProviderId;
+  externalEventId: string;
+  internalEventId: string | null;
+  matterId: string | null;
+  title: string;
+  startsAt: string;
+  endsAt: string;
+  allDay: boolean;
+  timezone: string;
+  status: string;
+  visibility: string;
+  recurrenceRule: string | null;
+  meetingUrl: string | null;
+  meetingProvider: string | null;
+  protectedRecord: boolean;
+  pendingExternalChange: unknown;
+  origin: string;
+}
+
+export interface SyncResultEntry {
+  connectionId: string;
+  provider: ProviderId;
+  ok: boolean;
+  imported?: number; updated?: number; parked?: number; cancelled?: number;
+  deleted?: number; exported?: number; exportUpdated?: number; exportDeleted?: number;
+  skipped?: number; latencyMs?: number; jobId?: string;
+  error?: string;
+}
+
 export interface SyncStatus {
-  connections: {
-    connectionId: string;
-    provider: ProviderId;
-    status: string;
-    health: string;
-    lastSyncedAt?: string | null;
-    lastError?: string | null;
-    pendingJobs: number;
-    deadLetterJobs: number;
+  connections: ConnectionSummary[];
+  jobs: {
+    id: string; connectionId: string | null; kind: string; status: string;
+    attempts: number; lastError: string | null; result: unknown; createdAt: string;
   }[];
 }
 
@@ -60,7 +99,6 @@ export interface CalendarConnectClientOptions {
   /** e.g. "https://app.example.com/api/calendar-connect" or "/api/calendar-connect" */
   baseUrl?: string;
   fetch?: typeof fetch;
-  /** Bearer token or cookie-session header provider. */
   getAuthToken?: () => Promise<string | undefined> | string | undefined;
   headers?: Record<string, string>;
 }
@@ -94,23 +132,28 @@ export class CalendarConnectClient {
     const data = text ? safeJson(text) : undefined;
     if (!res.ok) {
       const err = (data as { error?: { code?: string; message?: string } })?.error;
-      throw new CalendarConnectError(
+      const thrown = new CalendarConnectError(
         (err?.code as CalendarConnectError["code"]) ?? "unknown",
         err?.message ?? `SyncBridge API ${method} ${path} failed (${res.status})`,
         { status: res.status },
-      );
+      ) as CalendarConnectError & { data?: unknown };
+      thrown.data = data; // e.g. per-connection sync results on a 502
+      throw thrown;
     }
     return data as T;
   }
 
   // ---- 13 core ops ---------------------------------------------------------
 
-  /** 1. Start connecting a provider. OAuth providers return authorizationUrl to redirect to. */
-  connectProvider(input: ConnectProviderInput): Promise<{ connection: ConnectionSummary; authorizationUrl?: string }> {
+  /** 1. Start connecting. OAuth returns authorizationUrl; ICS/CalDAV
+   *  return the connection + initial sync (502 if that sync failed). */
+  connectProvider(input: ConnectProviderInput): Promise<{
+    connection?: ConnectionSummary; authorizationUrl?: string; sync?: SyncResultEntry;
+  }> {
     return this.request("POST", "/connections", input);
   }
 
-  /** 2. Disconnect (revokes tokens where supported, deletes connection). */
+  /** 2. Disconnect (revokes where supported, wipes credentials). */
   disconnectProvider(connectionId: string): Promise<{ ok: true }> {
     return this.request("DELETE", `/connections/${encodeURIComponent(connectionId)}`);
   }
@@ -121,24 +164,28 @@ export class CalendarConnectClient {
   }
 
   /** 4. Calendars on a connection. */
-  listCalendars(connectionId: string): Promise<{ calendars: CalendarInfo[] }> {
+  listCalendars(connectionId: string): Promise<{
+    calendars: { id: string; externalId: string; name: string; isPrimary: boolean; selected: boolean; canWrite: boolean; timezone: string | null }[];
+  }> {
     return this.request("GET", `/connections/${encodeURIComponent(connectionId)}/calendars`);
   }
 
-  /** 5. Merged events in a window (private events busy-only unless owner). */
-  listEvents(opts: { start: string; end: string; connectionId?: string }): Promise<{ events: NormalizedEvent[] }> {
+  /** 5. Mapped events in a window (busy blocks already stripped). */
+  listEvents(opts: { start: string; end: string; connectionId?: string }): Promise<{ events: ConnectEventSummary[] }> {
     const params = new URLSearchParams({ start: opts.start, end: opts.end });
     if (opts.connectionId) params.set("connectionId", opts.connectionId);
     return this.request("GET", `/events?${params}`);
   }
 
-  /** 6. Create an event (pushed to the connection's calendar when given). */
-  createEvent(input: CreateEventInput): Promise<{ event: NormalizedEvent }> {
+  /** 6. Create an event on a connection's calendar. */
+  createEvent(input: CreateEventInput): Promise<{
+    event: { id: string; externalEventId: string; meetingUrl: string | null; title: string; startsAt: string; endsAt: string };
+  }> {
     return this.request("POST", "/events", input);
   }
 
-  /** 7. Update an event by host/mapping id. */
-  updateEvent(eventId: string, patch: Partial<CreateEventInput>): Promise<{ event: NormalizedEvent }> {
+  /** 7. Update an event by mapping id. */
+  updateEvent(eventId: string, patch: UpdateEventInput): Promise<{ ok: true }> {
     return this.request("PATCH", `/events/${encodeURIComponent(eventId)}`, patch);
   }
 
@@ -147,40 +194,44 @@ export class CalendarConnectClient {
     return this.request("DELETE", `/events/${encodeURIComponent(eventId)}`);
   }
 
-  /** 9. Free/busy across connections for a window. */
-  checkAvailability(opts: { start: string; end: string; emails?: string[] }): Promise<{ slots: AvailabilitySlot[]; byEmail?: Record<string, AvailabilitySlot[]> }> {
-    return this.request("POST", "/availability", opts);
+  /** 9. Own free/busy for a window: busy blocks + free flag. */
+  checkAvailability(opts: { start: string; end: string }): Promise<{
+    busy: { start: string; end: string }[]; free: boolean;
+  }> {
+    return this.request("POST", "/availability", { start: opts.start, end: opts.end });
   }
 
-  /** 10. Create a Teams / Meet / Zoom meeting. */
+  /** 10. Create a Teams / Meet / Zoom meeting on a connection. */
   createMeeting(input: {
-    provider: ProviderId;
+    connectionId: string;
     title: string;
-    start: string;
-    end: string;
-    attendees?: { email: string; name?: string }[];
+    startsAt: string;
+    endsAt: string;
+    attendees?: string[];
     calendarId?: string;
-    connectionId?: string;
-    timeZone?: string;
-  }): Promise<{ meeting: MeetingInfo; event?: NormalizedEvent }> {
+    timezone?: string;
+  }): Promise<{ meeting: { id: string | null; meetingId: string | null; url: string | null; joinUrl: string | null; provider: string } }> {
     return this.request("POST", "/meetings", input);
   }
 
-  /** 11. Trigger sync now (one connection or all). */
-  syncNow(connectionId?: string): Promise<{ queued: boolean; jobIds?: string[] }> {
-    return this.request("POST", "/sync", connectionId ? { connectionId } : {});
+  /** 11. Sync now (one connection or all). Failures come back as
+   *  ok:false with per-connection results — never fake success. */
+  async syncNow(connectionId?: string): Promise<{ ok: boolean; results: SyncResultEntry[] }> {
+    try {
+      return await this.request("POST", "/sync", connectionId ? { connectionId } : {});
+    } catch (e) {
+      const data = (e as { data?: { results?: SyncResultEntry[] } }).data;
+      if (data?.results) return { ok: false, results: data.results };
+      throw e;
+    }
   }
 
-  /** 12. Sync + health status per connection. */
+  /** 12. Own connections + recent own sync jobs. */
   getSyncStatus(): Promise<SyncStatus> {
     return this.request("GET", "/sync/status");
   }
 
-  /**
-   * 13. Subscribe to event changes. The REST API has no push channel to
-   * browsers (provider webhooks land server-side), so this polls sync
-   * status and fires when lastSyncedAt / health changes. Returns unsubscribe.
-   */
+  /** 13. Poll sync status; fires when lastSyncedAt/health/jobs change. */
   subscribeToEventChanges(
     onChange: (status: SyncStatus) => void,
     opts: { pollMs?: number; onError?: (e: unknown) => void } = {},
@@ -191,7 +242,10 @@ export class CalendarConnectClient {
       if (stopped) return;
       try {
         const status = await this.getSyncStatus();
-        const signature = JSON.stringify(status.connections.map((c) => [c.connectionId, c.lastSyncedAt, c.health, c.pendingJobs]));
+        const signature = JSON.stringify([
+          status.connections.map((c) => [c.id, c.lastSyncedAt, c.health, c.status]),
+          status.jobs.map((j) => [j.id, j.status]),
+        ]);
         if (signature !== lastSignature) {
           const first = lastSignature === "";
           lastSignature = signature;
@@ -213,11 +267,13 @@ export class CalendarConnectClient {
 
   // ---- Helpers beyond the 13 ----------------------------------------------
 
-  listProviders(): Promise<{ providers: { id: ProviderId; name: string; capabilities: unknown; configured: boolean; conferencingOnly: boolean }[] }> {
+  listProviders(): Promise<{ providers: { id: ProviderId; name: string; capabilities: string[]; configured: boolean; conferencingOnly: boolean }[] }> {
     return this.request("GET", "/providers");
   }
 
-  reconnectProvider(connectionId: string): Promise<{ authorizationUrl?: string; connection?: ConnectionSummary }> {
+  reconnectProvider(connectionId: string): Promise<{
+    ok?: boolean; authorizationUrl?: string; connection?: ConnectionSummary; sync?: SyncResultEntry;
+  }> {
     return this.request("POST", `/connections/${encodeURIComponent(connectionId)}/reconnect`, {});
   }
 
@@ -228,7 +284,11 @@ export class CalendarConnectClient {
     return this.request("PATCH", `/connections/${encodeURIComponent(connectionId)}`, patch);
   }
 
-  getHealth(): Promise<{ ok: boolean; enabled: boolean; connections?: ConnectionSummary[] }> {
+  getHealth(): Promise<{
+    ok: boolean; enabled: boolean;
+    connections: { id: string; provider: ProviderId; status: string; health: string; lastSyncedAt: string | null; lastError: string | null }[];
+    jobs: { queued: number; deadLetter: number };
+  }> {
     return this.request("GET", "/health");
   }
 }

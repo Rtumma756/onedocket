@@ -93,6 +93,9 @@ export interface HostAdapter {
   createMeeting(tokens: HostTokens, input: CreateMeetingInput): Promise<{ meeting: MeetingInfo; event?: NormalizedEvent }>;
   checkAvailability(tokens: HostTokens, opts: { emails: string[]; start: string; end: string }): Promise<Record<string, AvailabilitySlot[]>>;
   validateConnection(tokens: HostTokens): Promise<{ accountEmail?: string; displayName?: string }>;
+  subscribe(tokens: HostTokens, input: { notificationUrl: string; calendarId?: string; clientState: string; expiresAt?: Date }): Promise<import("./types").WebhookSubscriptionRecord | null>;
+  unsubscribe(tokens: HostTokens, externalId: string): Promise<void>;
+  renewSubscription(tokens: HostTokens, externalId: string, expiresAt: Date): Promise<import("./types").WebhookSubscriptionRecord | null>;
   context(tokens: HostTokens): AdapterContext;
 }
 
@@ -146,6 +149,17 @@ export function getAdapter(provider: ProviderId, opts: HostAdapterOptions = {}):
     validateConnection: (tokens) => {
       if (!raw.validateConnection) return Promise.resolve({});
       return raw.validateConnection(ctx(tokens));
+    },
+    subscribe: async (tokens, input) => {
+      if (!raw.subscribe) return null; // provider has no webhooks (ICS/CalDAV/Zoom app-level)
+      return raw.subscribe(ctx(tokens), input);
+    },
+    unsubscribe: async (tokens, externalId) => {
+      if (raw.unsubscribe) await raw.unsubscribe(ctx(tokens), externalId);
+    },
+    renewSubscription: async (tokens, externalId, expiresAt) => {
+      if (!raw.renewSubscription) return null;
+      return raw.renewSubscription(ctx(tokens), externalId, expiresAt);
     },
   };
 }

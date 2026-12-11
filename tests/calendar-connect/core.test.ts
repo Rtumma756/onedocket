@@ -441,7 +441,7 @@ describe("SDK client (13 ops against the REST contract)", () => {
       if (url.includes("/events/missing")) {
         return new Response(JSON.stringify({ error: { code: "not_found", message: "no such event" } }), { status: 404 });
       }
-      return new Response(JSON.stringify({ ok: true, connections: [], calendars: [], events: [], slots: [], connection: { id: "c1" }, event: { title: "x" }, meeting: { provider: "zoom", joinUrl: "https://zoom.us/j/1" }, queued: true, jobIds: ["j1"], providers: [] }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true, connections: [], calendars: [], events: [], busy: [], free: true, connection: { id: "c1" }, event: { id: "e1", title: "x" }, meeting: { id: "m1", meetingId: "m1", url: "https://zoom.us/j/1", joinUrl: "https://zoom.us/j/1", provider: "zoom" }, results: [], jobs: [], providers: [] }), { status: 200 });
     };
     const client = new CalendarConnectClient({ baseUrl: "https://app.example.com/api/calendar-connect", fetch: fakeFetch as typeof fetch });
     await client.connectProvider({ provider: "microsoft", syncMode: "two_way" });
@@ -449,11 +449,11 @@ describe("SDK client (13 ops against the REST contract)", () => {
     await client.listConnections();
     await client.listCalendars("c1");
     await client.listEvents({ start: "2026-12-01T00:00:00Z", end: "2026-12-31T00:00:00Z", connectionId: "c1" });
-    await client.createEvent({ title: "x", start: "2026-12-15T15:00:00Z", end: "2026-12-15T16:00:00Z" });
+    await client.createEvent({ connectionId: "c1", title: "x", startsAt: "2026-12-15T15:00:00Z", endsAt: "2026-12-15T16:00:00Z", attendees: ["a@example.com"] });
     await client.updateEvent("e1", { title: "y" });
     await client.deleteEvent("e1");
     await client.checkAvailability({ start: "2026-12-15T00:00:00Z", end: "2026-12-16T00:00:00Z" });
-    await client.createMeeting({ provider: "zoom", title: "x", start: "2026-12-15T15:00:00Z", end: "2026-12-15T16:00:00Z" });
+    await client.createMeeting({ connectionId: "c1", title: "x", startsAt: "2026-12-15T15:00:00Z", endsAt: "2026-12-15T16:00:00Z", attendees: ["a@example.com"] });
     await client.syncNow("c1");
     await client.getSyncStatus();
     const sub = client.subscribeToEventChanges(() => undefined, { pollMs: 60_000 });
@@ -472,6 +472,15 @@ describe("SDK client (13 ops against the REST contract)", () => {
     expect(seen).toContain("POST /meetings");
     expect(seen).toContain("POST /sync");
     expect(seen).toContain("GET /sync/status");
+
+    // Payloads match the real routes field-for-field (QA D-14).
+    const bodyOf = (path: string) => calls.find((c) => c.url.endsWith(path))?.body as Record<string, unknown>;
+    expect(bodyOf("/events")).toMatchObject({ connectionId: "c1", startsAt: "2026-12-15T15:00:00Z", endsAt: "2026-12-15T16:00:00Z", attendees: ["a@example.com"] });
+    expect(bodyOf("/events")).not.toHaveProperty("start");
+    expect(bodyOf("/meetings")).toMatchObject({ connectionId: "c1", startsAt: "2026-12-15T15:00:00Z", attendees: ["a@example.com"] });
+    expect(bodyOf("/meetings")).not.toHaveProperty("provider");
+    expect(bodyOf("/availability")).toEqual({ start: "2026-12-15T00:00:00Z", end: "2026-12-16T00:00:00Z" });
+    expect(bodyOf("/sync")).toEqual({ connectionId: "c1" });
 
     await expect(client.deleteEvent("missing")).rejects.toMatchObject({ code: "not_found", status: 404 });
     expect(makeConnection().provider).toBe("microsoft");
