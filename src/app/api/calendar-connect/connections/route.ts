@@ -61,10 +61,18 @@ export async function POST(req: Request) {
       const accountKey = providerAccountKey(provider, rawAccountKey);
       const existing = await db.calendarConnection.findMany({
         where: { organizationId: actor.organizationId, userId: actor.userId, provider, status: { not: "disconnected" } },
-        select: { id: true, providerAccountId: true },
+        select: { id: true, providerAccountId: true, status: true },
       });
       const dupe = existing.find((c) => providerAccountKeyMatches(provider, c.providerAccountId, rawAccountKey));
-      if (dupe) {
+      // A dead row (error after disconnect wiped its credentials) must
+      // not block re-connecting the same feed — retire it and proceed.
+      // Live E2E Dec 11: disconnect -> reconnect failed (no credentials)
+      // -> status error -> duplicate guard dead-ended the user.
+      if (dupe && dupe.status !== "connected") {
+        await db.calendarConnection.update({
+          where: { id: dupe.id }, data: { status: "disconnected" },
+        }).catch(() => undefined);
+      } else if (dupe) {
         // Scrub a legacy plaintext ICS URL left by the pre-hash guard.
         if (dupe.providerAccountId !== accountKey) {
           await db.calendarConnection.update({
