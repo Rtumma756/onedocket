@@ -82,6 +82,10 @@ export function CalendarConnect({
   const [icsUrl, setIcsUrl] = useState("");
   const [caldav, setCaldav] = useState({ serverUrl: "", username: "", password: "" });
   const [showForm, setShowForm] = useState<ConnectProviderId | null>(null);
+  // Manage-settings expansion is controlled state (UAT defect 7):
+  // the arrow must reflect expanded/collapsed — a bare <details>
+  // summary arrow never rotated.
+  const [settingsOpen, setSettingsOpen] = useState<Record<string, boolean>>({});
   const [loaded, setLoaded] = useState(false);
   const [pending, setPending] = useState<{ id: string; title: string; startsAt: string; pendingExternalChange: { startsAt?: string; deleted?: boolean } | null }[]>([]);
   const [nowMs, setNowMs] = useState<number | null>(null);
@@ -349,8 +353,25 @@ export function CalendarConnect({
                           </span>
                         </div>
                         {c.lastError && <p className="mt-1 break-all text-[13px] text-[#b42318]">{c.lastError}</p>}
-                        <details className="mt-2">
-                          <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 text-[15px] text-[#5b6577]">⚙ Manage sync settings <span aria-hidden className="ml-auto">›</span></summary>
+                        <div className="mt-2">
+                          <button
+                            type="button"
+                            aria-expanded={!!settingsOpen[c.id]}
+                            aria-controls={`settings-${c.id}`}
+                            onClick={() => setSettingsOpen((prev) => ({ ...prev, [c.id]: !prev[c.id] }))}
+                            className="flex min-h-[44px] w-full cursor-pointer items-center gap-2 text-left text-[15px] text-[#5b6577]"
+                          >
+                            ⚙ Manage sync settings
+                            <span
+                              aria-hidden
+                              data-testid="settings-arrow"
+                              className={`ml-auto inline-block transition-transform duration-200 ${settingsOpen[c.id] ? "rotate-90" : "rotate-0"}`}
+                            >
+                              ›
+                            </span>
+                          </button>
+                          {settingsOpen[c.id] && (
+                          <div id={`settings-${c.id}`}>
                         <div className="mt-2 flex flex-wrap items-center gap-2">
                           <label className="text-[13px] font-semibold" htmlFor={`mode-${c.id}`}>Sync</label>
                           <select
@@ -436,7 +457,9 @@ export function CalendarConnect({
                             ))}
                           </fieldset>
                         )}
-                        </details>
+                          </div>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </section>

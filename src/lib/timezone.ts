@@ -41,7 +41,17 @@ export function wallTimeToUtc(wall: string, timeZone: string): Date {
   const [, y, mo, d, hh, mm] = m.map(Number);
   const guess = new Date(Date.UTC(y, mo - 1, d, hh, mm));
   if (Number.isNaN(guess.getTime())) throw new Error(`Bad wall time: ${wall}`);
-  return new Date(guess.getTime() - tzOffsetMs(timeZone, guess));
+  // Iterate: on a DST-transition day the offset at the guess instant
+  // can differ from the offset at the true instant (e.g. midnight on
+  // Pacific/Auckland's spring-forward day is still +12 while the UTC
+  // guess already reads +13 — one pass lands 23:00 the day before).
+  let utc = guess.getTime() - tzOffsetMs(timeZone, guess);
+  for (let i = 0; i < 3; i++) {
+    const refined = guess.getTime() - tzOffsetMs(timeZone, new Date(utc));
+    if (refined === utc) break;
+    utc = refined;
+  }
+  return new Date(utc);
 }
 
 /** A UTC instant → "2026-12-08" in `timeZone`. */
@@ -162,4 +172,27 @@ export function fmtGutterInZone(d: Date, timeZone: string): string {
     hour: "numeric",
     minute: "2-digit",
   }).format(d);
+}
+
+/** Anchor a stored ALL-DAY range to midnight in `timeZone` for display.
+ *  All-day events are date-only: SyncBridge stores the calendar date as
+ *  UTC midnight (2026-12-25T00:00:00Z for Christmas Day), exactly like
+ *  DocketEntry.dueAt. Passing that instant straight to the grid renders
+ *  it at 19:00 on Dec 24 in America/Toronto — a day early (SyncBridge
+ *  browser UAT, Dec 11). The stored UTC date part IS the calendar date;
+ *  re-anchor it at org-zone midnight so every zone (Toronto, UTC,
+ *  Pacific/Auckland) renders the event on its own date, DST or not.
+ *  A degenerate end (<= start) becomes start + 1 day. */
+export function anchorAllDayRangeToZone(
+  start: Date,
+  end: Date,
+  timeZone: string,
+): { start: Date; end: Date } {
+  const startDate = start.toISOString().slice(0, 10);
+  let endDate = end.toISOString().slice(0, 10);
+  if (endDate <= startDate) endDate = addWallDays(startDate, 1);
+  return {
+    start: wallDateStartToUtc(startDate, timeZone),
+    end: wallDateStartToUtc(endDate, timeZone),
+  };
 }

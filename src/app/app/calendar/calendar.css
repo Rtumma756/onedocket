@@ -84,3 +84,44 @@
   background-color: rgba(29, 78, 216, 0.15);
   border: 1px solid #1d4ed8;
 }
+
+/* SyncBridge UAT defect 4 — all-day row / time-gutter clipping.
+   The gutter label ("8:00 AM") was squeezed against the grid edge and
+   the all-day row clipped multi-line blocks. Fixed gutter width on
+   both the header gutter and the body gutter keeps them aligned;
+   labels get breathing room and never wrap/clip; all-day rows get a
+   minimum height for the compact two-line block. */
+.rbc-time-header-gutter,
+.rbc-time-view .rbc-time-gutter {
+  min-width: 68px;
+  box-sizing: border-box;
+}
+.rbc-time-gutter .rbc-label {
+  display: block;
+  padding: 0 8px 0 4px;
+  white-space: nowrap;
+  overflow: visible;
+  line-height: 1.4;
+}
+.rbc-time-header-content {
+  min-width: 0;
+}
+.rbc-time-view .rbc-row {
+  min-height: 28px;
+}
+.rbc-allday-cell .rbc-row-segment {
+  padding: 1px 2px;
+}
+.rbc-event-content {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rbc-month-row .rbc-row-segment {
+  padding: 1px 2px;
+}
+@media (max-width: 599px) {
+  /* 390px: grid is replaced by the agenda; keep labels untruncated. */
+  .rbc-calendar {
+    font-size: 14px;
+  }
+}

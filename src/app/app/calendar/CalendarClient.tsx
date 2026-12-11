@@ -18,7 +18,7 @@
 // warnings — to show them and offer "Save anyway".
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Calendar, type View } from "react-big-calendar";
 import withDragAndDrop, { type EventInteractionArgs } from "react-big-calendar/lib/addons/dragAndDrop";
@@ -75,6 +75,9 @@ export interface CalendarEventInput {
   /** Imported from a connected external calendar (SyncBridge): read-only
    *  here, edited in the source calendar — not a court event. */
   isImported?: boolean;
+  /** Human source of an imported event ("ICS calendar feed") — the
+   *  block label, never a firm category like "Client meeting". */
+  sourceLabel?: string;
   /** Time logged against this activity (this occurrence's wall span) —
    *  read-only display data from the server page's batch query. */
   loggedEntries?: LoggedEntryInput[];
@@ -196,16 +199,33 @@ function EventBlock({ event, timezone }: { event: CalEvent; timezone: string }) 
     );
   }
   const meta = CATEGORY_META[(r.category as ActivityCategory) ?? "other"] ?? CATEGORY_META.other;
+  // Imported events carry their own title + source — never the firm
+  // category they were mapped to for colour ("Client meeting" on a
+  // public holiday, UAT defect 2). All-day blocks render compact
+  // (title + one label line): the three-line block overflowed the
+  // all-day row / month row and clipped (UAT defect 4).
+  const kindLabel = r.isImported ? `Imported${r.sourceLabel ? ` · ${r.sourceLabel}` : ""}` : meta.label;
+  if (event.allDay) {
+    return (
+      <div className="px-1 py-0.5 text-[12px] leading-tight">
+        <div className="truncate font-semibold">{event.title}</div>
+        <div className="truncate">
+          All day · {kindLabel}
+          {r.matterReference ? ` · ${r.matterReference}` : ""}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="px-1 py-0.5 text-[12px] leading-tight">
       <div className="truncate font-semibold">{event.title}</div>
       <div className="truncate">
-        {event.allDay ? "All day" : `${fmtTimeInZone(event.start, timezone)}–${fmtTimeInZone(event.end, timezone)}`}
+        {`${fmtTimeInZone(event.start, timezone)}–${fmtTimeInZone(event.end, timezone)}`}
         {r.matterReference ? ` · ${r.matterReference}` : ""}
       </div>
       <div className="truncate">
-        {meta.label}
-        {r.assigneeName ? ` · ${r.assigneeName}` : ""}
+        {kindLabel}
+        {!r.isImported && r.assigneeName ? ` · ${r.assigneeName}` : ""}
       </div>
       {(r.loggedHours ?? 0) > 0 && (
         <div className="truncate">✓ Logged {formatHours(r.loggedHours as number)} h</div>
@@ -247,6 +267,20 @@ export default function CalendarClient({
   matterFilter: string;
 }) {
   const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+  // Optimistic view (UAT defect 5): the grid + active pill switch on
+  // click, not after the server round-trip — the first Month click
+  // used to look like a no-op while the page refetched. The server
+  // prop re-syncs when fresh data lands; a "Loading…" hint shows
+  // while the wider range is in flight.
+  const [displayView, setDisplayView] = useState<View>(view);
+  useEffect(() => { setDisplayView(view); }, [view]);
+  // Prefetch the other views so the switch data is warm on click.
+  useEffect(() => {
+    for (const { view: v } of VIEW_LABELS) {
+      if (v !== view) router.prefetch(`/app/calendar?view=${v}&date=${anchor}${matterFilter ? `&matterId=${matterFilter}` : ""}`);
+    }
+  }, [router, view, anchor, matterFilter]);
   const [panel, setPanel] = useState<PanelState>(null);
   const [logTime, setLogTime] = useState<LogTimeState>(null);
   const [notice, setNotice] = useState<{ tone: "green" | "amber"; text: string } | null>(null);
@@ -339,9 +373,15 @@ export default function CalendarClient({
   const orgLocalizer = useMemo(() => createOrgZoneLocalizer(timezone), [timezone]);
 
   const go = (date: Date, v: View, matterId: string) => {
+    setDisplayView(v);
+    // Context scoping (UAT defect 6): a notice about an event in the
+    // old view/date never persists into the new one.
+    setNotice(null);
     const params = new URLSearchParams({ view: v, date: isoDay(date) });
     if (matterId) params.set("matterId", matterId);
-    router.push(`/app/calendar?${params.toString()}`);
+    startTransition(() => {
+      router.push(`/app/calendar?${params.toString()}`, { scroll: false });
+    });
   };
 
   const onSelectSlot = (slot: { start: Date; end: Date; slots: Date[]; action: "select" | "click" | "doubleClick" }) => {
@@ -460,6 +500,16 @@ export default function CalendarClient({
         },
       };
     }
+    if (r.isImported) {
+      return {
+        style: {
+          backgroundColor: "#e0f2fe",
+          color: "#075985",
+          border: "1px solid #7dd3fc",
+          borderRadius: 6,
+        },
+      };
+    }
     const meta = CATEGORY_META[(r.category as ActivityCategory) ?? "other"] ?? CATEGORY_META.other;
     return {
       style: {
@@ -475,17 +525,17 @@ export default function CalendarClient({
   const shift = (days: number) => {
     const d = new Date(anchorDate);
     d.setDate(d.getDate() + days);
-    go(d, view, matterFilter);
+    go(d, displayView, matterFilter);
   };
   /** Prev/Next step (decision D-H3): Day ±1 day; Week / Work week ±7
    *  days; Month ±1 calendar month — never ±30 days (Jan 31 + 30 days
    *  lands Mar 2 and February is never shown). */
   const step = (delta: number) => {
-    if (view === "month") {
-      go(new Date(`${addCalendarMonth(anchor, delta)}T12:00:00`), view, matterFilter);
+    if (displayView === "month") {
+      go(new Date(`${addCalendarMonth(anchor, delta)}T12:00:00`), displayView, matterFilter);
       return;
     }
-    shift(delta * (view === "day" ? 1 : 7));
+    shift(delta * (displayView === "day" ? 1 : 7));
   };
 
   // Agenda (mobile): activities on the anchor day only. Read-only
@@ -533,7 +583,7 @@ export default function CalendarClient({
           matter filter + schedule. Wraps on narrow screens. */}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button variant="secondary" type="button" onClick={() => step(-1)}>← Prev</Button>
-        <Button variant="secondary" type="button" onClick={() => go(new Date(), view, matterFilter)}>Today</Button>
+        <Button variant="secondary" type="button" onClick={() => go(new Date(), displayView, matterFilter)}>Today</Button>
         <Button variant="secondary" type="button" onClick={() => step(1)}>Next →</Button>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Calendar view">
           {VIEW_LABELS.map(({ view: v, label }) => (
@@ -541,7 +591,8 @@ export default function CalendarClient({
               key={v}
               type="button"
               onClick={() => go(anchorDate, v, matterFilter)}
-              className={`rounded-full border px-3 py-1 text-[13px] font-medium ${view === v ? "border-[#1d4ed8] bg-[#1d4ed8] text-white" : "border-[#d9dee6] bg-white text-[#1a2233]"}`}
+              aria-pressed={displayView === v}
+              className={`min-h-[36px] rounded-full border px-3 py-1 text-[13px] font-medium ${displayView === v ? "border-[#1d4ed8] bg-[#1d4ed8] text-white" : "border-[#d9dee6] bg-white text-[#1a2233]"}`}
             >
               {label}
             </button>
@@ -550,7 +601,7 @@ export default function CalendarClient({
         <select
           aria-label="Filter by matter"
           value={matterFilter}
-          onChange={(e) => go(anchorDate, view, e.target.value)}
+          onChange={(e) => go(anchorDate, displayView, e.target.value)}
           className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]"
         >
           <option value="">All matters</option>
@@ -560,6 +611,9 @@ export default function CalendarClient({
             </option>
           ))}
         </select>
+        {isPending && (
+          <span role="status" className="text-[13px] font-medium text-[#5b6577]">Loading…</span>
+        )}
         {canWrite && (
           <Button
             type="button"
@@ -579,7 +633,19 @@ export default function CalendarClient({
 
       {notice && (
         <div className="mb-4">
-          <Callout tone={notice.tone === "green" ? "green" : "amber"}>{notice.text}</Callout>
+          <Callout tone={notice.tone === "green" ? "green" : "amber"}>
+            <span className="flex items-start justify-between gap-3">
+              <span className="min-w-0 break-words">{notice.text}</span>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                onClick={() => setNotice(null)}
+                className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-[6px] border border-[#d9dee6] bg-white/60 px-2 text-[14px] font-semibold"
+              >
+                ✕
+              </button>
+            </span>
+          </Callout>
         </div>
       )}
 
@@ -597,10 +663,10 @@ export default function CalendarClient({
             localizer={orgLocalizer}
             culture="en-CA"
             events={events}
-            view={view}
+            view={displayView}
             date={anchorDate}
             onView={(v) => go(anchorDate, v, matterFilter)}
-            onNavigate={(d) => go(d, view, matterFilter)}
+            onNavigate={(d) => go(d, displayView, matterFilter)}
             toolbar={false}
             selectable={canWrite}
             onSelectSlot={onSelectSlot}
@@ -656,12 +722,17 @@ export default function CalendarClient({
             ))}
             {dayCourt.map((e) => (
               <li key={e.id} className="px-3 py-3">
-                <span className="font-semibold">Court: {e.title}</span>
-                <span className="block text-[13px] text-[#5b6577]">
-                  {e.allDay ? "All day" : `${fmtTimeInZone(e.start, timezone)}–${fmtTimeInZone(e.end, timezone)}`}
-                  {e.resource.matterReference ? ` · ${e.resource.matterReference}` : ""}
-                  {e.resource.description ? ` · ${e.resource.description}` : ""}
-                </span>
+                <button type="button" className="w-full break-words text-left" onClick={() => onSelectEvent(e)}>
+                  <span className="font-semibold">
+                    {e.resource.isImported ? `Imported: ${e.title}` : `Court: ${e.title}`}
+                  </span>
+                  <span className="block text-[13px] text-[#5b6577]">
+                    {e.allDay ? "All day" : `${fmtTimeInZone(e.start, timezone)}–${fmtTimeInZone(e.end, timezone)}`}
+                    {e.resource.isImported && e.resource.sourceLabel ? ` · ${e.resource.sourceLabel}` : ""}
+                    {e.resource.matterReference ? ` · ${e.resource.matterReference}` : ""}
+                    {!e.resource.isImported && e.resource.description ? ` · ${e.resource.description}` : ""}
+                  </span>
+                </button>
               </li>
             ))}
             {dayEvents.map((e) => {

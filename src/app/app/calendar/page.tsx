@@ -21,7 +21,7 @@ import { isApplicableDocketEntry } from "@/lib/services/docket";
 import { listActivities, activityWallSpan } from "@/lib/services/calendar";
 import { listLoggedEntriesForActivities } from "@/lib/services/billing";
 import { formatCalendarTitle, formatDayTitle, weekRangeFor, workWeekRangeFor } from "@/lib/calendar-title";
-import { wallDateStartToUtc } from "@/lib/timezone";
+import { anchorAllDayRangeToZone, wallDateStartToUtc } from "@/lib/timezone";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { PageHeader } from "@/components/ui/primitives";
 import CalendarClient, { type CalendarEventInput } from "./CalendarClient";
@@ -186,8 +186,12 @@ export default async function CalendarPage({
         where: {
           organizationId: ctx.user.organizationId,
           connection: { userId: ctx.user.id, status: "connected" },
-          startsAt: { lt: rangeEnd },
-          endsAt: { gt: rangeStart },
+          // Widened by 2 days: all-day imports are stored as UTC-midnight
+          // dates, so a holiday on the range's first/last wall date can
+          // sit outside the org-zone instant range. The anchored-overlap
+          // filter below trims precisely.
+          startsAt: { lt: new Date(rangeEnd.getTime() + 2 * 864e5) },
+          endsAt: { gt: new Date(rangeStart.getTime() - 2 * 864e5) },
           status: { not: "cancelled" },
           ...(matterFilter ? { matterId: matterFilter } : {}),
         },
@@ -203,6 +207,7 @@ export default async function CalendarPage({
             where: { id: { in: mappingMatterIds }, ...visibleMattersWhere(actor) }, select: { id: true },
           })).map((m) => m.id))
         : new Set<string>();
+      const providerLabel: Record<string, string> = { microsoft: "Outlook", google: "Google Calendar", zoom: "Zoom", caldav: "CalDAV", ics: "ICS calendar feed" };
       importedEvents = mappings
         // Internal-origin mappings are our own exports — the activity
         // itself already renders; showing the mapping would duplicate it.
@@ -210,12 +215,17 @@ export default async function CalendarPage({
         .map((m): CalendarEventInput => {
           const busyBlock = m.connection.syncMode === "availability_only" || (m.connection.busyOnlyPrivate && m.visibility !== "default");
           const matterVisible = !busyBlock && m.matterId ? visibleMappingMatterIds.has(m.matterId) : false;
+          // All-day imports are date-only, stored as UTC midnight —
+          // anchor to org-zone midnight or Toronto renders Christmas
+          // Day on Dec 24 (UAT defect 1). Timed imports are instants
+          // and pass through untouched.
+          const anchored = m.allDay ? anchorAllDayRangeToZone(m.startsAt, m.endsAt, timezone) : null;
           return {
             id: `connect-${m.id}`,
             baseId: m.id,
             title: busyBlock ? "Busy" : m.title,
-            start: m.startsAt.toISOString(),
-            end: m.endsAt.toISOString(),
+            start: (anchored?.start ?? m.startsAt).toISOString(),
+            end: (anchored?.end ?? m.endsAt).toISOString(),
             allDay: m.allDay,
             category: "meeting",
             status: "scheduled",
@@ -228,8 +238,11 @@ export default async function CalendarPage({
             recurrenceRule: busyBlock ? null : m.recurrenceRule,
             readOnly: true,
             isImported: true,
+            sourceLabel: providerLabel[m.connection.provider] ?? m.connection.provider,
           };
-        });
+        })
+        // Precise overlap after anchoring (query window was widened).
+        .filter((e) => new Date(e.start) < rangeEnd && new Date(e.end) > rangeStart);
     } catch {
       importedEvents = [];
     }
@@ -324,6 +337,11 @@ export default async function CalendarPage({
             {activities.length} scheduled {activities.length === 1 ? "activity" : "activities"} ·{" "}
             {entries.length} {entries.length === 1 ? "deadline" : "deadlines"} · {courtEvents.length} court{" "}
             {courtEvents.length === 1 ? "event" : "events"}
+            {connectEnabled && (
+              <>
+                {" "}· {importedEvents.length} imported {importedEvents.length === 1 ? "event" : "events"}
+              </>
+            )}
           </>
         }
       />
