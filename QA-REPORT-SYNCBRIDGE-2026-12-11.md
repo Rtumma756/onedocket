@@ -302,3 +302,89 @@ exceptions in D-13).
    full E2E + regression green against a real database.
 4. User phone test (390 px drawer, connect/sync/disconnect) as final gate.
    Beta label stays until MS/Google/Zoom live rounds pass.
+
+---
+
+# Re-QA — fix round `f3b5d1e` (2026-12-11, independent)
+
+**Scope:** commit `f3b5d1e` on `securcase-connect` vs defects D-1…D-16 above.
+No code fixed by QA. Diff + shipped code inspected (host sync, all connect
+routes, drawer, calendar page, SSRF, OAuth, SDK client, docs, sample,
+migration); pure logic exercised via the test suites. DB-backed routes still
+cannot execute locally (no Postgres on this VM), so route behaviour is
+inspection + unit evidence, as in the original round.
+
+## Evidence
+
+| Check | Result |
+|---|---|
+| `npx vitest run tests/calendar-connect tests/connect-host.test.ts tests/connect-sync.test.ts` | **106/106 passed** (6 files; was 88). New: `connect-sync` 10 (export planning, job dead-letter, webhook planning), `connect-host` 12 (env/flag/cron/modes/SSRF/scopes) |
+| Live ICS | **Passed live again**: 433 events from the public Canadian-holidays feed in ~3.0 s |
+| `npx tsc --noEmit` (app) + sample tsconfig | **Clean, exit 0** both |
+| `npx prisma validate` | Schema valid. New migration `20261211190000` is additive (per-calendar `syncCursor`, job `dedupeKey` unique) with rollback; **not applied to any hosted DB** (builder states this; QA did not apply it) |
+| `next build`, full `npm test`, browser/phone UAT | Not run (build not in re-QA scope; full suite needs local Postgres; no live browser/Preview). MS/Google/Zoom/CalDAV still **not live-tested** — simulated only |
+
+## Per-defect verdicts
+
+| # | Verdict | Evidence / residual |
+|---|---|---|
+| D-1 Webhook unauth fan-out | **FIXED** | Route loads only subscriptions named by the delivery; `planWebhookDelivery` (unit-tested) checks MS clientState / Google channel token against the matching subscription's stored hash, Zoom HMAC + replay window attributed by host account; unauthenticated/unmatched queues nothing (400/401/202, zero jobs); dedup via job `dedupeKey`; subscriptions created/renewed in `ensureWebhookSubscription` during sync, removed on disconnect. Residuals (non-blocking): subscription covers the primary calendar only (other selected calendars rely on poll/reconcile); dedup key is a body hash, so a byte-identical legitimate repeat delivery is deduped forever (reconcile covers); webhook jobs drain on the daily cron or manual Sync now — honestly stated in doc 07 §6, but doc 04 §4 still claims inline/opportunistic processing (see D-13). `webhookError` is returned in sync results but never shown in the drawer. |
+| D-2 Cron unauth + retry | **FIXED** (residual noted) | `cronAuthorized`: unset `CRON_SECRET` refuses everything, constant-time bearer check (unit-tested). Cron executes the due job's own row via `syncConnection({jobId})`; attempts increment once per run, `jobFailureState` backoff → `dead_letter` at maxAttempts (unit-tested); reconcile enqueue deduped per 6 h bucket. Residual: a job left `running` by a crash/function timeout is never reclaimed (cron only picks `queued`/`failed`; no lease expiry despite doc 04 claiming it) — that connection then relies on the next reconcile bucket/manual sync. |
+| D-3 OAuth env mismatch | **FIXED** | Single documented `CALENDAR_CONNECT_*` set in host + core + docs; legacy bare names accepted as aliases in both `providerConfigured` and the core credential resolver (unit-tested); `CALENDAR_CONNECT_ORIGIN` canonical with `BASE_URL` alias; Google scopes now `calendar.events` + `calendar.readonly` (full `auth/calendar` dropped), Zoom granular scopes (unit-tested). |
+| D-4 Pull-only host sync | **PARTIALLY FIXED** | Two-way is now real host logic (documented why not core `SyncEngine`): own activities exported to the selected writable calendar, confidentiality-stripped ("SecurCase appointment", never matter details on auto-export), origin-tagged, fingerprint-deduped, `protectedRecord` + `internalEventId` populated for court/filing/docket-linked activities, ethical-wall recheck before export, per-calendar cursors, full-pull reconcile deletions, recurring expansion, parked-change Confirm/Reject UI in the drawer, internal-origin mappings filtered from calendar rendering (no duplicates). Export planning unit-tested. Residuals: no field-merge conflict resolution — external edit moves internal time, simultaneous edits overwrite (now honestly documented, doc 07 §18); Google incremental pulls keep recurring masters unexpanded (`singleEvents:false` with syncToken) until the next full reconcile; export delete planning treats "not in this run's activity list" as deleted, so activities past the 500-row cap, moved outside the −30/+180 window, or on a previously-selected export calendar can have their external copy deleted/orphaned; an externally deleted exported event is not recreated until its fingerprint changes (reconcile only candidates external-origin mappings). |
+| D-5 Protected guard bypass | **PARTIALLY FIXED — still open** | Bypass closed: protected PATCH allows only confirm/reject alone (direct edits/matter change → 400, confirm with nothing parked → 409, non-protected confirm → 409), clearing uses `Prisma.DbNull`, confirm moves the internal `CalendarActivity` in a transaction. **But the mapping fingerprint is never advanced on confirm or reject**, so the next sync sees the same fingerprint mismatch and re-parks the same change — Confirm/Reject does not settle it (safe direction: never silently applied, but the lawyer is asked repeatedly). Confirming a parked *deletion* cancels only the mapping, not the internal activity, and the next export resurrects the external copy. Fix: record the accepted/rejected external fingerprint (and cancel/resurrect semantics for deletions) — needs a DB-backed test. |
+| D-6 Fake success UI | **FIXED** | Sync route returns 502 + per-connection `ok:false` on any failure; ICS/CalDAV connect and reconnect return 502 on initial-sync failure (row kept for retry); OAuth callback redirects with an explicit first-sync-failed message; drawer treats non-2xx as error, `router.refresh()` after every action, toolbar shows "Sync may be stale" past 24 h, disconnect copy now matches behaviour (imports stop showing). Residual: a bad ICS URL / CalDAV password cannot be edited — Reconnect re-syncs the stored bad credentials and re-connecting the same feed 409s, so recovery is disconnect + start over. |
+| D-7 Zoom mode escape | **FIXED** | `allowedSyncModes`/`modeAllowed` enforced at connect (coerce), connection PATCH (400), drawer select (availability-only only), events POST (400 conferencing-only) and events PATCH/DELETE write-block; host sync skips Zoom entirely. Unit-tested. |
+| D-8 Events PATCH/DELETE gates | **FIXED** (residual noted) | `writeBlock` covers ICS, Zoom, import-only, availability-only on both PATCH and DELETE; PATCH passes through `externalSafeEvent` like POST; protected mappings refuse matter re-association (protected branch returns first). Residual: PATCHing an imported event flips mapping `origin` to `internal` with no internal activity, so it vanishes from the calendar page (internal-origin filter) until the next import flips it back — and its stored title is then overwritten by the generic external title. |
+| D-9 Ethical-wall staleness | **FIXED** | Calendar page and events API recheck `visibleMattersWhere` at read time; busy blocks strip matter id/reference/title, meeting URL, recurrence, and parked-change detail (`{parked:true}` only); export skips activities whose matter is no longer visible. Minor: events API/availability still include mappings of disconnected connections (own-user only; calendar page correctly requires `connected`). |
+| D-10 Org-wide job leakage | **FIXED** | `sync/status` and `health` scope jobs through the user's own connections (`connection: {userId, organizationId}`); connections remain own-only. |
+| D-11 SSRF + unbounded fetch | **PARTIALLY FIXED** | `safeCalendarFetch`: manual redirects with every hop re-validated, 20 s timeout, 10 MB streaming size cap (unit-tested incl. redirect-to-metadata refusal); CalDAV hrefs must be https and same-host (or discovery-redirect host) before credentials follow (unit-tested); host sync passes the −30/+180 window and `expandRecurring:true` to every adapter. Residuals: DNS rebinding (public name → private IP) still not closed — documented in code; CalDAV Basic-auth headers are forwarded across a redirect to a different public host; Google incremental recurring masters (see D-4). |
+| D-12 Account identity | **PARTIALLY FIXED** | OAuth callback fetches userinfo (Graph `/me`, Google userinfo, Zoom `/users/me`, best-effort with timeout), stores `accountEmail`/`providerAccountId`/`displayName` and granted `scopes` via `scopesList`; same provider account reconnects onto its existing row; ICS/CalDAV duplicate guard (409); drawer offers "Add another" instead of hiding Connect; ICS/CalDAV show unconfigured until the encryption key exists (unit-tested). Residuals: the ICS duplicate key stores the **full feed URL in plaintext** in `providerAccountId` — secret-token feed URLs now sit unencrypted in the DB (not exposed via `publicConnection`, but at-rest/backups); if identity fetch fails, `providerAccountId` is null and OAuth duplicates are again possible; CalDAV shows the username as `accountEmail`. |
+| D-13 Docs vs code | **PARTIALLY FIXED** | Redirect/webhook URIs now the real `/api/calendar-connect/oauth/callback` everywhere; `<CalendarConnect/>` named honestly (no published package), no per-org opt-in claim, shipped `two_way` default stated, CalDAV labelled not live-tested (docs 03/07/08), conflict policy rewritten to match host behaviour. Residual: doc 04 §4–5 still describes unimplemented machinery as design fact — opportunistic outbox drain on API requests with `SKIP LOCKED`, inline webhook processing, lease-expiry job reclaim, daily health-snapshot row, admin DLQ UI with Retry/Discard, backoff "1 m → 6 h" (code: 30 s doubling, 1 h cap). Doc 07 §6 contradicts doc 04 on webhook latency; doc 07 is the true one. |
+| D-14 SDK/sample drift | **FIXED** (sample still stub-only, disclosed) | `CalendarConnectClient` payloads/shapes now match the routes field-for-field (`startsAt`/`endsAt`, email-string attendees, `connectionId` meetings, `busy`/`free`, sync-status shape, 502 results surfaced via `syncNow`); sample `syncbridge.d.ts` mirrors the real API and sample tsc is clean. The `@syncbridge/*` packages remain unpublished, so the sample still cannot run as shipped — honestly disclosed in its README. |
+| D-15 Drawer a11y | **FIXED** (inspection) | Escape-to-close, initial focus on Close, focus trap, focus return to pill; 44 px targets (close, select, summary, buttons); `load()` checks `res.ok` with an error + Try again instead of hanging on "Loading"; ICS URL/CalDAV password cleared from state after every attempt; controls disabled while a patch is in flight; `break-all` on account/error/pending titles. Not device-verified. |
+| D-16 Misc | **FIXED** | Flag values unified (`true|1|yes|on`, unit-tested) across core/host/page; imported-event click copy no longer says "court event"; `webcal://` upgraded to https in the guard; meetings response `id` mapped from `meetingId`; flag-off subtitle gated on the flag; circular re-export and the helpers shim removed. |
+
+**Tally: 11 fixed (D-2/D-6/D-8 with noted residuals), 5 partially fixed
+(D-4, D-5, D-11, D-12, D-13), 0 untouched.** Every High defect's original exploit/gap is closed
+except D-5's settle-semantics, which fails safe (re-asks, never silently
+applies).
+
+## Remaining blockers
+
+1. **D-5 re-park loop** (fingerprint not advanced on confirm/reject;
+   confirmed deletion resurrects on export) — fix + DB-backed test before
+   protected two-way sync is relied on.
+2. **Migrations not on hosted DB:** both `20261211170000` and
+   `20261211190000` must be applied and verified against the deployed code
+   (pre-handover gate). Flag-on Preview without them fail-softs the calendar
+   page but connect routes will error.
+3. **No live provider rounds:** MS/Google/Zoom need app registrations +
+   credentials (doc 08); CalDAV needs an account round; webhooks/OAuth
+   callback unexercised live. Beta/"Soon" labelling must stay.
+4. **Secrets/env:** encryption key, `CRON_SECRET`, `CALENDAR_CONNECT_ORIGIN`
+   in Vercel env (vault route), provider credentials when registered.
+5. **DB-backed E2E + regression** against a real database (auth/tenant
+   isolation, sync persistence, protected confirm, cron drain) — still
+   inspection-only.
+6. **User phone test** (390 px drawer, connect/sync/disconnect, parked-change
+   confirm) as final gate; user approval for production.
+7. Smaller, fix-or-accept: ICS secret URL plaintext in `providerAccountId`
+   (store a hash), stuck `running` jobs, doc 04 §4–5 overclaims, bad-credential
+   edit path, export-delete window/500-cap edge.
+
+## Release recommendation (re-QA)
+
+**SHIP TO PREVIEW — yes.** The fix round closes the unauthenticated
+webhook/cron triggers, the env mismatch, fake-success reporting, and the
+mode/confidentiality/ethical-wall gaps, and two-way sync is now genuinely
+wired with protected parking. A flag-off Preview is safe today; a flag-on
+Preview is reasonable once both migrations are applied to the Preview DB and
+the encryption key + `CRON_SECRET` are set, with ICS as the only live-proven
+provider and MS/Google/Zoom/CalDAV labelled not-live.
+
+**Production — NOT yet.** Blockers 1–6 above: D-5 settle fix, hosted
+migrations verified, credentials + live rounds per provider, DB-backed E2E,
+phone test, and explicit user approval. Nothing in this round regressed the
+original Passed list by inspection; the one new at-rest concern is the
+plaintext ICS URL (blocker 7).
