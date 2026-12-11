@@ -153,6 +153,25 @@ export function publicConnection(c: {
 export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export const randomToken = (bytes = 32) => randomBytes(bytes).toString("base64url");
 
+/** Duplicate-guard identity stored in providerAccountId (QA D-12).
+ *  ICS feed URLs routinely carry secret tokens, so only their sha256
+ *  hash is stored — the URL itself lives solely in the encrypted
+ *  credentials. CalDAV's server|username key contains no secret
+ *  (the password is never part of it) and is stored as-is. */
+export function providerAccountKey(provider: string, rawKey: string): string {
+  return provider === "ics" ? `sha256:${sha256(rawKey)}` : rawKey;
+}
+/** Does a stored providerAccountId identify this raw key? Also
+ *  matches a legacy plaintext ICS URL stored before hashing, so the
+ *  duplicate guard still fires (and the caller can scrub the row). */
+export function providerAccountKeyMatches(
+  provider: string, stored: string | null, rawKey: string,
+): boolean {
+  if (!stored) return false;
+  return stored === providerAccountKey(provider, rawKey) ||
+    (provider === "ics" && stored === rawKey);
+}
+
 /** Constant-time bearer check. Unset secret = refuse (QA D-2): the cron
  *  endpoint must never be triggerable unauthenticated. */
 export function cronAuthorized(

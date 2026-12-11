@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { apiError, auditConnect, externalSafeEvent, requireConnectActor } from "@/lib/connect-host";
-import { decryptJson } from "@/lib/connect-sync";
+import { decryptJson, planProtectedSettle, type PendingProtectedChange } from "@/lib/connect-sync";
 import { getAdapter, type ProviderId } from "@/lib/calendar-connect";
 export const dynamic = "force-dynamic";
 
@@ -54,40 +54,35 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       if (!m.pendingExternalChange) {
         return apiError(409, "no_pending_change", "There is no parked external change to confirm for this protected record.");
       }
-      if (body.data.rejectProtectedChange) {
-        await db.connectEventMapping.update({
-          where: { id }, data: { pendingExternalChange: Prisma.DbNull },
-        });
-        await auditConnect(gate.actor, "connect.protected_change.reject", id, {});
-        return NextResponse.json({ ok: true, rejected: true });
-      }
-      const change = m.pendingExternalChange as { title?: string; startsAt?: string; endsAt?: string; status?: string; deleted?: boolean };
-      const startsAt = change.startsAt ? new Date(change.startsAt) : m.startsAt;
-      const endsAt = change.endsAt ? new Date(change.endsAt) : m.endsAt;
+      // Settle semantics (QA D-5): confirm/reject records the decided
+      // external fingerprint on the mapping (planProtectedSettle), so
+      // the next sync recognises that exact external state as decided
+      // instead of re-parking it. A confirmed deletion also cancels
+      // the internal activity, so export cannot resurrect the
+      // external copy; a rejected deletion cancels only the mapping,
+      // so export recreates the external copy.
+      const action = body.data.rejectProtectedChange ? "reject" : "confirm";
+      const plan = planProtectedSettle(m, m.pendingExternalChange as PendingProtectedChange, action);
       await db.$transaction(async (tx) => {
         await tx.connectEventMapping.update({
           where: { id },
-          data: {
-            // Internal-origin mappings keep the internal title; the
-            // external title is the generic stripped one.
-            title: m.origin === "internal" ? m.title : (change.title ?? m.title),
-            startsAt, endsAt,
-            status: change.deleted ? "cancelled" : (change.status ?? m.status),
-            pendingExternalChange: Prisma.DbNull,
-            lastSyncedAt: new Date(),
-          },
+          data: { ...plan.mapping, pendingExternalChange: Prisma.DbNull },
         });
-        // Lawyer-confirmed change also moves the internal record —
+        // Lawyer-confirmed change moves/cancels the internal record —
         // this is the re-confirmation Gate G3 requires.
-        if (m.internalEventId && !change.deleted) {
+        if (m.internalEventId && plan.activity) {
           await tx.calendarActivity.updateMany({
             where: { id: m.internalEventId, organizationId: gate.actor.organizationId },
-            data: { startsAt, endsAt },
+            data: plan.activity,
           });
         }
       });
-      await auditConnect(gate.actor, "connect.protected_change.confirm", id, {});
-      return NextResponse.json({ ok: true, confirmed: true });
+      await auditConnect(gate.actor, `connect.protected_change.${action}`, id, {
+        deletion: plan.deletion, settledFingerprintRecorded: Boolean(plan.settledFingerprint),
+      });
+      return NextResponse.json(action === "reject"
+        ? { ok: true, rejected: true }
+        : { ok: true, confirmed: true });
     }
     return apiError(403, "protected_record", "This is a protected court date or deadline. It can only change in SecurCase with lawyer re-confirmation.");
   }

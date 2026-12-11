@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   appOrigin, assertSafeCaldavHref, assertSafeExternalUrl, coerceSyncMode,
   connectEnabled, cronAuthorized, externalSafeEvent, guardProtectedChange,
-  isBusyBlock, isProtectedActivity, modeAllowed, providerConfigured,
-  safeCalendarFetch,
+  isBusyBlock, isProtectedActivity, modeAllowed, providerAccountKey,
+  providerAccountKeyMatches, providerConfigured, safeCalendarFetch, sha256,
 } from "@/lib/connect-host";
 import { oauthConfigFor } from "@/lib/calendar-connect";
 
@@ -123,5 +123,23 @@ describe("SyncBridge host guards", () => {
     expect(zoom).toContain("meeting:write:meeting");
     expect(zoom).not.toContain("meeting:write");
     expect(zoom).not.toContain("user:read");
+  });
+
+  it("ICS account key is a sha256 hash, never the feed URL (D-12 residual)", () => {
+    const url = "https://calendar.example.com/private/secret-token-123/basic.ics";
+    const key = providerAccountKey("ics", url);
+    expect(key).toBe(`sha256:${sha256(url)}`);
+    expect(key).not.toContain("secret-token-123");
+    expect(key).not.toContain("calendar.example.com");
+    // Duplicate guard still fires on the hash…
+    expect(providerAccountKeyMatches("ics", key, url)).toBe(true);
+    expect(providerAccountKeyMatches("ics", key, "https://calendar.example.com/other.ics")).toBe(false);
+    // …and on a legacy plaintext row stored before hashing.
+    expect(providerAccountKeyMatches("ics", url, url)).toBe(true);
+    expect(providerAccountKeyMatches("ics", null, url)).toBe(false);
+    // CalDAV key carries no secret and is stored as-is.
+    const caldav = "https://dav.example.com/|rakesh";
+    expect(providerAccountKey("caldav", caldav)).toBe(caldav);
+    expect(providerAccountKeyMatches("caldav", caldav, caldav)).toBe(true);
   });
 });

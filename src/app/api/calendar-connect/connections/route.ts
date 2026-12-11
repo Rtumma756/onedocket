@@ -3,7 +3,8 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import {
   apiError, appOrigin, assertSafeExternalUrl, auditConnect, coerceSyncMode,
-  oauthRedirectUri, providerConfigured, publicConnection, randomToken,
+  oauthRedirectUri, providerAccountKey, providerAccountKeyMatches,
+  providerConfigured, publicConnection, randomToken,
   requireConnectActor, sha256,
 } from "@/lib/connect-host";
 import { encryptJson, syncConnection } from "@/lib/connect-sync";
@@ -50,14 +51,26 @@ export async function POST(req: Request) {
           };
       // Duplicate guard (QA D-12): same feed/server+account already
       // connected for this user -> point at the existing connection
-      // instead of silently creating a second copy.
-      const accountKey = provider === "ics" ? credentials.icsUrl : `${credentials.serverUrl}|${credentials.username}`;
+      // instead of silently creating a second copy. The ICS feed URL
+      // itself is never stored in providerAccountId (it can carry a
+      // secret token) — only its sha256 hash; the URL lives in the
+      // encrypted credentials.
+      const rawAccountKey = provider === "ics"
+        ? (credentials as { icsUrl: string }).icsUrl
+        : `${(credentials as { serverUrl: string }).serverUrl}|${(credentials as { username: string }).username}`;
+      const accountKey = providerAccountKey(provider, rawAccountKey);
       const existing = await db.calendarConnection.findMany({
         where: { organizationId: actor.organizationId, userId: actor.userId, provider, status: { not: "disconnected" } },
         select: { id: true, providerAccountId: true },
       });
-      const dupe = existing.find((c) => c.providerAccountId === accountKey);
+      const dupe = existing.find((c) => providerAccountKeyMatches(provider, c.providerAccountId, rawAccountKey));
       if (dupe) {
+        // Scrub a legacy plaintext ICS URL left by the pre-hash guard.
+        if (dupe.providerAccountId !== accountKey) {
+          await db.calendarConnection.update({
+            where: { id: dupe.id }, data: { providerAccountId: accountKey },
+          }).catch(() => undefined);
+        }
         return apiError(409, "already_connected", "This calendar is already connected. Use Sync now or Reconnect on the existing connection.");
       }
       const connection = await db.calendarConnection.create({

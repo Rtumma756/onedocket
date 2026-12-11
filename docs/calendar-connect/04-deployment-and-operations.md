@@ -66,20 +66,41 @@ flag is the instant rollback for the feature.
 
 ## 4. Worker / cron design on Hobby (the honest shape)
 
-There is **no always-on worker and no sub-daily cron on Hobby**. Design
-around it, don't pretend otherwise:
+There is **no always-on worker and no sub-daily cron on Hobby**, and the
+shipped code does not pretend otherwise: there is **no opportunistic
+outbox drain on API requests, no inline webhook processing, and no
+background continuation**. Exactly three things run a sync:
 
-| Trigger | Mechanism | Latency |
+| Trigger | Mechanism (as shipped) | Latency |
 |---|---|---|
-| User action (create event, Sync now) | Inline in the request + `after()`/background continuation within the 300 s function | Seconds |
-| Provider change (Graph/Google/Zoom) | Webhook → enqueue job → process inline in webhook handler (ack fast, work in continuation) | Seconds–minutes |
-| Outbox drain / retries | Opportunistic: every API request to Connect may claim a small batch of due jobs (bounded, `SKIP LOCKED`); plus daily cron sweep | Minutes typical; **worst case ~1 day if the app is idle and webhooks fail** |
-| Subscription renewal (Graph ~7 d, Google watch ~7 d), ICS/CalDAV poll, token-expiry scan, DLQ report | **Daily Vercel Cron** (one job, `0 7 * * *` UTC; fires within the hour) | Daily |
-| Reconciliation full delta sweep | Same daily cron, chunked per connection within 300 s; overflow continues next day / on next request | Daily |
+| User action (Connect, Reconnect, Sync now) | Sync runs inline in that request, on its own job row | Seconds |
+| Provider change (Graph/Google/Zoom) | Webhook handler validates the delivery and **only enqueues a job**, then acks. The job drains on the daily cron — or sooner only in effect, because a manual Sync now syncs the connection directly (the queued webhook job still runs on the next cron; sync is idempotent) | Up to ~1 day |
+| **Daily Vercel Cron** (`0 6 * * *` UTC in `vercel.json`; fires within the hour) | One pass: reclaim stuck `running` jobs (below), execute up to 20 due `queued`/`failed` jobs on their own rows, then enqueue one deduped reconcile job per connection not synced in 6 h (max 20; those run on the *next* cron pass or a manual Sync now) | Daily |
 
-Rules: every job is idempotent and resumable; a 300 s timeout mid-batch loses
-nothing (jobs re-claim after lease expiry). Cron endpoint requires
-`Authorization: Bearer $CRON_SECRET`. Do not add a second cron expression
+Consequences, stated plainly:
+
+- Worst case is ~1 day of staleness for webhook/poll-driven changes on an
+  idle app; Sync now is the manual override (doc 07 §6 says the same).
+- ICS/CalDAV have no webhooks; they poll only via the daily reconcile
+  enqueue above or Sync now. There is no separate token-expiry scan or
+  DLQ report job.
+- Webhook subscription create/renew happens **during a sync**
+  (`ensureWebhookSubscription`, best-effort, primary calendar only), not
+  on a cron schedule — a connection that never syncs never renews.
+- Job claiming is a plain status update on the job row (no
+  `SKIP LOCKED` batch claim). A cron run and a manual Sync now can
+  overlap on the same connection; the sync steps are idempotent
+  (fingerprint dedup, upserts), so the overlap wastes work rather than
+  corrupting state.
+- A job left `running` by a crash or the 300 s function cap is reclaimed
+  by the next cron pass once its claim is older than the 15-minute lease
+  (`JOB_LEASE_MS`): back to `failed` due immediately (retried in that
+  same drain), or `dead_letter` if its attempts are already exhausted.
+  The crashed attempt was counted when the job was claimed, so reclaim
+  does not increment attempts.
+
+Cron endpoint requires `Authorization: Bearer $CRON_SECRET`; unset
+`CRON_SECRET` refuses every call. Do not add a second cron expression
 more frequent than daily — it fails deployment on Hobby. If sub-hour
 guaranteed sync ever becomes a hard requirement, that is a **paid-infra
 decision for the owner** (Pro cron or an external free scheduler pinging an
@@ -88,32 +109,40 @@ dependency with their own terms; not adopted silently).
 
 ## 5. Monitoring & health
 
-- `GET /health` (doc 02 §10): feature flag, per-provider
-  `not_configured|ok|degraded`, DLQ depth, oldest pending outbox age,
-  connections in `reauth_required`. Suitable for an external uptime ping.
-- Structured logs (no event titles, no tokens, no emails beyond hashed ids):
-  job outcomes, provider status codes, 429s with `Retry-After`, webhook
-  validation failures. Hobby log retention is ~1 hour — anything that must
-  persist goes to the DB audit/health tables, not logs.
-- Daily cron writes a health snapshot row; admin UI shows connection health,
-  last sync, subscription expiry countdown, DLQ count.
-- Alerting on Hobby = what we build: health snapshot + admin banner +
-  (optionally) email via existing mail path when DLQ > 0 or a subscription
-  renewal fails twice. No paid observability.
+What actually exists (no health-snapshot table, no admin health UI, no
+alerting):
+
+- `GET /health` (signed-in, own connections only): `enabled`, each own
+  connection's `status`/`health`/`lastSyncedAt`/`lastError`, and own-job
+  counts `{queued, deadLetter}`. It is not an unauthenticated uptime
+  ping and carries no per-provider status or oldest-pending age.
+- The Connect drawer shows per-connection health, last-synced time, and
+  a "Sync may be stale" warning past 24 h. That is the whole UI surface;
+  there is no admin DLQ view and no subscription-expiry countdown.
+- Durable diagnostics live in DB rows, not logs: connection
+  `health`/`lastError`/`lastSyncedAt`, job `status`/`attempts`/
+  `lastError`/`result`, and audit events for connect/disconnect and
+  protected-change confirm/reject. The code emits no structured
+  application logs of its own; Hobby runtime log retention is ~1 hour.
+- Alerting: none built. A failing connection surfaces only when the user
+  opens the drawer or calls `/health`.
 
 ## 6. Dead-letter handling
 
-- Outbox/webhook-delivery jobs: max 8 attempts, exponential backoff
-  (1 m → 2 m → 4 m … capped 6 h) + jitter, honouring provider `Retry-After`.
-- After max attempts → `dead` state with last error preserved; connection
-  health flag set; admin UI lists DLQ entries with **Retry** / **Discard**
-  (discard requires reason, audited). Protected-deadline export failures are
-  escalated in UI immediately (the deadline itself is safe in SecurCase; only
-  its external copy is stale — say exactly that).
-- `reauth_required` is not DLQ: jobs park without burning attempts until the
-  user reconnects, then drain in order.
-- Poison-message guard: a job failing validation (not provider) dead-letters
-  on first attempt — retrying a malformed payload forever helps no one.
+- Sync jobs: max 8 attempts (per-row `maxAttempts`), exponential backoff
+  30 s doubling, capped at 1 h, plus ≤5 s jitter. Provider `Retry-After`
+  is **not** honoured — the same backoff applies to every failure.
+- After max attempts the job row goes to `dead_letter` with `lastError`
+  preserved and the connection marked `error`/`failing` (or `revoked` on
+  an auth-looking error). There is **no admin DLQ UI and no Retry/Discard
+  action**: recovery is the user pressing Sync now or Reconnect (which
+  runs a fresh sync on a new job row); the dead-letter row stays in the
+  DB for inspection via `/health` counts.
+- Auth failure is not parked: a revoked/expired token burns attempts on
+  the same backoff until dead-letter or the user reconnects. There is no
+  `reauth_required` job state.
+- No poison-message guard: a malformed payload retries on the same
+  schedule as a provider outage until it dead-letters.
 
 ## 7. Environments
 
@@ -121,14 +150,17 @@ dependency with their own terms; not adopted silently).
 |---|---|---|
 | Local | localhost redirect URIs registered (doc 03); Zoom needs its own dev app (single redirect URL) | ICS live-proven; CalDAV needs a live account round |
 | Preview | Same provider apps **only if** a stable Preview domain is registered as redirect; otherwise OAuth connect testing happens on local/prod host and Preview tests UI + CalDAV/ICS + mocks (labelled) | Never point Preview at production DB |
-| Production | Production redirect URIs; flag on per-org opt-in | Beta label until live rounds pass |
+| Production | Production redirect URIs; master flag on (no per-org opt-in exists) | Beta label until live rounds pass |
 
 ## 8. Runbook snippets
 
-- **"Connections suddenly failing"** → check `/health`, then provider secret
-  expiry (Microsoft ≤24 mo), then `reauth_required` count (mass expiry =
-  secret/key problem, not users).
-- **"Sync stale"** → oldest pending outbox age + subscription expiry in
-  health; force `POST /connections/{id}/sync`; check DLQ.
+- **"Connections suddenly failing"** → check `/health` (own connections'
+  `health`/`lastError`, queued/dead-letter counts), then provider secret
+  expiry (Microsoft ≤24 mo); many connections `revoked` at once = secret/key
+  problem, not users.
+- **"Sync stale"** → check `lastSyncedAt` in the drawer or `/health`;
+  force `POST /api/calendar-connect/sync` (Sync now); a non-zero
+  `deadLetter` count means jobs exhausted retries — Sync now/Reconnect is
+  the recovery, there is no DLQ retry UI.
 - **"Turn it off now"** → `CALENDAR_CONNECT_ENABLED=false` + redeploy (or
   env-only change + redeploy per Vercel semantics); data retained.

@@ -1,7 +1,9 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  activityToExternalEvent, jobFailureState, planInternalExport,
+  activityToExternalEvent, externalChangeSettled, jobFailureState,
+  JOB_LEASE_MS, planExternalDeletion, planInternalExport,
+  planProtectedSettle, planStuckJobReclaim,
   planWebhookDelivery, reconcileDedupeKey, reconcileDeletionCandidates,
   syncWindow, type ExportActivity,
 } from "@/lib/connect-sync";
@@ -69,6 +71,151 @@ describe("job retry / dead-letter (D-2)", () => {
     const c = reconcileDedupeKey("c1", new Date("2026-12-11T06:01:00Z"));
     expect(a).toBe(b);
     expect(c).not.toBe(a);
+  });
+});
+
+describe("protected settle semantics (D-5)", () => {
+  // Protected internal-origin mapping for the court activity above,
+  // as export left it: fingerprint of the stripped external form.
+  const a = activity();
+  const internalFp = fingerprintEvent(activityToExternalEvent(a, "conn-1"));
+  const mapping = {
+    title: a.title, startsAt: a.startsAt, endsAt: a.endsAt, status: "confirmed",
+    origin: "internal", fingerprint: internalFp, internalEventId: "act-1",
+  };
+  // External copy moved +2h; parked change carries its fingerprint.
+  const movedStarts = "2026-12-15T17:00:00.000Z", movedEnds = "2026-12-15T18:00:00.000Z";
+  const externalFp = "fp-external-moved";
+  const parkedMove = {
+    title: "SecurCase appointment", startsAt: movedStarts, endsAt: movedEnds,
+    status: "confirmed", deleted: false, fingerprint: externalFp,
+  };
+  const exportMapping = (over: Record<string, unknown> = {}) => ({
+    id: "m1", internalEventId: "act-1", externalEventId: "ext-1",
+    fingerprint: internalFp, status: "confirmed", ...over,
+  });
+
+  it("confirm change: activity moves, fingerprint advances, next sync does not re-park", () => {
+    const plan = planProtectedSettle(mapping, parkedMove, "confirm");
+    expect(plan.activity).toEqual({ startsAt: new Date(movedStarts), endsAt: new Date(movedEnds) });
+    expect(plan.mapping.fingerprint).toBe(externalFp);
+    expect(plan.mapping.title).toBe(a.title); // internal title kept
+    expect(plan.settledFingerprint).toBe(externalFp);
+    // Next import of the same external state is settled, not parked.
+    expect(externalChangeSettled(
+      { fingerprint: plan.mapping.fingerprint, status: plan.mapping.status, protectedRecord: true },
+      externalFp, "confirmed",
+    )).toBe(true);
+    // A *different* later external change still parks.
+    expect(externalChangeSettled(
+      { fingerprint: plan.mapping.fingerprint, status: plan.mapping.status, protectedRecord: true },
+      "fp-someone-moved-it-again", "confirmed",
+    )).toBe(false);
+  });
+
+  it("reject change: internal untouched, fingerprint advances, export reverts external", () => {
+    const plan = planProtectedSettle(mapping, parkedMove, "reject");
+    expect(plan.activity).toBeNull();
+    expect(plan.mapping.startsAt).toEqual(a.startsAt);
+    expect(plan.mapping.status).toBe("confirmed");
+    expect(plan.mapping.fingerprint).toBe(externalFp);
+    // Next import of the rejected state does not re-park…
+    expect(externalChangeSettled(
+      { fingerprint: plan.mapping.fingerprint, status: plan.mapping.status, protectedRecord: true },
+      externalFp, "confirmed",
+    )).toBe(true);
+    // …and export plans an update pushing the internal state back out.
+    const actions = planInternalExport([a], [exportMapping({ fingerprint: plan.mapping.fingerprint })], "conn-1");
+    expect(actions.map((x) => x.type)).toEqual(["update"]);
+  });
+
+  it("reject settles even when external status differs from mapping status", () => {
+    const parkedTentative = { ...parkedMove, status: "tentative", fingerprint: "fp-tentative" };
+    const plan = planProtectedSettle(mapping, parkedTentative, "reject");
+    expect(externalChangeSettled(
+      { fingerprint: plan.mapping.fingerprint, status: plan.mapping.status, protectedRecord: true },
+      "fp-tentative", "tentative",
+    )).toBe(true);
+    // Non-protected mappings keep the strict status check.
+    expect(externalChangeSettled(
+      { fingerprint: "fp-tentative", status: "confirmed", protectedRecord: false },
+      "fp-tentative", "tentative",
+    )).toBe(false);
+  });
+
+  it("confirm deletion: activity + mapping cancelled, export does not resurrect", () => {
+    const plan = planProtectedSettle(mapping, { deleted: true, status: "cancelled" }, "confirm");
+    expect(plan.activity).toEqual({ status: "cancelled" });
+    expect(plan.mapping.status).toBe("cancelled");
+    expect(plan.deletion).toBe(true);
+    // Tombstone/reconcile on the next sync: settled, never re-parked.
+    expect(planExternalDeletion({ status: plan.mapping.status, protectedRecord: true })).toBe("skip");
+    expect(externalChangeSettled(
+      { fingerprint: plan.mapping.fingerprint, status: "cancelled", protectedRecord: true },
+      "fp-anything", "cancelled",
+    )).toBe(true);
+    // Export: cancelled activity absent from the scheduled list…
+    expect(planInternalExport([], [exportMapping({ status: "cancelled" })], "conn-1")).toEqual([]);
+    // …and even if a cancelled activity row is passed in, no create/update.
+    expect(planInternalExport(
+      [activity({ status: "cancelled" })], [exportMapping({ status: "cancelled" })], "conn-1",
+    )).toEqual([]);
+    expect(planInternalExport([activity({ status: "cancelled" })], [], "conn-1")).toEqual([]);
+  });
+
+  it("reject deletion: activity stays, mapping cancelled, export recreates external copy", () => {
+    const plan = planProtectedSettle(mapping, { deleted: true, status: "cancelled" }, "reject");
+    expect(plan.activity).toBeNull();
+    expect(plan.mapping.status).toBe("cancelled");
+    // No re-park from tombstone/reconcile…
+    expect(planExternalDeletion({ status: plan.mapping.status, protectedRecord: true })).toBe("skip");
+    // …and export plans an update (404 -> recreate) for the still-
+    // scheduled activity against the cancelled mapping.
+    const actions = planInternalExport([a], [exportMapping({ status: plan.mapping.status })], "conn-1");
+    expect(actions.map((x) => x.type)).toEqual(["update"]);
+  });
+
+  it("external deletion planning: protected parks, plain cancels, cancelled skips", () => {
+    expect(planExternalDeletion({ status: "confirmed", protectedRecord: true })).toBe("park");
+    expect(planExternalDeletion({ status: "confirmed", protectedRecord: false })).toBe("cancel");
+    expect(planExternalDeletion({ status: "cancelled", protectedRecord: true })).toBe("skip");
+    expect(planExternalDeletion({ status: "cancelled", protectedRecord: false })).toBe("skip");
+  });
+
+  it("legacy parked change without fingerprint: confirm still moves, deletion still cancels", () => {
+    const legacy = { startsAt: movedStarts, endsAt: movedEnds, status: "confirmed", deleted: false };
+    const plan = planProtectedSettle(mapping, legacy, "confirm");
+    expect(plan.settledFingerprint).toBeNull();
+    expect(plan.activity).toEqual({ startsAt: new Date(movedStarts), endsAt: new Date(movedEnds) });
+    // Export then resets the fingerprint from the moved activity.
+    const moved = activity({ startsAt: new Date(movedStarts), endsAt: new Date(movedEnds) });
+    expect(planInternalExport([moved], [exportMapping()], "conn-1")[0].type).toBe("update");
+  });
+});
+
+describe("stuck running job reclaim (D-2 residual)", () => {
+  const now = new Date("2026-12-11T12:00:00Z");
+  const job = (over: Record<string, unknown> = {}) => ({
+    status: "running", lockedAt: new Date(now.getTime() - JOB_LEASE_MS - 1000),
+    attempts: 2, maxAttempts: 8, ...over,
+  });
+
+  it("running past the lease is reclaimed due immediately", () => {
+    expect(planStuckJobReclaim(job(), now)).toMatchObject({ status: "failed", runAfter: now });
+  });
+  it("running within the lease, or not running, is left alone", () => {
+    expect(planStuckJobReclaim(job({ lockedAt: new Date(now.getTime() - 60_000) }), now)).toBeNull();
+    expect(planStuckJobReclaim(job({ status: "queued" }), now)).toBeNull();
+    expect(planStuckJobReclaim(job({ status: "succeeded" }), now)).toBeNull();
+  });
+  it("attempts exhausted dead-letters instead of retrying forever", () => {
+    expect(planStuckJobReclaim(job({ attempts: 8 }), now)?.status).toBe("dead_letter");
+  });
+  it("missing lockedAt falls back to updatedAt", () => {
+    expect(planStuckJobReclaim(
+      job({ lockedAt: null, updatedAt: new Date(now.getTime() - JOB_LEASE_MS - 1) }), now,
+    )?.status).toBe("failed");
+    expect(planStuckJobReclaim(job({ lockedAt: null }), now)).toBeNull();
   });
 });
 

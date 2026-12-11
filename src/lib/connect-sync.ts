@@ -17,8 +17,11 @@
 //   reconcile deletions on full pulls; per-calendar cursors.
 // Durable jobs: the job row that triggered the run is reused, attempts
 // increment once per run, failures back off and dead-letter at
-// maxAttempts (QA D-2). Protected records: external changes/deletes
-// are parked in pendingExternalChange, never applied (Gate G3).
+// maxAttempts (QA D-2); stuck `running` jobs are reclaimed by the
+// cron after their lease. Protected records: external changes/deletes
+// are parked in pendingExternalChange, never applied (Gate G3), and
+// confirm/reject settles them by advancing the mapping fingerprint
+// to the decided external state so they never re-park (QA D-5).
 import { Prisma } from "@prisma/client";
 import { getDb } from "./db";
 import {
@@ -67,6 +70,31 @@ export function jobFailureState(
   const dead = attempts >= maxAttempts;
   const backoffMs = Math.min(60 * 60 * 1000, 30_000 * 2 ** Math.max(0, attempts - 1)) + jitterMs;
   return { status: dead ? "dead_letter" : "failed", runAfter: new Date(now.getTime() + backoffMs) };
+}
+
+/** Lease on a `running` job (QA D-2 residual). A sync runs inside one
+ *  function invocation capped at 300 s, so a job still `running`
+ *  15 minutes after it was claimed was abandoned by a crash/timeout
+ *  and is safe to reclaim — it can never still be executing. */
+export const JOB_LEASE_MS = 15 * 60_000;
+
+/** Reclaim plan for a stuck `running` job, or null if it is not stuck.
+ *  The crashed attempt was already counted when the job was claimed,
+ *  so reclaiming does not increment attempts: the job goes back to
+ *  `failed` due immediately (the cron drain then retries it in the
+ *  same run), or to `dead_letter` once attempts are exhausted. */
+export function planStuckJobReclaim(
+  job: { status: string; lockedAt: Date | null; updatedAt?: Date; attempts: number; maxAttempts: number },
+  now = new Date(), leaseMs = JOB_LEASE_MS,
+): { status: "failed" | "dead_letter"; runAfter: Date; lastError: string } | null {
+  if (job.status !== "running") return null;
+  const claimedAt = job.lockedAt ?? job.updatedAt;
+  if (!claimedAt || now.getTime() - claimedAt.getTime() < leaseMs) return null;
+  return {
+    status: job.attempts >= job.maxAttempts ? "dead_letter" : "failed",
+    runAfter: now,
+    lastError: "Sync job was left running past its lease (crash or timeout) and was reclaimed.",
+  };
 }
 
 // ---- Export planning (pure, tested) ----------------------------------------
@@ -124,6 +152,16 @@ export function planInternalExport(
   const seen = new Set<string>();
   for (const activity of activities) {
     seen.add(activity.id);
+    // A cancelled internal activity is never (re-)exported (QA D-5:
+    // a lawyer-confirmed external deletion cancels the activity, and
+    // export must not resurrect its external copy). The export query
+    // already filters to scheduled activities; this keeps the
+    // planning correct even if a cancelled row is passed in.
+    if (activity.status === "cancelled") {
+      const mapping = byInternal.get(activity.id);
+      if (mapping && mapping.status !== "cancelled") actions.push({ type: "delete", mapping });
+      continue;
+    }
     const event = activityToExternalEvent(activity, connectionId);
     const fingerprint = fingerprintEvent(event);
     const mapping = byInternal.get(activity.id);
@@ -138,6 +176,138 @@ export function planInternalExport(
     }
   }
   return actions;
+}
+
+// ---- Protected-record settle semantics (pure, tested; QA D-5) --------------
+//
+// Parking alone does not settle a protected change: if confirm/reject
+// only clears pendingExternalChange, the next sync sees the same
+// external fingerprint mismatch and re-parks the same change forever.
+// Settling therefore ADVANCES the mapping fingerprint to the parked
+// external fingerprint (recorded in the parked change at park time),
+// so the next import recognises that exact external state as already
+// decided (externalChangeSettled) and does not re-park it. Export
+// then reconciles the external copy with the decision on the same
+// sync run (import runs before export):
+//   confirm change   -> internal activity moves; export re-pushes the
+//                       confidentiality-stripped form if it differs.
+//   reject change    -> internal activity untouched; export sees the
+//                       settled fingerprint != activity fingerprint
+//                       and pushes the internal state back out,
+//                       reverting the rejected external edit.
+//   confirm deletion -> internal activity AND mapping cancelled;
+//                       export never resurrects the external copy
+//                       (cancelled activities are not exported, and
+//                       a cancelled mapping plans no delete/create).
+//   reject deletion  -> internal activity stays scheduled, mapping
+//                       cancelled; tombstone/reconcile skip cancelled
+//                       mappings (no re-park) and export plans an
+//                       update for the cancelled mapping, recreating
+//                       the external copy (update 404 -> create).
+// A deletion parked from a tombstone/reconcile has no external event
+// and therefore no fingerprint; the cancelled mapping status is the
+// settle record there. Parked changes from before fingerprints were
+// recorded settle the same way, except a legacy rejected *change*
+// may re-park once (now with its fingerprint) before settling.
+
+export interface PendingProtectedChange {
+  title?: string; startsAt?: string; endsAt?: string;
+  status?: string; deleted?: boolean;
+  /** Fingerprint of the external event as parked (absent for
+   *  tombstone/reconcile deletions and legacy parked changes). */
+  fingerprint?: string;
+}
+
+export interface ProtectedSettlePlan {
+  mapping: {
+    title: string; startsAt: Date; endsAt: Date; status: string;
+    fingerprint: string; lastSyncedAt: Date;
+  };
+  /** Internal activity change, or null to leave it untouched. */
+  activity: { startsAt: Date; endsAt: Date } | { status: "cancelled" } | null;
+  /** External fingerprint recorded as decided, null when the parked
+   *  change carried none (tombstone deletion / legacy park). */
+  settledFingerprint: string | null;
+  deletion: boolean;
+}
+
+export function planProtectedSettle(
+  mapping: {
+    title: string; startsAt: Date; endsAt: Date; status: string;
+    origin: string; fingerprint: string; internalEventId: string | null;
+  },
+  pending: PendingProtectedChange,
+  action: "confirm" | "reject",
+  now = new Date(),
+): ProtectedSettlePlan {
+  const deletion = Boolean(pending.deleted) || pending.status === "cancelled";
+  const settledFingerprint = pending.fingerprint ?? null;
+  const fingerprint = settledFingerprint ?? mapping.fingerprint;
+  const base = {
+    title: mapping.title, startsAt: mapping.startsAt, endsAt: mapping.endsAt,
+    status: mapping.status, fingerprint, lastSyncedAt: now,
+  };
+  if (action === "reject") {
+    // Keep the internal record exactly as-is. A rejected deletion
+    // cancels only the mapping (see header: stops re-parking and lets
+    // export recreate the external copy); a rejected change advances
+    // the fingerprint so import skips it and export reverts it.
+    return {
+      mapping: deletion ? { ...base, status: "cancelled" } : base,
+      activity: null, settledFingerprint, deletion,
+    };
+  }
+  if (deletion) {
+    // Confirmed deletion cancels the internal activity too — leaving
+    // it scheduled is what resurrected the external copy on export.
+    return {
+      mapping: { ...base, status: "cancelled" },
+      activity: mapping.internalEventId ? { status: "cancelled" } : null,
+      settledFingerprint, deletion,
+    };
+  }
+  const startsAt = pending.startsAt ? new Date(pending.startsAt) : mapping.startsAt;
+  const endsAt = pending.endsAt ? new Date(pending.endsAt) : mapping.endsAt;
+  return {
+    mapping: {
+      ...base,
+      // Internal-origin mappings keep the internal title; the
+      // external title is the generic confidentiality-stripped one.
+      title: mapping.origin === "internal" ? mapping.title : (pending.title ?? mapping.title),
+      startsAt, endsAt, status: pending.status ?? mapping.status,
+    },
+    activity: mapping.internalEventId ? { startsAt, endsAt } : null,
+    settledFingerprint, deletion,
+  };
+}
+
+/** Is this incoming external event a state the lawyer already
+ *  decided (or the mapping already reflects)? Settled states are
+ *  skipped on import — never re-parked, never re-applied. */
+export function externalChangeSettled(
+  existing: { fingerprint: string; status: string; protectedRecord: boolean },
+  fingerprint: string, status: string,
+): boolean {
+  // Confirmed/rejected deletion: both sides cancelled settles it even
+  // when the parked deletion carried no fingerprint to advance to.
+  if (existing.status === "cancelled" && status === "cancelled") return true;
+  if (existing.fingerprint !== fingerprint) return false;
+  // The fingerprint already encodes the external status, so for a
+  // protected mapping a fingerprint match alone means "this exact
+  // external state was confirmed or rejected" even when the mapping
+  // status deliberately differs (rejected tentative/cancelled…).
+  return existing.status === status || existing.protectedRecord;
+}
+
+/** What an external deletion (tombstone or full-pull absence) means
+ *  for an existing mapping. Cancelled mappings are already settled
+ *  deletions — skipping them is what stops a confirmed/rejected
+ *  deletion from re-parking on every sync. */
+export function planExternalDeletion(
+  existing: { status: string; protectedRecord: boolean },
+): "skip" | "park" | "cancel" {
+  if (existing.status === "cancelled") return "skip";
+  return existing.protectedRecord ? "park" : "cancel";
 }
 
 /** Mappings absent from a full pull were deleted externally. */
@@ -482,13 +652,16 @@ export async function syncConnection(
           }) ?? (isOurs
             ? await db.connectEventMapping.findFirst({ where: { connectionId: connection.id, internalEventId: e.originTag!.internalId } })
             : null);
-          if (existing && existing.fingerprint === fingerprint && existing.status === e.status) {
+          if (existing && externalChangeSettled(existing, fingerprint, e.status)) {
             counts.skipped++;
             continue;
           }
           const change = {
             title: e.title, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(),
             status: e.status, deleted: e.status === "cancelled",
+            // Recorded so confirm/reject can advance the mapping
+            // fingerprint to this exact external state (QA D-5).
+            fingerprint,
           };
           if (existing?.protectedRecord) {
             const guard = guardProtectedChange(existing, change);
@@ -552,8 +725,8 @@ export async function syncConnection(
           const existing = await db.connectEventMapping.findUnique({
             where: { connectionId_externalEventId: { connectionId: connection.id, externalEventId: externalId } },
           });
-          if (!existing || existing.status === "cancelled") continue;
-          if (existing.protectedRecord) {
+          if (!existing || planExternalDeletion(existing) === "skip") continue;
+          if (planExternalDeletion(existing) === "park") {
             const guard = guardProtectedChange(existing, { deleted: true, status: "cancelled" });
             await db.connectEventMapping.update({
               where: { id: existing.id },
@@ -573,7 +746,7 @@ export async function syncConnection(
             where: { connectionId: connection.id, calendarId: cal.id },
           });
           for (const m of reconcileDeletionCandidates(mappings, seen, window)) {
-            if (m.protectedRecord) {
+            if (planExternalDeletion(m) === "park") {
               const guard = guardProtectedChange(m, { deleted: true, status: "cancelled" });
               await db.connectEventMapping.update({
                 where: { id: m.id }, data: { pendingExternalChange: guard.pendingExternalChange as object },
