@@ -63,7 +63,7 @@ export default async function AppHome() {
 
   return (
     <div>
-      <PageHeader title={<>Welcome back, {user.name.split(" ")[0]}.</>}
+      <PageHeader title={<>Welcome back, {user.name}.</>}
         subtitle={<>Signed in as {user.email} · {user.roles.join(", ")} · MFA{" "}
             {user.mfaEnabled ? "on" : "off — set it up"}</>}
         actions={<>{/* Finding #5 (Phase 4c fix round): the "+ New matter" button

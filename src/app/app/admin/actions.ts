@@ -20,7 +20,7 @@ export async function revokeRoleAction(_prev: ActionState, fd: FormData): Promis
     const actor = await getActor();
     await revokeRoleGuarded(db(), actor, { userId: formStr(fd, "userId"), roleId: formStr(fd, "roleId") });
     revalidatePath("/app/admin");
-    return { ok: true, message: "Role removed." };
+    return { ok: true, message: "Role revoked." };
   } catch (e) { return toActionState(e); }
 }
 
