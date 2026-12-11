@@ -25,6 +25,7 @@ import { wallDateStartToUtc } from "@/lib/timezone";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { PageHeader } from "@/components/ui/primitives";
 import CalendarClient, { type CalendarEventInput } from "./CalendarClient";
+import { CalendarConnect } from "@/components/calendar-connect/CalendarConnect";
 import type { View } from "react-big-calendar";
 
 export const dynamic = "force-dynamic";
@@ -156,7 +157,73 @@ export default async function CalendarPage({
     );
   };
 
+  // SecurCase Connect: imported external appointments for THIS user
+  // (own connections only — never another user's, never cross-tenant).
+  // Private/confidential imports render as busy blocks when configured.
+  // Fail-soft: before the Connect migration is applied on a database,
+  // the calendar must keep working exactly as before.
+  const connectEnabled = process.env.CALENDAR_CONNECT_ENABLED === "true";
+  let importedEvents: CalendarEventInput[] = [];
+  let syncBridgeStatus = { connectedProviders: [] as string[], lastSyncedAt: null as string | null, hasError: false };
+  if (connectEnabled) {
+    try {
+      const conns = await db.calendarConnection.findMany({
+        where: { organizationId: ctx.user.organizationId, userId: ctx.user.id, status: { in: ["connected", "error", "revoked"] } },
+        select: { provider: true, status: true, lastSyncedAt: true, health: true },
+      });
+      const label: Record<string, string> = { microsoft: "Outlook", google: "Google", zoom: "Zoom", caldav: "CalDAV", ics: "ICS" };
+      syncBridgeStatus = {
+        connectedProviders: [...new Set(conns.filter((c) => c.status === "connected").map((c) => label[c.provider] ?? c.provider))],
+        lastSyncedAt: conns.reduce<string | null>((acc, c) => (c.lastSyncedAt && (!acc || c.lastSyncedAt.toISOString() > acc) ? c.lastSyncedAt.toISOString() : acc), null),
+        hasError: conns.some((c) => c.status !== "connected" || c.health === "failing"),
+      };
+    } catch { /* pre-migration: toolbar shows not connected */ }
+  }
+  if (connectEnabled) {
+    try {
+      const mappings = await db.connectEventMapping.findMany({
+        where: {
+          organizationId: ctx.user.organizationId,
+          connection: { userId: ctx.user.id, status: "connected" },
+          startsAt: { lt: rangeEnd },
+          endsAt: { gt: rangeStart },
+          status: { not: "cancelled" },
+          ...(matterFilter ? { matterId: matterFilter } : {}),
+        },
+        include: { connection: { select: { provider: true, busyOnlyPrivate: true, syncMode: true } }, matter: { select: { reference: true, title: true } } },
+        orderBy: { startsAt: "asc" },
+        take: 500,
+      });
+      importedEvents = mappings
+        .filter((m) => m.connection.syncMode !== "export_only")
+        .map((m): CalendarEventInput => {
+          const busyBlock = m.connection.syncMode === "availability_only" || (m.connection.busyOnlyPrivate && m.visibility !== "default");
+          return {
+            id: `connect-${m.id}`,
+            baseId: m.id,
+            title: busyBlock ? "Busy" : m.title,
+            start: m.startsAt.toISOString(),
+            end: m.endsAt.toISOString(),
+            allDay: m.allDay,
+            category: "meeting",
+            status: "scheduled",
+            matterId: m.matterId,
+            matterReference: m.matter?.reference ?? null,
+            matterTitle: m.matter?.title ?? null,
+            assigneeId: ctx.user.id,
+            assigneeName: null,
+            description: busyBlock ? null : `Imported from ${m.connection.provider}${m.meetingUrl ? ` · ${m.meetingUrl}` : ""}`,
+            recurrenceRule: m.recurrenceRule,
+            readOnly: true,
+          };
+        });
+    } catch {
+      importedEvents = [];
+    }
+  }
+
   const events: CalendarEventInput[] = [
+    ...importedEvents,
     ...activities.map((a): CalendarEventInput => {
       const logged = loggedFor(a.id, a.startsAt, a.endsAt, a.allDay);
       return {
@@ -239,6 +306,7 @@ export default async function CalendarPage({
         title="Calendar"
         subtitle={
           <>
+            <span className="block text-[15px] text-[#5b6577]">Your schedule, all in one place.</span>
             <span className="block text-[17px] font-semibold text-[#1a2233]">{dateTitle}</span>
             {activities.length} scheduled {activities.length === 1 ? "activity" : "activities"} ·{" "}
             {entries.length} {entries.length === 1 ? "deadline" : "deadlines"} · {courtEvents.length} court{" "}
@@ -246,6 +314,11 @@ export default async function CalendarPage({
           </>
         }
       />
+      {connectEnabled && (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <CalendarConnect status={syncBridgeStatus} />
+        </div>
+      )}
       <CalendarClient
         events={events}
         matters={matters}

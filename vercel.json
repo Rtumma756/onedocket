@@ -1,0 +1,3 @@
+{
+  "crons": [{ "path": "/api/calendar-connect/cron", "schedule": "0 6 * * *" }]
+}
