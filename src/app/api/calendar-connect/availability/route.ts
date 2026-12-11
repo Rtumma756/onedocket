@@ -14,7 +14,7 @@ export async function POST(req: Request) {
   }
   const [external, activities] = await Promise.all([
     getDb().connectEventMapping.findMany({
-      where: { organizationId: gate.actor.organizationId, connection: { userId: gate.actor.userId }, status: { not: "cancelled" }, startsAt: { lt: end }, endsAt: { gt: start } },
+      where: { organizationId: gate.actor.organizationId, connection: { userId: gate.actor.userId, status: { not: "disconnected" } }, status: { not: "cancelled" }, startsAt: { lt: end }, endsAt: { gt: start } },
       select: { startsAt: true, endsAt: true },
     }),
     getDb().calendarActivity.findMany({

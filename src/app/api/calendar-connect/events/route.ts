@@ -19,7 +19,7 @@ export async function GET(req: Request) {
   const rows = await db.connectEventMapping.findMany({
     where: {
       organizationId: gate.actor.organizationId,
-      connection: { userId: gate.actor.userId },
+      connection: { userId: gate.actor.userId, status: { not: "disconnected" } },
       ...(connectionId ? { connectionId } : {}),
       startsAt: { lt: end }, endsAt: { gt: start },
     },
