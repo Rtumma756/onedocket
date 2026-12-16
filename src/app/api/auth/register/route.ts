@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { hashIp, registerClient, resolveFirmBySlug } from "@/lib/services/registration";
 import { ValidationError } from "@/lib/access";
+import { trustedClientIp } from "@/lib/client-ip";
 
 /** R3 — slug check for the registration form: GET ?slug=<slug> (or
  *  ?firm=) returns only { valid: boolean } — never a firm name, so an
@@ -36,7 +37,7 @@ const Body = z.object({
 
 export async function POST(req: NextRequest) {  const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Check the form and try again." }, { status: 400 });
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+  const ip = trustedClientIp(req.headers) ?? "unknown";
   try {
     const d = parsed.data;
     await registerClient(getDb(), {

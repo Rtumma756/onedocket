@@ -383,6 +383,80 @@ describe.skipIf(!TEST_DB)("phase1 export/hold — integration (real Postgres)", 
     expect(backup?.checksum).toBeTruthy();
   });
 
+  // QA MED-2 (probe P08): quarantined bytes (intake evil.txt EICAR +
+  // quarantined engagement letter from earlier tests) must not ride
+  // along in the default export; owner opt-in segregates+labels them.
+  it("export withholds quarantined bytes by default; owner opt-in segregates under quarantine/", async () => {
+    const pkg = await collectFirmExport(db!, owner());
+    // The only EICAR bytes in the default package are the document
+    // the owner RELEASED from quarantine earlier (now clean); the
+    // still-quarantined intake copy must be absent.
+    const eicarEntries = pkg.entries
+      .filter((e) => e.data.includes(Buffer.from(EICAR_TEST_STRING, "latin1")))
+      .map((e) => e.name);
+    expect(eicarEntries).toHaveLength(1);
+    expect(eicarEntries[0]).toMatch(/^files\/documents\/.+\/v1-eicar\.txt$/);
+    expect(pkg.manifest.quarantined.included).toBe(false);
+    expect(pkg.manifest.quarantined.withheld.length).toBeGreaterThanOrEqual(2);
+    const withheldNames = pkg.manifest.quarantined.withheld.map((w) => w.name);
+    expect(withheldNames).toContain("evil.txt");
+    expect(withheldNames).toContain("letter.pdf");
+    for (const w of pkg.manifest.quarantined.withheld) {
+      expect(w.reason).toMatch(/Bytes withheld/);
+      expect(w.fileEntry).toBeNull();
+      expect(w.scanStatus).toBe("quarantined");
+    }
+    expect(pkg.manifest.counts.quarantinedWithheld).toBe(pkg.manifest.quarantined.withheld.length);
+    expect(pkg.manifest.counts.quarantinedIncluded).toBe(0);
+    expect(pkg.manifest.completeness).toMatch(/withheld/);
+    // No quarantined entry hides under files/; metadata marks withheld.
+    expect(pkg.entries.some((e) => e.name.includes("evil.txt"))).toBe(false);
+    const intakeJson = JSON.parse(
+      pkg.entries.find((e) => e.name === "intake_documents.json")!.data.toString("utf8"),
+    ) as { name: string; bytesWithheld: boolean; fileEntry: string | null; withheldReason?: string }[];
+    const evil = intakeJson.find((d) => d.name === "evil.txt")!;
+    expect(evil.bytesWithheld).toBe(true);
+    expect(evil.fileEntry).toBeNull();
+    expect(evil.withheldReason).toMatch(/Bytes withheld/);
+    // Package still verifies against its manifest.
+    expect(verifyExportPackage(pkg.zip).manifest.quarantined.withheld.length)
+      .toBe(pkg.manifest.quarantined.withheld.length);
+
+    // Explicit Firm Owner opt-in: segregated, labelled, warned.
+    const pkgQ = await collectFirmExport(db!, owner(), { includeQuarantined: true });
+    const eicarQ = pkgQ.entries
+      .filter((e) => e.data.includes(Buffer.from(EICAR_TEST_STRING, "latin1")))
+      .map((e) => e.name);
+    expect(eicarQ.some((n) => /^quarantine\/intake\/.+-QUARANTINED-evil\.txt$/.test(n))).toBe(true);
+    expect(pkgQ.manifest.quarantined.included).toBe(true);
+    expect(pkgQ.manifest.quarantined.withheld).toEqual([]);
+    expect(pkgQ.manifest.quarantined.includedEntries.length).toBeGreaterThanOrEqual(2);
+    for (const inc of pkgQ.manifest.quarantined.includedEntries) {
+      expect(inc.fileEntry).toMatch(/^quarantine\//);
+      expect(inc.fileEntry).toContain("QUARANTINED-");
+      expect(inc.reason).toMatch(/explicit Firm Owner opt-in/);
+    }
+    expect(pkgQ.entries.some((e) => e.name === "quarantine/QUARANTINE-WARNING.txt")).toBe(true);
+    expect(pkgQ.entries.some((e) => e.name.startsWith("files/") && e.name.includes("evil.txt"))).toBe(false);
+    expect(verifyExportPackage(pkgQ.zip).manifest.quarantined.included).toBe(true);
+
+    // Opt-in is owner-only and carries from request to download.
+    await expect(requestFirmExport(db!, lawyer(), { includeQuarantined: true }))
+      .rejects.toThrow(/Firm Owner/);
+    const { job } = await requestFirmExport(db!, owner(), { includeQuarantined: true });
+    const { zip, manifest } = await downloadFirmExport(db!, owner(), job.id);
+    expect(manifest.quarantined.included).toBe(true);
+    const downloaded = [...parseStoredZip(zip).entries()]
+      .filter(([, data]) => data.includes(Buffer.from(EICAR_TEST_STRING, "latin1")))
+      .map(([name]) => name);
+    expect(downloaded.some((n) => n.startsWith("quarantine/"))).toBe(true);
+    const audit = await db!.auditEvent.findFirst({
+      where: { organizationId: orgA, action: "export.download", entityId: job.id },
+      orderBy: { at: "desc" },
+    });
+    expect(JSON.stringify(audit!.after)).toContain('"includeQuarantined":true');
+  });
+
   it("restore drill into new synthetic org; tampered package refused", async () => {
     const pkg = await collectFirmExport(db!, owner());
     const before = await db!.matter.count({ where: { organizationId: orgA } });

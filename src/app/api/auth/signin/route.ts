@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { signIn, sessionCookie } from "@/lib/auth";
+import { trustedClientIp } from "@/lib/client-ip";
 
 const Body = z.object({ email: z.string().email(), password: z.string().min(1) });
 
@@ -13,7 +14,9 @@ export async function POST(req: NextRequest) {
   try {
     const result = await signIn(getDb(), parsed.data.email, parsed.data.password, {
       userAgent: req.headers.get("user-agent") ?? undefined,
-      ipAddress: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? undefined,
+      // Trusted IP only (x-real-ip / last x-forwarded-for entry):
+      // the first XFF entry is client-spoofable (QA MED-3).
+      ipAddress: trustedClientIp(req.headers),
     });
     if (!result.ok) {
       if (result.locked) {

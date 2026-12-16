@@ -155,6 +155,10 @@ export async function destroySession(db: PrismaClient, token: string): Promise<v
 // used to enumerate accounts. A successful sign-in clears the pair's
 // failure rows. The lockout is audited when the account exists (an
 // unknown email has no organisation to audit under).
+// The IP half of the key MUST come from trustedClientIp
+// (src/lib/client-ip.ts: x-real-ip, else the LAST x-forwarded-for
+// entry Vercel appended) — the first XFF entry is client-spoofable
+// and rotating it would reset the bucket (QA MED-3).
 export const LOGIN_MAX_FAILURES = 10;
 export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 
@@ -165,6 +169,27 @@ function loginAttemptKey(email: string, ipAddress?: string): { email: string; ip
   };
 }
 
+/** Shared sliding-window lockout over RegistrationAttempt failure rows. */
+async function lockoutSeconds(
+  db: PrismaClient,
+  key: { email: string; ipHash: string },
+  maxFailures: number,
+  windowMs: number,
+  now: Date,
+): Promise<number> {
+  const since = new Date(now.getTime() - windowMs);
+  const failures = await db.registrationAttempt.findMany({
+    where: { email: key.email, ipHash: key.ipHash, createdAt: { gte: since } },
+    orderBy: { createdAt: "asc" },
+    select: { createdAt: true },
+  });
+  if (failures.length < maxFailures) return 0;
+  // Locked until enough old failures leave the window: the failure
+  // that must expire is the (count - MAX + 1)-th oldest.
+  const mustExpire = failures[failures.length - maxFailures];
+  return Math.max(1, Math.ceil((mustExpire.createdAt.getTime() + windowMs - now.getTime()) / 1000));
+}
+
 /** Seconds until the email+IP pair may try again, or 0 if not locked. */
 export async function loginLockoutSeconds(
   db: PrismaClient,
@@ -172,18 +197,58 @@ export async function loginLockoutSeconds(
   ipAddress?: string,
   now: Date = new Date(),
 ): Promise<number> {
-  const key = loginAttemptKey(email.trim().toLowerCase(), ipAddress);
-  const since = new Date(now.getTime() - LOGIN_WINDOW_MS);
-  const failures = await db.registrationAttempt.findMany({
-    where: { email: key.email, ipHash: key.ipHash, createdAt: { gte: since } },
-    orderBy: { createdAt: "asc" },
-    select: { createdAt: true },
-  });
-  if (failures.length < LOGIN_MAX_FAILURES) return 0;
-  // Locked until enough old failures leave the window: the failure
-  // that must expire is the (count - MAX + 1)-th oldest.
-  const mustExpire = failures[failures.length - LOGIN_MAX_FAILURES];
-  return Math.max(1, Math.ceil((mustExpire.createdAt.getTime() + LOGIN_WINDOW_MS - now.getTime()) / 1000));
+  return lockoutSeconds(
+    db, loginAttemptKey(email.trim().toLowerCase(), ipAddress),
+    LOGIN_MAX_FAILURES, LOGIN_WINDOW_MS, now,
+  );
+}
+
+// TOTP verify rate limit (QA MED-3): 10 failed code attempts per
+// user+IP pair inside 15 minutes locks MFA verification for that pair
+// until the oldest failures age out — same DB-backed mechanism and
+// namespace pattern as the login lockout ("mfa:<userId>" /
+// sha256("mfa:<ip>")), so no schema change. Without this, a known
+// password left a 6-digit code (±1 step window) open to unlimited
+// online guessing. The lockout is audited (auth.mfa.locked) and the
+// refusal message says plainly that it is a wait, not a wrong code.
+// A successful verification clears the pair's failure rows. The IP
+// must come from trustedClientIp (see login note above).
+export const MFA_MAX_FAILURES = 10;
+export const MFA_WINDOW_MS = 15 * 60 * 1000;
+
+function mfaAttemptKey(userId: string, ipAddress?: string): { email: string; ipHash: string } {
+  return {
+    email: `mfa:${userId}`,
+    ipHash: createHash("sha256").update(`mfa:${ipAddress?.trim() || "unknown"}`).digest("hex"),
+  };
+}
+
+/** Seconds until the user+IP pair may verify MFA again, or 0. */
+export async function mfaLockoutSeconds(
+  db: PrismaClient,
+  userId: string,
+  ipAddress?: string,
+  now: Date = new Date(),
+): Promise<number> {
+  return lockoutSeconds(db, mfaAttemptKey(userId, ipAddress), MFA_MAX_FAILURES, MFA_WINDOW_MS, now);
+}
+
+async function recordMfaFailure(
+  db: PrismaClient,
+  user: User,
+  ipAddress: string | undefined,
+): Promise<void> {
+  await db.registrationAttempt.create({ data: mfaAttemptKey(user.id, ipAddress) });
+  if ((await mfaLockoutSeconds(db, user.id, ipAddress)) > 0) {
+    await writeAuditEvent(db, {
+      organizationId: user.organizationId,
+      actorId: null,
+      action: "auth.mfa.locked",
+      entityType: "User",
+      entityId: user.id,
+      after: { windowMinutes: MFA_WINDOW_MS / 60000, maxFailures: MFA_MAX_FAILURES },
+    }).catch(() => undefined);
+  }
 }
 
 async function recordLoginFailure(
@@ -325,16 +390,33 @@ export async function verifyMfa(
   db: PrismaClient,
   token: string,
   code: string,
-): Promise<{ ok: boolean; error?: string }> {
+  opts: { ipAddress?: string } = {},
+): Promise<{ ok: boolean; error?: string; locked?: boolean; retryAfterSeconds?: number }> {
   const ctx = await getSessionContext(db, token);
   if (!ctx) return { ok: false, error: "Your session expired. Sign in again." };
   const user = ctx.user;
-  const clean = code.replace(/[\s-]/g, "");
+  // Rate limit BEFORE checking the code: once locked, even the
+  // correct code is refused until the window clears (QA MED-3).
+  const retryAfterSeconds = await mfaLockoutSeconds(db, user.id, opts.ipAddress);
+  if (retryAfterSeconds > 0) {
+    const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+    return {
+      ok: false,
+      locked: true,
+      retryAfterSeconds,
+      error: `Too many incorrect codes. Wait ${minutes} minute${minutes === 1 ? "" : "s"} and try again.`,
+    };
+  }
+  const clearFailures = async () => {
+    const key = mfaAttemptKey(user.id, opts.ipAddress);
+    await db.registrationAttempt.deleteMany({ where: { email: key.email, ipHash: key.ipHash } });
+  };
   // Backup codes are single-use: try them after TOTP.
   if (user.mfaSecret) {
     try {
       if (verifyTotp(decryptSecret(user.mfaSecret), code)) {
         await db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date(), authMethod: "password_totp" } });
+        await clearFailures();
         return { ok: true };
       }
     } catch {
@@ -353,10 +435,11 @@ export async function verifyMfa(
         db.mfaBackupCode.update({ where: { id: row.id }, data: { usedAt: new Date() } }),
         db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date(), authMethod: "password_totp" } }),
       ]);
+      await clearFailures();
       return { ok: true };
     }
   }
-  void clean;
+  await recordMfaFailure(db, user, opts.ipAddress);
   return { ok: false, error: "That code did not match. Try again, or use a backup code." };
 }
 

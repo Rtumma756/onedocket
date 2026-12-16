@@ -6,6 +6,7 @@ import { hasPermission } from "@/lib/permissions";
 import {PageHeader,  Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { fmtDateLong, guardPage, orgTimezone } from "@/lib/access";
+import { escapeLikePattern } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +29,7 @@ async function ClientsPageContent({ searchParams }: { searchParams: Promise<{ q?
   const clients = await db.client.findMany({
     where: {
       organizationId: ctx.user.organizationId,
-      ...(q ? { name: { contains: q.trim(), mode: "insensitive" as const } } : {}),
+      ...(q ? { name: { contains: escapeLikePattern(q.trim()), mode: "insensitive" as const } } : {}),
     },
     include: { _count: { select: { matters: true, contacts: true } } },
     orderBy: { name: "asc" },

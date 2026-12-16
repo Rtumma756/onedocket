@@ -14,6 +14,12 @@ export interface ExportJobRow {
     generatedAt: string; counts: Record<string, number>;
     files: { path: string; sizeBytes: number; sha256: string }[];
     completeness: string; excludedSecrets: string[];
+    quarantined?: {
+      included: boolean;
+      withheld: { name: string; scanStatus: string; reason: string }[];
+      includedEntries: { name: string; scanStatus: string; fileEntry: string | null }[];
+      note: string;
+    };
   } | null;
 }
 export interface BackupRow {
@@ -35,6 +41,7 @@ export function ExportAdmin({ jobs, backups }: { jobs: ExportJobRow[]; backups: 
   const [notice, setNotice] = useState<ActionState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [openManifest, setOpenManifest] = useState<string | null>(null);
+  const [includeQuarantined, setIncludeQuarantined] = useState(false);
 
   async function run(key: string, fn: (fd: FormData) => Promise<ActionState>) {
     setBusy(key);
@@ -62,11 +69,28 @@ export function ExportAdmin({ jobs, backups }: { jobs: ExportJobRow[]; backups: 
           One ZIP: manifest with sha256 per file, JSON + CSV per entity (clients, matters, docket,
           tasks, documents, trust, invoices/payments, full audit log) and document bytes.
           Secrets (password/MFA/token/key hashes, webhook and calendar secrets, email payloads)
-          are never included. Packages over ~40 MB fail with split-export guidance (free-tier limit).
+          are never included. Quarantined file bytes are excluded by default and listed in the
+          manifest as withheld. Packages over ~40 MB fail with split-export guidance (free-tier limit).
           Download generates the package from live data; jobs expire after 7 days.
         </p>
+        <label className="mb-4 flex items-start gap-2 text-[13px] text-[#5b6577]">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={includeQuarantined}
+            onChange={(e) => setIncludeQuarantined(e.target.checked)}
+          />
+          <span>
+            Include quarantined files (Firm Owner opt-in). Their bytes are segregated under
+            quarantine/ with a warning file and labelled in the manifest — only do this for a
+            forensic copy, and do not open them without review.
+          </span>
+        </label>
         <div className="flex flex-wrap gap-2">
-          <Button disabled={busy === "export"} onClick={() => run("export", (fd) => requestExportAction({ ok: false }, fd))}>
+          <Button disabled={busy === "export"} onClick={() => run("export", (fd) => {
+            if (includeQuarantined) fd.set("includeQuarantined", "on");
+            return requestExportAction({ ok: false }, fd);
+          })}>
             Request firm export
           </Button>
           <Button variant="secondary" disabled={busy === "drill"} onClick={() => run("drill", (fd) => restoreDrillAction({ ok: false }, fd))}>
@@ -116,6 +140,16 @@ export function ExportAdmin({ jobs, backups }: { jobs: ExportJobRow[]; backups: 
                     </p>
                     <p className="mt-1"><strong>Completeness:</strong> {j.manifest.completeness}</p>
                     <p className="mt-1"><strong>Excluded secrets:</strong> {j.manifest.excludedSecrets.join(", ")}</p>
+                    {j.manifest.quarantined && (
+                      <p className="mt-1">
+                        <strong>Quarantined:</strong>{" "}
+                        {j.manifest.quarantined.included
+                          ? `${j.manifest.quarantined.includedEntries.length} file(s) included under quarantine/ by owner opt-in`
+                          : `${j.manifest.quarantined.withheld.length} file(s) withheld (bytes excluded)`}
+                        {j.manifest.quarantined.withheld.length > 0 &&
+                          ` — ${j.manifest.quarantined.withheld.map((w) => `${w.name} (${w.scanStatus})`).join(", ")}`}
+                      </p>
+                    )}
                     <ul className="mt-2 max-h-48 space-y-0.5 overflow-auto font-mono text-[12px]">
                       {j.manifest.files.map((f) => (
                         <li key={f.path} className="break-all">{f.path} · {f.sizeBytes} B · sha256 {f.sha256.slice(0, 16)}…</li>

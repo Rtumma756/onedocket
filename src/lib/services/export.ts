@@ -10,6 +10,15 @@
 // and email payloads are excluded by explicit field selection plus a
 // recursive scrub of audit JSON. The manifest lists what was excluded.
 //
+// Quarantined bytes (QA MED-2): document/intake versions whose scan
+// status blocks download (quarantined/error/pending/flagged) are
+// EXCLUDED from the package by default — metadata stays, bytes do
+// not, and the manifest lists every withheld entry with its reason.
+// A Firm Owner may explicitly opt in (includeQuarantined) for a
+// forensic copy; those bytes are segregated under quarantine/ with
+// a QUARANTINE-WARNING.txt and labelled in the manifest, never mixed
+// into files/ unmarked.
+//
 // Honest limits, labelled in UI/manifest: packages over ~40 MB fail
 // with split-export guidance (free-tier limit); the package is
 // generated when downloaded (the ExportJob records the request,
@@ -21,7 +30,7 @@
 import { createHash } from "node:crypto";
 import { writeAuditEvent } from "../audit";
 import { ValidationError, type Actor, type Db } from "../access";
-import { BASIC_SCREENING_LABEL } from "./scan";
+import { BASIC_SCREENING_LABEL, isDownloadBlockedScanStatus } from "./scan";
 import { holdMatches, parseHoldScope, requireFirmOwner } from "./holds";
 
 export const EXPORT_MAX_BYTES = 40 * 1024 * 1024; // ~40 MB free-tier guard
@@ -207,6 +216,21 @@ export async function paginateAudit<T extends { id: string }>(
 
 // ---------- Package collection ----------
 
+export interface QuarantinedExportEntry {
+  kind: "document_version" | "intake_document";
+  id: string;
+  documentId?: string;
+  version?: number;
+  name: string;
+  scanStatus: string;
+  scanDetail: string | null;
+  sizeBytes: number | null;
+  /** Why the bytes are not in files/ (withheld) or where they are
+   *  segregated (included by explicit owner opt-in). */
+  reason: string;
+  fileEntry: string | null;
+}
+
 export interface ExportManifest {
   formatVersion: 1;
   kind: "firm_export";
@@ -222,6 +246,15 @@ export interface ExportManifest {
   backupLabel: string;
   sizeLimitBytes: number;
   trustProductionPackage: { included: string[]; note: string };
+  /** QA MED-2: quarantined bytes are withheld by default and listed
+   *  here; `included` is true only on explicit Firm Owner opt-in, in
+   *  which case entries live under quarantine/, labelled. */
+  quarantined: {
+    included: boolean;
+    withheld: QuarantinedExportEntry[];
+    includedEntries: QuarantinedExportEntry[];
+    note: string;
+  };
 }
 
 export interface FirmExportPackage {
@@ -245,23 +278,35 @@ export class ExportTooLargeError extends ValidationError {
 }
 
 export async function collectFirmExport(
-  db: Db, actor: Actor, opts: { now?: Date; maxBytes?: number } = {},
+  db: Db, actor: Actor,
+  opts: { now?: Date; maxBytes?: number; includeQuarantined?: boolean } = {},
 ): Promise<FirmExportPackage> {
   requireFirmOwner(actor, "export firm data");
   const orgId = actor.organizationId;
   const now = opts.now ?? new Date();
   const maxBytes = opts.maxBytes ?? EXPORT_MAX_BYTES;
+  const includeQuarantined = opts.includeQuarantined === true;
+  const blockedStatuses = ["quarantined", "error", "pending", "flagged"];
 
   const org = await db.organization.findUnique({ where: { id: orgId } });
   if (!org) throw new ValidationError("Your firm record does not exist.");
 
-  // Size guard before loading bytes into memory.
+  // Size guard before loading bytes into memory. Withheld
+  // quarantined bytes do not count against the package limit.
   const [versionBytes, intakeBytes] = await Promise.all([
     db.documentVersion.aggregate({
-      where: { document: { matter: { organizationId: orgId } } }, _sum: { sizeBytes: true },
+      where: {
+        document: { matter: { organizationId: orgId } },
+        ...(includeQuarantined ? {} : { scanStatus: { notIn: blockedStatuses } }),
+      },
+      _sum: { sizeBytes: true },
     }),
     db.intakeDocument.aggregate({
-      where: { intakeRequest: { organizationId: orgId } }, _sum: { sizeBytes: true },
+      where: {
+        intakeRequest: { organizationId: orgId },
+        ...(includeQuarantined ? {} : { scanStatus: { notIn: blockedStatuses } }),
+      },
+      _sum: { sizeBytes: true },
     }),
   ]);
   const docBytes = (versionBytes._sum.sizeBytes ?? 0) + (intakeBytes._sum.sizeBytes ?? 0);
@@ -386,41 +431,129 @@ export async function collectFirmExport(
   addCsv("tasks.csv", tasks as unknown as Record<string, unknown>[],
     ["id", "matterId", "assigneeId", "title", "dueAt", "priority", "status"]);
 
+  // QA MED-2: quarantined/download-blocked bytes are withheld by
+  // default (metadata + manifest entry only, fileEntry null so a
+  // restore drill recreates the version without bytes and keeps its
+  // quarantined scan status). Explicit owner opt-in segregates them
+  // under quarantine/ with a warning file.
+  const quarantinedWithheld: QuarantinedExportEntry[] = [];
+  const quarantinedIncluded: QuarantinedExportEntry[] = [];
+  const withheldReason = (scanStatus: string) =>
+    `Bytes withheld: scan status "${scanStatus}" blocks download (${BASIC_SCREENING_LABEL}); ` +
+    "excluded from the export by default. A Firm Owner can release it from quarantine, " +
+    "or explicitly include quarantined files in a new export.";
+  const includedReason = (scanStatus: string) =>
+    `QUARANTINED bytes included by explicit Firm Owner opt-in; scan status "${scanStatus}" ` +
+    `(${BASIC_SCREENING_LABEL}). Segregated under quarantine/ — do not open without review.`;
+
   const documentRows = documents.map((d) => ({
     ...d,
     legalHoldStatus: holdNamesFor({ documentId: d.id, matterId: d.matterId, clientId: matterClient.get(d.matterId) }).length ? "held" : "none",
     activeLegalHolds: holdNamesFor({ documentId: d.id, matterId: d.matterId, clientId: matterClient.get(d.matterId) }),
-    versions: versions.filter((v) => v.documentId === d.id).map((v) => ({
-      id: v.id, version: v.version, sizeBytes: v.sizeBytes, mimeType: v.mimeType,
-      hash: v.hash, uploadedById: v.uploadedById, uploadedAt: v.uploadedAt,
-      scanStatus: v.scanStatus, scanDetail: v.scanDetail, scanProvider: v.scanProvider,
-      scannedAt: v.scannedAt, scanLabel: BASIC_SCREENING_LABEL,
-      fileEntry: v.content != null ? `files/documents/${d.id}/v${v.version}-${safeFileName(d.name)}` : null,
-    })),
+    versions: versions.filter((v) => v.documentId === d.id).map((v) => {
+      const blocked = v.content != null && isDownloadBlockedScanStatus(v.scanStatus);
+      const withheld = blocked && !includeQuarantined;
+      return {
+        id: v.id, version: v.version, sizeBytes: v.sizeBytes, mimeType: v.mimeType,
+        hash: v.hash, uploadedById: v.uploadedById, uploadedAt: v.uploadedAt,
+        scanStatus: v.scanStatus, scanDetail: v.scanDetail, scanProvider: v.scanProvider,
+        scannedAt: v.scannedAt, scanLabel: BASIC_SCREENING_LABEL,
+        bytesWithheld: withheld,
+        ...(withheld ? { withheldReason: withheldReason(v.scanStatus) } : {}),
+        ...(blocked && includeQuarantined ? { quarantinedIncluded: true } : {}),
+        fileEntry: v.content == null || withheld
+          ? null
+          : blocked
+            ? `quarantine/documents/${d.id}/v${v.version}-QUARANTINED-${safeFileName(d.name)}`
+            : `files/documents/${d.id}/v${v.version}-${safeFileName(d.name)}`,
+      };
+    }),
   }));
   addJson("documents.json", documentRows, "documents");
   counts.documentVersions = versions.length;
   for (const v of versions) {
     if (v.content == null) continue;
     const doc = docMeta.get(v.documentId);
+    const name = doc?.name ?? "document";
+    if (isDownloadBlockedScanStatus(v.scanStatus)) {
+      const entry: QuarantinedExportEntry = {
+        kind: "document_version", id: v.id, documentId: v.documentId, version: v.version,
+        name, scanStatus: v.scanStatus, scanDetail: v.scanDetail, sizeBytes: v.sizeBytes,
+        reason: includeQuarantined ? includedReason(v.scanStatus) : withheldReason(v.scanStatus),
+        fileEntry: includeQuarantined
+          ? `quarantine/documents/${v.documentId}/v${v.version}-QUARANTINED-${safeFileName(name)}`
+          : null,
+      };
+      if (includeQuarantined) {
+        quarantinedIncluded.push(entry);
+        entries.push({ name: entry.fileEntry!, data: Buffer.from(v.content) });
+      } else {
+        quarantinedWithheld.push(entry);
+      }
+      continue;
+    }
     entries.push({
-      name: `files/documents/${v.documentId}/v${v.version}-${safeFileName(doc?.name ?? "document")}`,
+      name: `files/documents/${v.documentId}/v${v.version}-${safeFileName(name)}`,
       data: Buffer.from(v.content),
     });
   }
 
-  const intakeRows = intakeDocs.map((d) => ({
-    id: d.id, intakeRequestId: d.intakeRequestId, name: d.name, mimeType: d.mimeType,
-    sizeBytes: d.sizeBytes, hash: d.hash, uploadedAt: d.uploadedAt,
-    scanStatus: d.scanStatus, scanDetail: d.scanDetail, scanProvider: d.scanProvider,
-    scannedAt: d.scannedAt, scanLabel: BASIC_SCREENING_LABEL,
-    intake: d.intakeRequest,
-    fileEntry: d.content != null ? `files/intake/${d.id}-${safeFileName(d.name)}` : null,
-  }));
+  const intakeRows = intakeDocs.map((d) => {
+    const blocked = d.content != null && isDownloadBlockedScanStatus(d.scanStatus);
+    const withheld = blocked && !includeQuarantined;
+    return {
+      id: d.id, intakeRequestId: d.intakeRequestId, name: d.name, mimeType: d.mimeType,
+      sizeBytes: d.sizeBytes, hash: d.hash, uploadedAt: d.uploadedAt,
+      scanStatus: d.scanStatus, scanDetail: d.scanDetail, scanProvider: d.scanProvider,
+      scannedAt: d.scannedAt, scanLabel: BASIC_SCREENING_LABEL,
+      intake: d.intakeRequest,
+      bytesWithheld: withheld,
+      ...(withheld ? { withheldReason: withheldReason(d.scanStatus) } : {}),
+      ...(blocked && includeQuarantined ? { quarantinedIncluded: true } : {}),
+      fileEntry: d.content == null || withheld
+        ? null
+        : blocked
+          ? `quarantine/intake/${d.id}-QUARANTINED-${safeFileName(d.name)}`
+          : `files/intake/${d.id}-${safeFileName(d.name)}`,
+    };
+  });
   addJson("intake_documents.json", intakeRows, "intakeDocuments");
   for (const d of intakeDocs) {
     if (d.content == null) continue;
+    if (isDownloadBlockedScanStatus(d.scanStatus)) {
+      const entry: QuarantinedExportEntry = {
+        kind: "intake_document", id: d.id, name: d.name,
+        scanStatus: d.scanStatus, scanDetail: d.scanDetail, sizeBytes: d.sizeBytes,
+        reason: includeQuarantined ? includedReason(d.scanStatus) : withheldReason(d.scanStatus),
+        fileEntry: includeQuarantined
+          ? `quarantine/intake/${d.id}-QUARANTINED-${safeFileName(d.name)}`
+          : null,
+      };
+      if (includeQuarantined) {
+        quarantinedIncluded.push(entry);
+        entries.push({ name: entry.fileEntry!, data: Buffer.from(d.content) });
+      } else {
+        quarantinedWithheld.push(entry);
+      }
+      continue;
+    }
     entries.push({ name: `files/intake/${d.id}-${safeFileName(d.name)}`, data: Buffer.from(d.content) });
+  }
+  counts.quarantinedWithheld = quarantinedWithheld.length;
+  counts.quarantinedIncluded = quarantinedIncluded.length;
+  if (quarantinedIncluded.length) {
+    entries.push({
+      name: "quarantine/QUARANTINE-WARNING.txt",
+      data: Buffer.from(
+        "WARNING — QUARANTINED FILES\n\n" +
+        "This folder contains files that upload screening quarantined " +
+        `(${BASIC_SCREENING_LABEL}). They were included only because a Firm Owner ` +
+        "explicitly opted in when requesting this export. Do not open them without " +
+        "review; they may be malicious or mislabelled. See manifest.json " +
+        "(quarantined.includedEntries) for the list and reasons.\n",
+        "utf8",
+      ),
+    });
   }
 
   addJson("trust_accounts.json", trustAccounts, "trustAccounts");
@@ -460,10 +593,27 @@ export async function collectFirmExport(
     files: entries.map((e) => ({ path: e.name, sizeBytes: e.data.length, sha256: sha256Hex(e.data) })),
     completeness:
       "Complete firm export for the entities listed in counts, generated from live data at generatedAt. " +
-      "Document bytes are included for every stored version. Not included: secrets (see excludedSecrets), " +
+      "Document bytes are included for every stored version EXCEPT quarantined/download-blocked " +
+      (quarantinedWithheld.length
+        ? `versions, whose bytes are withheld (${quarantinedWithheld.length} withheld — see quarantined.withheld). `
+        : quarantinedIncluded.length
+          ? `versions, which a Firm Owner explicitly opted to include segregated under quarantine/ ` +
+            `(${quarantinedIncluded.length} included — see quarantined.includedEntries and quarantine/QUARANTINE-WARNING.txt). `
+          : "versions (none were quarantined in this export). ") +
+      "Not included: secrets (see excludedSecrets), " +
       "sessions, API keys/webhook subscriptions, calendar connections, deadline-rule catalogue rows " +
       "(ruleVersion strings on docket entries are preserved), and email payloads. " +
       BACKUP_HONESTY_LABEL,
+    quarantined: {
+      included: includeQuarantined,
+      withheld: quarantinedWithheld,
+      includedEntries: quarantinedIncluded,
+      note: includeQuarantined
+        ? `Quarantined bytes were included by explicit Firm Owner opt-in, segregated under quarantine/ ` +
+          `with QUARANTINE-WARNING.txt (${BASIC_SCREENING_LABEL}).`
+        : `Quarantined/download-blocked bytes are excluded by default; metadata is in ` +
+          `documents.json/intake_documents.json with bytesWithheld and the reason (${BASIC_SCREENING_LABEL}).`,
+    },
     excludedSecrets: [...EXCLUDED_SECRETS],
     legalHolds: { active: activeHolds.length, released: holds.length - activeHolds.length },
     scanLabel: BASIC_SCREENING_LABEL,
@@ -513,28 +663,31 @@ export function verifyExportPackage(zip: Buffer): { manifest: ExportManifest; fi
 
 // ---------- ExportJob lifecycle ----------
 
-export async function requestFirmExport(db: Db, actor: Actor) {
+export async function requestFirmExport(
+  db: Db, actor: Actor, opts: { includeQuarantined?: boolean } = {},
+) {
   requireFirmOwner(actor, "export firm data");
+  const includeQuarantined = opts.includeQuarantined === true;
   const job = await db.exportJob.create({
     data: {
       organizationId: actor.organizationId, requestedById: actor.userId,
       kind: "firm_export", format: "zip", status: "running",
-      filters: {}, expiresAt: new Date(Date.now() + 7 * 86_400_000),
+      filters: { includeQuarantined }, expiresAt: new Date(Date.now() + 7 * 86_400_000),
     },
   });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
     action: "export.request", entityType: "ExportJob", entityId: job.id,
-    after: { kind: "firm_export", format: "zip", backupLabel: BACKUP_HONESTY_LABEL },
+    after: { kind: "firm_export", format: "zip", includeQuarantined, backupLabel: BACKUP_HONESTY_LABEL },
   });
   try {
-    const pkg = await collectFirmExport(db, actor);
+    const pkg = await collectFirmExport(db, actor, { includeQuarantined });
     const completed = await db.exportJob.update({
       where: { id: job.id },
       data: {
         status: "completed", sizeBytes: pkg.zip.length, rowCount: pkg.rowCount,
         resultRef: `sha256:${pkg.checksum}`,
-        filters: { manifest: pkg.manifest, generatedOnDownload: true } as unknown as object,
+        filters: { manifest: pkg.manifest, generatedOnDownload: true, includeQuarantined } as unknown as object,
         completedAt: new Date(),
       },
     });
@@ -553,7 +706,10 @@ export async function requestFirmExport(db: Db, actor: Actor) {
       action: "export.complete", entityType: "ExportJob", entityId: job.id,
       after: {
         sizeBytes: pkg.zip.length, rowCount: pkg.rowCount, checksum: pkg.checksum,
-        counts: pkg.manifest.counts, backupLabel: BACKUP_HONESTY_LABEL,
+        counts: pkg.manifest.counts, includeQuarantined,
+        quarantinedWithheld: pkg.manifest.quarantined.withheld.length,
+        quarantinedIncluded: pkg.manifest.quarantined.includedEntries.length,
+        backupLabel: BACKUP_HONESTY_LABEL,
       },
     });
     return { job: completed, manifest: pkg.manifest };
@@ -602,18 +758,27 @@ export async function downloadFirmExport(db: Db, actor: Actor, jobId: string) {
     await db.exportJob.update({ where: { id: job.id }, data: { status: "expired" } });
     throw new ValidationError("That export has expired — request a fresh one.");
   }
-  const pkg = await collectFirmExport(db, actor);
+  // The owner's quarantined opt-in is fixed at request time and
+  // carried on the job; download regenerates with the same choice.
+  const includeQuarantined =
+    ((job.filters ?? {}) as { includeQuarantined?: unknown }).includeQuarantined === true;
+  const pkg = await collectFirmExport(db, actor, { includeQuarantined });
   await db.exportJob.update({
     where: { id: job.id },
     data: {
       sizeBytes: pkg.zip.length, rowCount: pkg.rowCount, resultRef: `sha256:${pkg.checksum}`,
-      filters: { manifest: pkg.manifest, generatedOnDownload: true } as unknown as object,
+      filters: { manifest: pkg.manifest, generatedOnDownload: true, includeQuarantined } as unknown as object,
     },
   });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
     action: "export.download", entityType: "ExportJob", entityId: job.id,
-    after: { sizeBytes: pkg.zip.length, checksum: pkg.checksum, generatedAt: pkg.manifest.generatedAt },
+    after: {
+      sizeBytes: pkg.zip.length, checksum: pkg.checksum, generatedAt: pkg.manifest.generatedAt,
+      includeQuarantined,
+      quarantinedWithheld: pkg.manifest.quarantined.withheld.length,
+      quarantinedIncluded: pkg.manifest.quarantined.includedEntries.length,
+    },
   });
   return {
     zip: pkg.zip, manifest: pkg.manifest,

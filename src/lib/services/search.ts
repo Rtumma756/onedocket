@@ -18,6 +18,7 @@
 // strategy) are title-only for firm users and omitted entirely for
 // external roles — content never leaks through a snippet.
 import { visibleMattersWhere, type Actor, type Db } from "../access";
+import { escapeLikePattern } from "../utils";
 import { hasPermission } from "../permissions";
 import {
   actorCanSeeDocument, isExternalActor, isInternalClassification, matterAccessMap,
@@ -62,6 +63,8 @@ export interface GlobalSearchResults {
 const TEXT_SCAN_DOC_LIMIT = 200;
 const TEXT_DECODE_CAP = 200_000;
 
+export { escapeLikePattern } from "../utils";
+
 function isTextLike(mimeType: string | null | undefined): boolean {
   if (!mimeType) return false;
   return mimeType.startsWith("text/") || mimeType === "application/json";
@@ -86,7 +89,7 @@ export async function globalSearch(
   const limit = Math.min(Math.max(opts.limit ?? 20, 1), 50);
   const empty: GlobalSearchResults = { query: q, matters: [], clients: [], documents: [] };
   if (q.length < 2) return empty;
-  const contains = { contains: q, mode: "insensitive" as const };
+  const contains = { contains: escapeLikePattern(q), mode: "insensitive" as const };
 
   const matters = await db.matter.findMany({
     where: {

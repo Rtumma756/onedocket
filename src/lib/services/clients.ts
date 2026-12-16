@@ -7,6 +7,7 @@
 import type { Prisma } from "@prisma/client";
 import { writeAuditEvent } from "../audit";
 import { requireOrgPermission, ValidationError, type Actor, type Db } from "../access";
+import { escapeLikePattern } from "../utils";
 
 export const CONFLICT_STATUSES = ["not_run", "passed", "conflict", "pending"] as const;
 
@@ -93,7 +94,7 @@ export async function runConflictCheck(db: Db, actor: Actor, clientId: string): 
     const otherClients = await db.client.findMany({
       where: {
         organizationId: actor.organizationId, id: { not: client.id },
-        OR: tokens.map((t) => ({ name: { contains: t, mode: "insensitive" as Prisma.QueryMode } })),
+        OR: tokens.map((t) => ({ name: { contains: escapeLikePattern(t), mode: "insensitive" as Prisma.QueryMode } })),
       },
       take: 10,
     });
@@ -103,7 +104,7 @@ export async function runConflictCheck(db: Db, actor: Actor, clientId: string): 
     const contacts = await db.contact.findMany({
       where: {
         client: { organizationId: actor.organizationId, id: { not: client.id } },
-        OR: tokens.map((t) => ({ name: { contains: t, mode: "insensitive" as Prisma.QueryMode } })),
+        OR: tokens.map((t) => ({ name: { contains: escapeLikePattern(t), mode: "insensitive" as Prisma.QueryMode } })),
       },
       take: 10,
     });
@@ -117,7 +118,7 @@ export async function runConflictCheck(db: Db, actor: Actor, clientId: string): 
     const matters = await db.matter.findMany({
       where: {
         organizationId: actor.organizationId, clientId: { not: client.id },
-        AND: tokens.map((t) => ({ title: { contains: t, mode: "insensitive" as Prisma.QueryMode } })),
+        AND: tokens.map((t) => ({ title: { contains: escapeLikePattern(t), mode: "insensitive" as Prisma.QueryMode } })),
       },
       take: 10,
     });

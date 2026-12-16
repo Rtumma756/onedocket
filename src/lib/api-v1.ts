@@ -8,6 +8,7 @@ import {
   type ApiAuth, type ApiScope, assertScopeAccess,
 } from "./services/api-platform";
 import type { Db } from "./access";
+import { trustedClientIp } from "./client-ip";
 
 export function apiErrorResponse(e: unknown): NextResponse {
   if (e instanceof ApiError) {
@@ -51,7 +52,7 @@ export async function withApiKey(
       await logApiRequest(db, {
         organizationId: auth.organizationId, credentialId: auth.credentialId,
         method: req.method, path, statusCode: status,
-        ipAddress: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null,
+        ipAddress: trustedClientIp(req.headers) ?? null,
       });
     }
   }

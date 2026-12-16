@@ -9,6 +9,7 @@ import { writeAuditEvent } from "../audit";
 import { ValidationError, requireOrgPermission, type Actor, type Db } from "../access";
 import { assignRoleToUser, revokeRoleFromUser } from "../admin";
 import type { PrismaClient } from "@prisma/client";
+import { escapeLikePattern } from "../utils";
 
 const CANADIAN_PROVINCES = ["ON", "QC", "BC", "AB", "MB", "SK", "NS", "NB", "NL", "PE", "YT", "NT", "NU"] as const;
 
@@ -224,7 +225,7 @@ export async function listAuditEvents(db: Db, actor: Actor, filters: AuditFilter
     actorId?: string;
     at?: { gte?: Date; lte?: Date };
   } = { organizationId: actor.organizationId };
-  if (filters.action?.trim()) where.action = { contains: filters.action.trim(), mode: "insensitive" };
+  if (filters.action?.trim()) where.action = { contains: escapeLikePattern(filters.action.trim()), mode: "insensitive" };
   if (filters.entityType?.trim()) where.entityType = filters.entityType.trim();
   if (filters.actorId?.trim()) where.actorId = filters.actorId.trim();
   if (filters.from || filters.to) {

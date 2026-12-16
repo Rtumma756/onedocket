@@ -9,10 +9,13 @@ import { restoreDrillFromCurrentExport } from "@/lib/services/restore";
 
 const PATH = "/app/admin/export";
 
-export async function requestExportAction(_prev: ActionState, _fd: FormData): Promise<ActionState> {
+export async function requestExportAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
   try {
     const actor = await getActor();
-    const { job, manifest } = await requestFirmExport(db(), actor);
+    // Quarantined bytes are excluded by default (MED-2); only an
+    // explicit Firm Owner opt-in includes them, segregated+labelled.
+    const includeQuarantined = fd.get("includeQuarantined") === "on";
+    const { job, manifest } = await requestFirmExport(db(), actor, { includeQuarantined });
     revalidatePath(PATH);
     if (job.status !== "completed" || !manifest) {
       return { ok: false, error: job.error ?? "Export failed." };

@@ -590,28 +590,74 @@ export async function validateWebhookTarget(
 }
 
 /** Connect-time re-validation: a dns.lookup that only hands the socket
- *  an address passing the public-IP check, so a DNS change between
- *  registration and delivery is caught at connect time. */
+ *  addresses passing the public-IP check, so a DNS change between
+ *  registration and delivery (TTL-0 rebinding) is caught at connect
+ *  time. EVERY resolved address must be public (loopback only in the
+ *  test-env opt-in): a mixed public+private answer is rejected whole,
+ *  never filtered down to the public entry, so the socket can never be
+ *  handed — or fall back to — a private address.
+ *
+ *  Node's net layer calls lookup with `{ all: true }` (happy-eyeballs)
+ *  and expects the array callback form `[{ address, family }]`; the
+ *  single-address form is used when `all` is absent. Both are honoured
+ *  here, as is a requested `family` (4/6) filter. */
 export function createValidatingLookup(opts: { allowLoopback?: boolean; lookupFn?: DnsLookupFn } = {}): LookupFn {
   const allowLoopback = opts.allowLoopback === true;
   const lookupFn = opts.lookupFn ?? defaultLookup;
-  return ((hostname: string, _options: unknown, callback: (err: Error | null, address?: string, family?: number) => void): void => {
+  type LookupCallback = (
+    err: Error | null,
+    address?: string | { address: string; family: number }[],
+    family?: number,
+  ) => void;
+  return ((
+    hostname: string,
+    options: unknown,
+    callback?: LookupCallback,
+  ): void => {
+    // dns.lookup overload: (hostname, callback).
+    if (typeof options === "function") {
+      callback = options as LookupCallback;
+      options = undefined;
+    }
+    const cb = callback as LookupCallback;
+    const optsObj = (options && typeof options === "object" ? options : {}) as {
+      all?: boolean; family?: number;
+    };
+    const wantAll = optsObj.all === true;
+    const wantFamily = optsObj.family === 4 || optsObj.family === 6 ? optsObj.family : 0;
     (async () => {
       try {
         if (hostname.toLowerCase() === "localhost" && !allowLoopback) {
-          callback(new Error("SSRF blocked: 'localhost' is not a public target."));
+          cb(new Error("SSRF blocked: 'localhost' is not a public target."));
           return;
         }
         const bare = bareHostname(hostname);
-        const addresses = isIP(bare) ? [bare] : await lookupFn(bare);
-        const usable = addresses.filter((addr) => (isLoopbackIp(addr) ? allowLoopback : isPublicIp(addr)));
-        if (!usable.length) {
-          callback(new Error(`SSRF blocked: '${hostname}' resolves to no public address.`));
+        const resolved = isIP(bare) ? [bare] : await lookupFn(bare);
+        if (!resolved.length) {
+          cb(new Error(`SSRF blocked: '${hostname}' resolves to no public address.`));
           return;
         }
-        callback(null, usable[0], isIP(usable[0]));
+        for (const addr of resolved) {
+          if (isLoopbackIp(addr) && allowLoopback) continue;
+          if (!isPublicIp(addr)) {
+            cb(new Error(`SSRF blocked: '${hostname}' resolves to non-public address ${addr}.`));
+            return;
+          }
+        }
+        const addresses = wantFamily
+          ? resolved.filter((addr) => isIP(addr) === wantFamily)
+          : resolved;
+        if (!addresses.length) {
+          cb(new Error(`SSRF blocked: '${hostname}' has no IPv${wantFamily} address.`));
+          return;
+        }
+        if (wantAll) {
+          cb(null, addresses.map((address) => ({ address, family: isIP(address) })));
+        } else {
+          cb(null, addresses[0], isIP(addresses[0]));
+        }
       } catch (err) {
-        callback(err as Error);
+        cb(err as Error);
       }
     })();
   }) as LookupFn;
@@ -650,6 +696,13 @@ export async function postWebhookSigned(
           "User-Agent": "SecurCase-Webhooks/1.0",
         },
         timeout: opts.timeoutMs ?? 10_000,
+        // agent:false is load-bearing (QA HIGH-1): with the default
+        // global agent Node never invokes the per-request `lookup`
+        // (the agent resolves with the system resolver), so the
+        // connect-time SSRF re-validation silently never ran and a
+        // rebinding hostname would be POSTed at its private address.
+        // A fresh agent per delivery makes net use this lookup.
+        agent: false,
         lookup: createValidatingLookup({ allowLoopback: opts.allowLoopback, lookupFn: opts.lookupFn }),
       },
       (res) => {

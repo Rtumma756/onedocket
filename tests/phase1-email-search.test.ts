@@ -7,11 +7,11 @@ import { execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import {
-  drainEmailQueue, emailRetryDelayMs, mailConfig, mailLink,
-  queueEmail, renderMail, sendMail, type MailFetch,
+  drainEmailQueue, emailExpiresAt, emailExpiryFor, emailRetryDelayMs,
+  mailConfig, mailLink, queueEmail, renderMail, sendMail, type MailFetch,
 } from "../src/lib/services/mail";
 import { dueReminderOffset, runDeadlineReminders } from "../src/lib/services/reminders";
-import { globalSearch } from "../src/lib/services/search";
+import { escapeLikePattern, globalSearch } from "../src/lib/services/search";
 import { listDocuments } from "../src/lib/services/documents";
 
 // ---------- Unit ----------
@@ -55,6 +55,42 @@ describe("phase1 email — config honesty (unit)", () => {
     expect(emailRetryDelayMs(1)).toBe(60_000);
     expect(emailRetryDelayMs(2)).toBe(300_000);
     expect(emailRetryDelayMs(99)).toBe(7_200_000);
+  });
+
+  // QA MED-1: template TTLs match the link lifetimes.
+  it("email expiry: reset 1h, verify 24h, invite 7d, reminder due+1d", () => {
+    const queued = new Date("2026-12-15T12:00:00.000Z");
+    expect(emailExpiryFor("password_reset", {}, queued).toISOString()).toBe("2026-12-15T13:00:00.000Z");
+    expect(emailExpiryFor("verify_email", {}, queued).toISOString()).toBe("2026-12-16T12:00:00.000Z");
+    expect(emailExpiryFor("staff_invite", {}, queued).toISOString()).toBe("2026-12-22T12:00:00.000Z");
+    // Reminder: end of due+1 day.
+    expect(emailExpiryFor("deadline_reminder", { dueDate: "2026-12-20" }, queued).toISOString())
+      .toBe("2026-12-22T00:00:00.000Z");
+    // Freshly generated overdue escalation: 24h floor from queueing.
+    expect(emailExpiryFor("deadline_reminder", { dueDate: "2026-12-13" }, queued).toISOString())
+      .toBe("2026-12-16T12:00:00.000Z");
+    // Legacy rows without payload.expiresAt fall back to createdAt+TTL,
+    // reminder due date recovered from the rendered body.
+    expect(emailExpiresAt({
+      template: "password_reset", createdAt: queued, payload: { text: "x" },
+    }).toISOString()).toBe("2026-12-15T13:00:00.000Z");
+    expect(emailExpiresAt({
+      template: "deadline_reminder", createdAt: queued,
+      payload: { text: "Due date: 2026-12-20\nlink" },
+    }).toISOString()).toBe("2026-12-22T00:00:00.000Z");
+    // Stored expiresAt wins.
+    expect(emailExpiresAt({
+      template: "password_reset", createdAt: queued,
+      payload: { text: "x", expiresAt: "2026-12-15T12:30:00.000Z" },
+    }).toISOString()).toBe("2026-12-15T12:30:00.000Z");
+  });
+
+  // QA LOW-1: LIKE wildcards are escaped to literal substrings.
+  it("escapeLikePattern escapes %, _ and backslash", () => {
+    expect(escapeLikePattern("%_")).toBe("\\%\\_");
+    expect(escapeLikePattern("100% done_")).toBe("100\\% done\\_");
+    expect(escapeLikePattern("a\\b")).toBe("a\\\\b");
+    expect(escapeLikePattern("plain text")).toBe("plain text");
   });
 });
 
@@ -279,6 +315,156 @@ describe.skipIf(!TEST_DB)("phase1 email/search — integration (real Postgres)",
     expect(deadRow.nextAttemptAt).toBeNull();
   });
 
+  // QA MED-1 (probe P10): stale queued/no_provider email must expire
+  // unsent when a provider appears, and payloads (live token links)
+  // are purged after sent/expired/dead while metadata is kept.
+  it("stale email expires unsent per template TTL; payload token purged on sent/expired/dead", async () => {
+    await db!.emailDelivery.deleteMany();
+    const env = { RESEND_API_KEY: "re_test", MAIL_FROM: "SecurCase <mail@securcase.example>", APP_ORIGIN: "https://securcase.example" };
+    let sends = 0;
+    const okFetch: MailFetch = async () => {
+      sends++;
+      return { ok: true, status: 200, json: async () => ({ id: `re_${sends}` }) };
+    };
+    // Simulate a row queued `ms` ago: createdAt and the stored
+    // payload.expiresAt both shift back, as they would have been
+    // written then.
+    const backdate = async (id: string, ms: number) => {
+      const row = await db!.emailDelivery.findUniqueOrThrow({ where: { id } });
+      const payload = { ...(row.payload as Record<string, unknown>) };
+      if (typeof payload.expiresAt === "string") {
+        payload.expiresAt = new Date(Date.parse(payload.expiresAt) - ms).toISOString();
+      }
+      await db!.emailDelivery.update({
+        where: { id },
+        data: { createdAt: new Date(Date.now() - ms), payload: payload as object },
+      });
+    };
+    const HOUR = 3_600_000, DAY = 24 * HOUR;
+
+    // password_reset queued with no provider, 2 days old (P10 shape).
+    const staleReset = await queueEmail(db!, orgA, {
+      to: "pat@example.com", template: "password_reset",
+      data: { name: "Pat", token: "stale-reset-token" }, dedupeKey: `med1-reset-${suffix}`,
+    }, {});
+    expect(staleReset.status).toBe("no_provider");
+    await backdate(staleReset.id, 2 * DAY);
+    // verify_email 25h old, staff_invite 8d old: both past TTL.
+    const staleVerify = await queueEmail(db!, orgA, {
+      to: "pat@example.com", template: "verify_email",
+      data: { token: "stale-verify-token" }, dedupeKey: `med1-verify-${suffix}`,
+    }, env);
+    await backdate(staleVerify.id, 25 * HOUR);
+    const staleInvite = await queueEmail(db!, orgA, {
+      to: "pat@example.com", template: "staff_invite",
+      data: { token: "stale-invite-token" }, dedupeKey: `med1-invite-old-${suffix}`,
+    }, env);
+    await backdate(staleInvite.id, 8 * DAY);
+    // Reminder whose due date was 3 days ago: past due+1d.
+    const staleReminder = await queueEmail(db!, orgA, {
+      to: "pat@example.com", template: "deadline_reminder",
+      data: { name: "Pat", dueDate: new Date(Date.now() - 3 * DAY).toISOString().slice(0, 10) },
+      dedupeKey: `med1-reminder-old-${suffix}`,
+    }, env);
+    await backdate(staleReminder.id, 3 * DAY);
+    // Fresh-enough rows: invite at 6d (< 7d), reminder due tomorrow,
+    // fresh password reset.
+    const freshInvite = await queueEmail(db!, orgA, {
+      to: "pat@example.com", template: "staff_invite",
+      data: { token: "fresh-invite-token" }, dedupeKey: `med1-invite-fresh-${suffix}`,
+    }, env);
+    await backdate(freshInvite.id, 6 * DAY);
+    const freshReminder = await queueEmail(db!, orgA, {
+      to: "pat@example.com", template: "deadline_reminder",
+      data: { name: "Pat", dueDate: new Date(Date.now() + DAY).toISOString().slice(0, 10) },
+      dedupeKey: `med1-reminder-fresh-${suffix}`,
+    }, env);
+    const freshReset = await queueEmail(db!, orgA, {
+      to: "pat@example.com", template: "password_reset",
+      data: { name: "Pat", token: "fresh-reset-token" }, dedupeKey: `med1-reset-fresh-${suffix}`,
+    }, env);
+
+    const drained = await drainEmailQueue(db!, { env, fetchFn: okFetch });
+    expect(drained.expired).toBe(4);
+    expect(drained.sent).toBe(3);
+    expect(sends).toBe(3); // stale rows never reached the provider
+
+    for (const [row, token] of [
+      [staleReset, "stale-reset-token"], [staleVerify, "stale-verify-token"],
+      [staleInvite, "stale-invite-token"], [staleReminder, ""],
+    ] as const) {
+      const after = await db!.emailDelivery.findUniqueOrThrow({ where: { id: row.id } });
+      expect(after.status).toBe("expired");
+      expect(after.sentAt).toBeNull();
+      expect(after.lastError).toMatch(/expired_before_send/);
+      expect(JSON.stringify(after.payload)).not.toContain(token || "token=");
+      expect((after.payload as { redacted?: boolean }).redacted).toBe(true);
+      // Metadata kept.
+      expect(after.recipientEmail).toBe("pat@example.com");
+      expect(after.template).toBe(row.template);
+    }
+    for (const [row, token] of [
+      [freshInvite, "fresh-invite-token"], [freshReset, "fresh-reset-token"],
+    ] as const) {
+      const after = await db!.emailDelivery.findUniqueOrThrow({ where: { id: row.id } });
+      expect(after.status).toBe("sent");
+      expect(after.sentAt).not.toBeNull();
+      expect(after.providerRef).toMatch(/^re_/);
+      // Payload token purged after send; metadata kept.
+      expect(JSON.stringify(after.payload)).not.toContain(token);
+      expect((after.payload as { redacted?: boolean }).redacted).toBe(true);
+      expect(after.subject).toBe(row.subject);
+    }
+    expect((await db!.emailDelivery.findUniqueOrThrow({ where: { id: freshReminder.id } })).status)
+      .toBe("sent");
+
+    // Expiry also happens with NO provider configured (purge, not burst).
+    const staleNoProvider = await queueEmail(db!, orgA, {
+      to: "pat@example.com", template: "password_reset",
+      data: { token: "stale-noprovider-token" }, dedupeKey: `med1-noprovider-${suffix}`,
+    }, {});
+    await backdate(staleNoProvider.id, 2 * HOUR);
+    const drainedNoProvider = await drainEmailQueue(db!, { env: {}, fetchFn: okFetch });
+    expect(drainedNoProvider.expired).toBe(1);
+    expect(sends).toBe(3);
+    const expiredRow = await db!.emailDelivery.findUniqueOrThrow({ where: { id: staleNoProvider.id } });
+    expect(expiredRow.status).toBe("expired");
+    expect(JSON.stringify(expiredRow.payload)).not.toContain("stale-noprovider-token");
+
+    // Dead rows purge the payload too.
+    const dying = await queueEmail(db!, orgA, {
+      to: "pat@example.com", template: "notification", data: {},
+      dedupeKey: `med1-dead-${suffix}`,
+    }, env);
+    await db!.emailDelivery.update({
+      where: { id: dying.id },
+      data: { attempts: 4, status: "failed", nextAttemptAt: new Date(), payload: { text: "secret-body" } },
+    });
+    const failing: MailFetch = async () => ({ ok: false, status: 500, json: async () => ({ message: "boom" }) });
+    expect((await drainEmailQueue(db!, { env, fetchFn: failing })).dead).toBe(1);
+    const deadRow = await db!.emailDelivery.findUniqueOrThrow({ where: { id: dying.id } });
+    expect(deadRow.status).toBe("dead");
+    expect(JSON.stringify(deadRow.payload)).not.toContain("secret-body");
+    expect((deadRow.payload as { redacted?: boolean }).redacted).toBe(true);
+
+    // Legacy terminal row still carrying a body is scrubbed on drain.
+    const legacy = await db!.emailDelivery.create({
+      data: {
+        organizationId: orgA, recipientEmail: "pat@example.com", template: "password_reset",
+        subject: "Reset", status: "sent", sentAt: new Date(),
+        payload: { text: "https://securcase.example/auth/reset?token=legacy-token" },
+      },
+    });
+    const scrubDrain = await drainEmailQueue(db!, { env, fetchFn: okFetch });
+    expect(scrubDrain.scrubbed).toBeGreaterThanOrEqual(1);
+    const scrubbedRow = await db!.emailDelivery.findUniqueOrThrow({ where: { id: legacy.id } });
+    expect(JSON.stringify(scrubbedRow.payload)).not.toContain("legacy-token");
+    expect(scrubbedRow.status).toBe("sent");
+
+    // Leave a clean queue for the reminders test below.
+    await db!.emailDelivery.deleteMany();
+  });
+
   it("reminders: confirmed only (G3), deduped, clientVisible + firm-only email, overdue escalation", async () => {
     const mkEntry = (title: string, status: string, dueOffset: number, extra: Record<string, unknown> = {}) =>
       db!.docketEntry.create({
@@ -395,5 +581,39 @@ describe.skipIf(!TEST_DB)("phase1 email/search — integration (real Postgres)",
 
     const staffDocs = await listDocuments(db!, actor(staffDoc, orgA, ["Paralegal"]), { matterId: matterA });
     expect(staffDocs).toHaveLength(3);
+  });
+
+  // QA LOW-1 (probe P07): "%_" is a literal substring search, not a
+  // LIKE pattern that matches everything visible.
+  it("search wildcards %_\\ match literally, not as LIKE patterns", async () => {
+    const owner = actor(ownerA, orgA, ["Firm Owner"]);
+    const wild = await globalSearch(db!, owner, "%_");
+    expect(wild.matters).toEqual([]);
+    expect(wild.clients).toEqual([]);
+    expect(wild.documents).toEqual([]);
+    const pct = await globalSearch(db!, owner, "%%");
+    expect(pct.matters).toEqual([]);
+    expect(pct.clients).toEqual([]);
+
+    // A record literally containing %_ is found by the literal query.
+    const literalClient = await db!.client.create({
+      data: {
+        organizationId: orgA, type: "individual",
+        name: `Literal 100%_done ${suffix}`, conflictCheckStatus: "passed",
+      },
+    });
+    const literalMatter = await db!.matter.create({
+      data: {
+        organizationId: orgA, reference: `OD-P1B-LIT-${suffix}`, clientId: literalClient.id,
+        title: `Matter 100%_done ${suffix}`, responsibleLawyerId: lawyerA,
+        classification: "Civil litigation",
+      },
+    });
+    const found = await globalSearch(db!, owner, "100%_done");
+    expect(found.matters.map((m) => m.id)).toEqual([literalMatter.id]);
+    expect(found.clients.map((c) => c.id)).toEqual([literalClient.id]);
+    // "_" alone must not act as single-char wildcard either.
+    const underscore = await globalSearch(db!, owner, `100X_done`);
+    expect(underscore.matters).toEqual([]);
   });
 });

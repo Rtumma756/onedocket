@@ -12,11 +12,19 @@
 // email. The recipient signs in to see detail.
 //
 // Every attempt is an EmailDelivery row (queued | sent | failed |
-// dead | no_provider) with a unique (organizationId, dedupeKey), so
-// re-queuing the same logical email never double-sends. Failures
-// retry on drain with backoff; after EMAIL_MAX_ATTEMPTS the row is
-// `dead` — visible, never silently dropped. A `no_provider` row is
-// retried by drain once a provider is configured.
+// dead | no_provider | expired) with a unique (organizationId,
+// dedupeKey), so re-queuing the same logical email never
+// double-sends. Failures retry on drain with backoff; after
+// EMAIL_MAX_ATTEMPTS the row is `dead` — visible, never silently
+// dropped. A `no_provider` row is retried by drain once a provider
+// is configured — but only while it is still fresh (QA MED-1):
+// every template has a TTL matching the link it carries
+// (password_reset 1h, verify_email 24h, staff_invite 7d,
+// deadline_reminder until due date + 1 day). A queued/no_provider/
+// failed row past its TTL is marked `expired` and is NEVER sent —
+// a provider appearing days later must not burst out dead reset
+// links. Once a row is sent, expired or dead its payload (which
+// carries the live token link) is redacted; only metadata remains.
 import type { Db } from "../access";
 
 export interface SendMailInput {
@@ -41,6 +49,83 @@ export const EMAIL_RETRY_DELAYS_MS = [60_000, 300_000, 1_800_000, 7_200_000] as 
 
 export function emailRetryDelayMs(attempt: number): number {
   return EMAIL_RETRY_DELAYS_MS[Math.min(Math.max(attempt, 1), EMAIL_RETRY_DELAYS_MS.length) - 1];
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** How long a queued email stays sendable, per template — matched to
+ *  the lifetime of the link it carries (registration.ts issues
+ *  password_reset tokens for 1h and verify_email for 24h; staff
+ *  invites are 7-day single-use links). deadline_reminder is special:
+ *  it expires after its due date + 1 day (see emailExpiresAt), so it
+ *  has no fixed TTL here. Unknown templates get the invite-length
+ *  default rather than living forever. */
+export const EMAIL_TEMPLATE_TTL_MS: Record<string, number> = {
+  password_reset: HOUR_MS,
+  verify_email: DAY_MS,
+  staff_invite: 7 * DAY_MS,
+  notification: 7 * DAY_MS,
+};
+export const EMAIL_DEFAULT_TTL_MS = 7 * DAY_MS;
+
+/** Expiry instant for a fresh email of this template. For
+ *  deadline_reminder with a due date (YYYY-MM-DD): the end of
+ *  due+1 day, i.e. start-of-due-date + 2 days — a reminder sent the
+ *  day after the deadline is still useful, one sent later is noise.
+ *  Floor of 24h from queueing so a freshly generated overdue
+ *  escalation (due date already past) can still send today, while a
+ *  reminder queued before the deadline and left unsent still
+ *  expires at due+1. Without a due date, 48h from queueing. */
+export function emailExpiryFor(
+  template: string,
+  data: Record<string, string>,
+  queuedAt: Date,
+): Date {
+  if (template === "deadline_reminder") {
+    const due = data.dueDate ? Date.parse(`${data.dueDate}T00:00:00.000Z`) : NaN;
+    if (!Number.isNaN(due)) {
+      return new Date(Math.max(due + 2 * DAY_MS, queuedAt.getTime() + DAY_MS));
+    }
+    return new Date(queuedAt.getTime() + 2 * DAY_MS);
+  }
+  return new Date(queuedAt.getTime() + (EMAIL_TEMPLATE_TTL_MS[template] ?? EMAIL_DEFAULT_TTL_MS));
+}
+
+/** Expiry instant for a stored row. New rows carry payload.expiresAt;
+ *  legacy rows (queued before MED-1) fall back to createdAt + TTL,
+ *  with the reminder due date recovered from the rendered body. */
+export function emailExpiresAt(row: {
+  template: string;
+  createdAt: Date;
+  payload: unknown;
+}): Date {
+  const p = (row.payload ?? {}) as { expiresAt?: unknown; text?: unknown; dueDate?: unknown };
+  if (typeof p.expiresAt === "string") {
+    const t = Date.parse(p.expiresAt);
+    if (!Number.isNaN(t)) return new Date(t);
+  }
+  if (row.template === "deadline_reminder") {
+    const dueDate = typeof p.dueDate === "string"
+      ? p.dueDate
+      : typeof p.text === "string"
+        ? /Due date: (\d{4}-\d{2}-\d{2})/.exec(p.text)?.[1]
+        : undefined;
+    return emailExpiryFor(row.template, dueDate ? { dueDate } : {}, row.createdAt);
+  }
+  return emailExpiryFor(row.template, {}, row.createdAt);
+}
+
+/** Payload replacement once a row is sent/expired/dead: the rendered
+ *  body (with its live token link) is purged, metadata is kept. */
+export function redactedEmailPayload(template: string, reason: "sent" | "expired" | "dead"): {
+  redacted: true; reason: string; template: string;
+} {
+  return { redacted: true, reason, template };
+}
+
+function payloadIsRedacted(payload: unknown): boolean {
+  return Boolean(payload && typeof payload === "object" && (payload as { redacted?: unknown }).redacted === true);
 }
 
 export interface MailConfig {
@@ -150,6 +235,7 @@ interface DeliveryRow {
   payload: unknown;
   dedupeKey: string | null;
   attempts: number;
+  createdAt: Date;
 }
 
 function payloadText(row: DeliveryRow): string {
@@ -187,8 +273,14 @@ export async function queueEmail(
         // The rendered body is stored so drain can retry the exact
         // email. It is link-only (see renderMail); for verify/reset
         // that link carries the single-use token, so this table must
-        // be treated as sensitive like VerificationToken.
-        payload: { text: rendered.text },
+        // be treated as sensitive like VerificationToken. expiresAt
+        // bounds how long the row may be sent (MED-1); the payload
+        // is redacted once the row is sent/expired/dead.
+        payload: {
+          text: rendered.text,
+          expiresAt: emailExpiryFor(input.template, input.data, new Date()).toISOString(),
+          ...(input.data.dueDate ? { dueDate: input.data.dueDate } : {}),
+        },
         dedupeKey: input.dedupeKey ?? null,
         lastError: config.configured ? null : config.reason,
         entityType: input.entityType ?? null,
@@ -207,8 +299,40 @@ export async function queueEmail(
   }
 }
 
+/** Mark a stale row expired and purge its payload token. Metadata
+ *  (template, recipient, attempts, timestamps) is kept. */
+export async function expireEmailDelivery(
+  db: Db,
+  row: DeliveryRow,
+  now: Date = new Date(),
+): Promise<void> {
+  await db.emailDelivery.update({
+    where: { id: row.id },
+    data: {
+      status: "expired",
+      payload: redactedEmailPayload(row.template, "expired"),
+      nextAttemptAt: null,
+      lastError: `expired_before_send: ${row.template} email passed its send window (${emailExpiresAt(row).toISOString()}) and was not sent`,
+    },
+  });
+  void now;
+}
+
+/** Scrub a terminal row's payload if it still carries the body
+ *  (legacy rows sent/dead before MED-1). */
+async function scrubTerminalPayload(db: Db, row: DeliveryRow): Promise<void> {
+  if (payloadIsRedacted(row.payload)) return;
+  const reason = row.status === "sent" ? "sent" : row.status === "expired" ? "expired" : "dead";
+  await db.emailDelivery.update({
+    where: { id: row.id },
+    data: { payload: redactedEmailPayload(row.template, reason) },
+  }).catch(() => undefined);
+}
+
 /** Attempt one delivery row now. Never throws for a provider failure;
- *  the outcome is written back to the row. */
+ *  the outcome is written back to the row. A row past its template
+ *  TTL is expired, never sent (MED-1) — checked before the provider,
+ *  so stale token links are purged even while no provider exists. */
 export async function attemptEmailDelivery(
   db: Db,
   row: DeliveryRow,
@@ -217,8 +341,18 @@ export async function attemptEmailDelivery(
   const env = opts.env ?? process.env;
   const config = mailConfig(env);
   const now = opts.now ?? new Date();
-  if (row.status === "sent") return { sent: true, status: "sent" };
-  if (row.status === "dead") return { sent: false, reason: "dead", status: "dead" };
+  if (row.status === "sent") {
+    await scrubTerminalPayload(db, row);
+    return { sent: true, status: "sent" };
+  }
+  if (row.status === "dead" || row.status === "expired") {
+    await scrubTerminalPayload(db, row);
+    return { sent: false, reason: row.status, status: row.status };
+  }
+  if (emailExpiresAt(row).getTime() <= now.getTime()) {
+    await expireEmailDelivery(db, row, now);
+    return { sent: false, reason: "expired", status: "expired" };
+  }
   if (!config.configured) {
     await db.emailDelivery.update({
       where: { id: row.id },
@@ -258,6 +392,8 @@ export async function attemptEmailDelivery(
         sentAt: now,
         nextAttemptAt: null,
         lastError: null,
+        // Purge the rendered body/token link; keep metadata (MED-1).
+        payload: redactedEmailPayload(row.template, "sent"),
       },
     });
     return { sent: true, status: "sent" };
@@ -272,6 +408,9 @@ export async function attemptEmailDelivery(
         attempts,
         lastError: message,
         nextAttemptAt: dead ? null : new Date(now.getTime() + emailRetryDelayMs(attempts)),
+        // Dead rows purge the payload token; failed rows keep the
+        // body so the retry sends the exact email (MED-1).
+        ...(dead ? { payload: redactedEmailPayload(row.template, "dead") } : {}),
       },
     });
     return { sent: false, reason: dead ? "dead" : "send_failed", status: dead ? "dead" : "failed" };
@@ -305,37 +444,61 @@ export async function sendMail(
   return result.sent ? { sent: true } : { sent: false, reason: result.reason };
 }
 
-/** Drain due email rows: queued, failed-and-due, and no_provider rows
- *  (retried once a provider appears). Called from the daily cron;
- *  backoff times are honoured on drain, so with daily cron a retry
- *  may wait until the next drain — labelled in the UI. */
+/** Drain email rows. Sendable rows (queued, failed-and-due, and
+ *  no_provider once a provider is configured) are attempted; rows
+ *  past their template TTL are expired and NEVER sent, provider or
+ *  not (MED-1) — including failed rows still in backoff and
+ *  no_provider rows while no provider exists, so stale token links
+ *  are purged instead of bursting out later. Terminal rows whose
+ *  payload still carries a body (legacy sent/dead) are scrubbed.
+ *  Called from the daily cron; backoff times are honoured on drain,
+ *  so with daily cron a retry may wait until the next drain —
+ *  labelled in the UI. */
 export async function drainEmailQueue(
   db: Db,
   opts: { limit?: number; env?: Record<string, string | undefined>; fetchFn?: MailFetch; now?: Date } = {},
-): Promise<{ attempted: number; sent: number; failed: number; dead: number; noProvider: number }> {
+): Promise<{
+  attempted: number; sent: number; failed: number; dead: number;
+  noProvider: number; expired: number; scrubbed: number;
+}> {
   const env = opts.env ?? process.env;
   const now = opts.now ?? new Date();
   const config = mailConfig(env);
+  const limit = opts.limit ?? 50;
   const rows = await db.emailDelivery.findMany({
-    where: {
-      OR: [
-        { status: "queued" },
-        { status: "failed", nextAttemptAt: { lte: now } },
-        // Only worth touching no_provider rows once sending is possible.
-        ...(config.configured ? [{ status: "no_provider" }] : []),
-      ],
-    },
+    where: { status: { in: ["queued", "no_provider", "failed"] } },
     orderBy: { createdAt: "asc" },
-    take: opts.limit ?? 50,
+    take: limit,
   });
-  const out = { attempted: 0, sent: 0, failed: 0, dead: 0, noProvider: 0 };
+  const out = { attempted: 0, sent: 0, failed: 0, dead: 0, noProvider: 0, expired: 0, scrubbed: 0 };
   for (const row of rows) {
+    if (emailExpiresAt(row).getTime() <= now.getTime()) {
+      await expireEmailDelivery(db, row, now);
+      out.expired++;
+      continue;
+    }
+    // Not sendable yet: failed rows wait out their backoff;
+    // no_provider rows wait for a provider to exist.
+    if (row.status === "failed" && row.nextAttemptAt && row.nextAttemptAt.getTime() > now.getTime()) continue;
+    if (row.status === "no_provider" && !config.configured) continue;
     out.attempted++;
     const r = await attemptEmailDelivery(db, row, { env, fetchFn: opts.fetchFn, now });
     if (r.status === "sent") out.sent++;
     else if (r.status === "dead") out.dead++;
     else if (r.status === "no_provider") out.noProvider++;
+    else if (r.status === "expired") out.expired++;
     else out.failed++;
+  }
+  // Legacy terminal rows: purge any payload body still stored.
+  const terminal = await db.emailDelivery.findMany({
+    where: { status: { in: ["sent", "dead", "expired"] } },
+    orderBy: { createdAt: "asc" },
+    take: limit,
+  });
+  for (const row of terminal) {
+    if (payloadIsRedacted(row.payload)) continue;
+    await scrubTerminalPayload(db, row);
+    out.scrubbed++;
   }
   return out;
 }

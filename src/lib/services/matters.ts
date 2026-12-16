@@ -9,6 +9,7 @@ import {
   visibleMattersWhere, type Actor, type Db,
 } from "../access";
 import { emitOutboxEvent } from "./api-platform";
+import { escapeLikePattern } from "../utils";
 
 export const MATTER_CLASSIFICATIONS = [
   "Civil litigation",
@@ -267,7 +268,7 @@ export async function listMatters(db: Db, actor: Actor, opts: { q?: string; stat
   const where = visibleMattersWhere(actor);
   const and: object[] = [];
   if (opts.q) {
-    const q = opts.q.trim();
+    const q = escapeLikePattern(opts.q.trim());
     and.push({ OR: [
       { title: { contains: q, mode: "insensitive" as const } },
       { reference: { contains: q, mode: "insensitive" as const } },

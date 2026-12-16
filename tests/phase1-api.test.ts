@@ -10,10 +10,10 @@ import { PrismaClient } from "@prisma/client";
 import {
   ApiError, assertScopeAccess, attemptDelivery, authenticateApiKey,
   beginIdempotency, completeIdempotency, createApiCredential,
-  createWebhookSubscription, decryptWebhookSecret, drainOutbox,
+  createValidatingLookup, createWebhookSubscription, decryptWebhookSecret, drainOutbox,
   emitOutboxEvent, encryptWebhookSecret, enforceRateLimit,
   fingerprintRequest, generateApiKey, hashApiKey, isPublicIp,
-  listApiClients, listApiMatters, localTargetsAllowed, parsePageParams,
+  listApiClients, listApiMatters, localTargetsAllowed, parsePageParams, postWebhookSigned,
   redactSecrets, replayDelivery, revokeApiCredential, rotateApiCredential,
   signWebhookPayload, validateScopes, validateWebhookTarget,
   verifyWebhookSignature, webhookRetryDelayMs, WEBHOOK_MAX_ATTEMPTS,
@@ -74,6 +74,118 @@ describe("phase1 api — SSRF target validation (unit)", () => {
     expect(localTargetsAllowed({ NODE_ENV: "production" })).toBe(false);
     expect(localTargetsAllowed({ NODE_ENV: "development" })).toBe(false);
     expect(localTargetsAllowed({})).toBe(false);
+  });
+});
+
+// QA HIGH-1 regression: the connect-time validating lookup must
+// actually run for hostname targets (agent:false), honour the
+// {all:true} array callback form, and validate EVERY resolved
+// address — a rebinding answer must never reach the socket.
+describe("phase1 api — webhook connect-time SSRF lookup (unit, HIGH-1)", () => {
+  async function stubServer() {
+    const hits: { url: string; signature: string | undefined; body: string }[] = [];
+    const server: Server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        hits.push({
+          url: req.url ?? "",
+          signature: req.headers["securcase-signature"] as string | undefined,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end('{"ok":true}');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    return { server, hits, port };
+  }
+
+  it("validating lookup honours {all:true} array form and single form", async () => {
+    const lookup = createValidatingLookup({ lookupFn: async () => ["8.8.8.8", "2606:4700:4700::1111"] });
+    const all = await new Promise<unknown>((resolve, reject) => {
+      (lookup as (...a: unknown[]) => void)("hooks.example.com", { all: true }, (err: Error | null, addrs: unknown) =>
+        err ? reject(err) : resolve(addrs));
+    });
+    expect(all).toEqual([
+      { address: "8.8.8.8", family: 4 },
+      { address: "2606:4700:4700::1111", family: 6 },
+    ]);
+    const single = await new Promise<unknown>((resolve, reject) => {
+      (lookup as (...a: unknown[]) => void)("hooks.example.com", {}, (err: Error | null, addr: unknown, family: unknown) =>
+        err ? reject(err) : resolve([addr, family]));
+    });
+    expect(single).toEqual(["8.8.8.8", 4]);
+    const v6Only = await new Promise<unknown>((resolve, reject) => {
+      (lookup as (...a: unknown[]) => void)("hooks.example.com", { all: true, family: 6 }, (err: Error | null, addrs: unknown) =>
+        err ? reject(err) : resolve(addrs));
+    });
+    expect(v6Only).toEqual([{ address: "2606:4700:4700::1111", family: 6 }]);
+  });
+
+  it("validating lookup rejects when ANY resolved address is non-public", async () => {
+    for (const addrs of [["10.0.0.5"], ["8.8.8.8", "169.254.169.254"], ["127.0.0.1"], ["::ffff:7f00:1"]]) {
+      const lookup = createValidatingLookup({ lookupFn: async () => addrs });
+      const err = await new Promise<Error | null>((resolve) => {
+        (lookup as (...a: unknown[]) => void)("hooks.example.com", { all: true }, (e: Error | null) => resolve(e));
+      });
+      expect(err?.message, addrs.join(",")).toMatch(/SSRF blocked/);
+    }
+  });
+
+  it("hostname delivery works through the injected resolver (lookup really runs)", async () => {
+    const { server, hits, port } = await stubServer();
+    try {
+      let lookups = 0;
+      // hooks.example.test does not resolve publicly: delivery can
+      // only succeed if postWebhookSigned's lookup is invoked and
+      // hands the socket the stub address.
+      const result = await postWebhookSigned(
+        `http://hooks.example.test:${port}/hook`, '{"id":"evt-1"}', "whsec_test", "evt-1",
+        { allowLoopback: true, lookupFn: async () => { lookups++; return ["127.0.0.1"]; } },
+      );
+      expect(result.status).toBe(200);
+      expect(result.error).toBeUndefined();
+      expect(lookups).toBeGreaterThanOrEqual(1);
+      expect(hits).toHaveLength(1);
+      expect(hits[0].url).toBe("/hook");
+      expect(hits[0].signature).toMatch(/^sha256=/);
+      expect(hits[0].body).toBe('{"id":"evt-1"}');
+    } finally {
+      server.close();
+    }
+  });
+
+  it("DNS rebinding to a private address at connect time is blocked, stub never hit", async () => {
+    const { server, hits, port } = await stubServer();
+    try {
+      // First resolution (registration-time validation) is public;
+      // the connect-time resolution rebinds to the metadata IP.
+      let calls = 0;
+      const lookupFn = async () => (++calls === 1 ? ["8.8.8.8"] : ["169.254.169.254"]);
+      const check = await validateWebhookTarget(`https://hooks.example.test:${port}/hook`, { lookupFn });
+      expect(check.ok).toBe(true);
+      const result = await postWebhookSigned(
+        `http://hooks.example.test:${port}/hook`, '{"id":"evt-2"}', "whsec_test", "evt-2",
+        { allowLoopback: true, lookupFn },
+      );
+      expect(result.status).toBeNull();
+      expect(result.error).toMatch(/SSRF blocked/);
+      expect(hits).toHaveLength(0);
+
+      // Mixed answer (usable first, private second) is also blocked
+      // whole — never filtered down to the first address.
+      const mixed = await postWebhookSigned(
+        `http://hooks.example.test:${port}/hook`, '{"id":"evt-3"}', "whsec_test", "evt-3",
+        { allowLoopback: true, lookupFn: async () => ["127.0.0.1", "10.0.0.5"] },
+      );
+      expect(mixed.status).toBeNull();
+      expect(mixed.error).toMatch(/SSRF blocked/);
+      expect(hits).toHaveLength(0);
+    } finally {
+      server.close();
+    }
   });
 });
 

@@ -24,3 +24,13 @@ export function fmtDateLong(d: Date | string, timeZone?: string): string {
 export function plural(count: number, singular: string, pluralForm?: string): string {
   return `${count} ${count === 1 ? singular : pluralForm ?? `${singular}s`}`;
 }
+
+/** Escape LIKE/ILIKE wildcards so a search query is a literal
+ *  substring, not a pattern (QA LOW-1): Prisma `contains` passes the
+ *  value into a LIKE pattern unescaped, so "%_" would match almost
+ *  anything visible. Postgres LIKE's default escape character is the
+ *  backslash, so \% \_ \\ match literally. Apply to every
+ *  user-supplied `contains` value. */
+export function escapeLikePattern(query: string): string {
+  return query.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}

@@ -64,9 +64,13 @@ import {
   getSessionContext,
   hashPassword,
   loginLockoutSeconds,
+  mfaLockoutSeconds,
   signIn,
+  verifyMfa,
+  verifyTotp,
   type SessionContext,
 } from "../src/lib/auth";
+import { trustedClientIp } from "../src/lib/client-ip";
 
 process.env.MFA_ENCRYPTION_KEY = process.env.MFA_ENCRYPTION_KEY || "phase1-test-mfa-key";
 
@@ -166,6 +170,26 @@ describe("phase1 passkey — RP config + helpers (unit)", () => {
     expect(verifyStepUp(user, { totpCode: "000000" })).toBe(false);
     expect(verifyStepUp(user, {})).toBe(false);
     expect(verifyStepUp({ ...user, mfaEnabled: false, mfaSecret: null }, { totpCode: authenticator.generate(secret) })).toBe(false);
+  });
+
+  // QA MED-3: lockout IP must come from the trusted header value —
+  // x-real-ip, else the LAST x-forwarded-for entry (appended by
+  // Vercel). A spoofed first entry must not change the bucket.
+  it("trustedClientIp prefers x-real-ip, else last XFF entry, never the spoofable first", () => {
+    const headers = (map: Record<string, string>) => ({
+      get: (name: string) => map[name.toLowerCase()] ?? null,
+    });
+    expect(trustedClientIp(headers({ "x-real-ip": "203.0.113.9", "x-forwarded-for": "1.1.1.1, 198.51.100.23" })))
+      .toBe("203.0.113.9");
+    expect(trustedClientIp(headers({ "x-forwarded-for": "1.1.1.1, 198.51.100.23" })))
+      .toBe("198.51.100.23");
+    // Rotating the spoofed first entry yields the same bucket IP.
+    expect(trustedClientIp(headers({ "x-forwarded-for": "2.2.2.2, 198.51.100.23" })))
+      .toBe(trustedClientIp(headers({ "x-forwarded-for": "9.9.9.9, 198.51.100.23" })));
+    expect(trustedClientIp(headers({ "x-forwarded-for": "198.51.100.23" }))).toBe("198.51.100.23");
+    expect(trustedClientIp(headers({ "x-forwarded-for": "  , 198.51.100.23 " }))).toBe("198.51.100.23");
+    expect(trustedClientIp(headers({}))).toBeUndefined();
+    expect(trustedClientIp(headers({ "x-forwarded-for": "" }))).toBeUndefined();
   });
 });
 
@@ -512,5 +536,93 @@ describe.skipIf(!TEST_DB)("phase1 passkey — integration (real Postgres)", () =
     const ghostLocked = await signIn(db!, ghost, "whatever-password", { ipAddress: ip });
     expect(ghostLocked.ok).toBe(false);
     if (!ghostLocked.ok) expect(ghostLocked.locked).toBe(true);
+  });
+
+  // QA MED-3 (probe P13): TOTP verify is rate-limited per user+IP —
+  // 10 wrong codes in 15 minutes lock the pair, the correct code is
+  // then refused with an honest wait message, the lockout is audited,
+  // a spoofed first XFF entry cannot reset the bucket, another IP is
+  // unaffected, success clears failures, and the window recovers.
+  it("TOTP rate limit: 10 wrong codes lock user+IP, correct code refused, audited, recovery", async () => {
+    const realIp = "198.51.100.77";
+    const ipFor = (spoofedFirst: string) => trustedClientIp({
+      get: (name: string) => name === "x-forwarded-for" ? `${spoofedFirst}, ${realIp}` : null,
+    });
+    let wrong = "000000";
+    while (verifyTotp(ownerSecret, wrong)) {
+      wrong = String(Number(wrong) + 1).padStart(6, "0");
+    }
+
+    const signInMfa = async (ip: string) => {
+      const r = await signIn(db!, ownerEmail, PASSWORD, { ipAddress: ip });
+      expect(r.ok).toBe(true);
+      if (!r.ok) throw new Error("sign-in failed");
+      expect(r.needsMfa).toBe(true);
+      return r.token;
+    };
+
+    const token = await signInMfa(realIp);
+    for (let i = 0; i < 10; i++) {
+      // Rotate a spoofed first XFF entry each time: same bucket.
+      const r = await verifyMfa(db!, token, wrong, { ipAddress: ipFor(`10.9.9.${i}`) });
+      expect(r.ok).toBe(false);
+      expect(r.locked).toBeUndefined();
+      expect(r.error).toMatch(/did not match/);
+    }
+    expect(await mfaLockoutSeconds(db!, ownerId, realIp)).toBeGreaterThan(0);
+    expect(await mfaLockoutSeconds(db!, ownerId, realIp)).toBeLessThanOrEqual(15 * 60);
+
+    // The correct code is refused while locked, honestly labelled.
+    const locked = await verifyMfa(db!, token, authenticator.generate(ownerSecret), {
+      ipAddress: ipFor("10.9.9.250"),
+    });
+    expect(locked.ok).toBe(false);
+    expect(locked.locked).toBe(true);
+    expect(locked.error).toMatch(/Too many incorrect codes\. Wait \d+ minutes? and try again\./);
+    expect(locked.retryAfterSeconds).toBeGreaterThan(0);
+
+    const audit = await db!.auditEvent.findFirst({
+      where: { organizationId: orgA, action: "auth.mfa.locked", entityId: ownerId },
+    });
+    expect(audit).not.toBeNull();
+
+    // A different IP is a different pair: correct code still works.
+    const otherIp = "198.51.100.78";
+    const otherToken = await signInMfa(otherIp);
+    const otherOk = await verifyMfa(db!, otherToken, authenticator.generate(ownerSecret), {
+      ipAddress: otherIp,
+    });
+    expect(otherOk.ok).toBe(true);
+
+    // Recovery after the window; success clears the failure rows.
+    await db!.registrationAttempt.updateMany({
+      where: { email: `mfa:${ownerId}` },
+      data: { createdAt: new Date(Date.now() - 16 * 60 * 1000) },
+    });
+    expect(await mfaLockoutSeconds(db!, ownerId, realIp)).toBe(0);
+    const recoveredToken = await signInMfa(realIp);
+    const recovered = await verifyMfa(db!, recoveredToken, authenticator.generate(ownerSecret), {
+      ipAddress: realIp,
+    });
+    expect(recovered.ok).toBe(true);
+    expect(await db!.registrationAttempt.count({ where: { email: `mfa:${ownerId}` } })).toBe(0);
+
+    // Success clears failures: 9 wrong + correct, then 9 more wrong
+    // must not lock.
+    const clearToken = await signInMfa(realIp);
+    for (let i = 0; i < 9; i++) {
+      expect((await verifyMfa(db!, clearToken, wrong, { ipAddress: realIp })).ok).toBe(false);
+    }
+    expect((await verifyMfa(db!, clearToken, authenticator.generate(ownerSecret), {
+      ipAddress: realIp,
+    })).ok).toBe(true);
+    const againToken = await signInMfa(realIp);
+    for (let i = 0; i < 9; i++) {
+      expect((await verifyMfa(db!, againToken, wrong, { ipAddress: realIp })).ok).toBe(false);
+    }
+    expect(await mfaLockoutSeconds(db!, ownerId, realIp)).toBe(0);
+    expect((await verifyMfa(db!, againToken, authenticator.generate(ownerSecret), {
+      ipAddress: realIp,
+    })).ok).toBe(true);
   });
 });

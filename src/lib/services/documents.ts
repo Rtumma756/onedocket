@@ -14,6 +14,7 @@ import { canSeeDocument, resolveMatterAccess, type MatterAccess } from "../permi
 import { notifyUser } from "./notifications";
 import { emitOutboxEvent } from "./api-platform";
 import { BASIC_SCREENING_LABEL, ScanQuarantineError, isDownloadBlockedScanStatus, scanFields, screenUpload } from "./scan";
+import { escapeLikePattern } from "../utils";
 
 export { ScanQuarantineError } from "./scan";
 
@@ -335,7 +336,7 @@ export async function listDocuments(db: Db, actor: Actor, filters: ListDocuments
   const where: Record<string, unknown> = { matter: visibleMattersWhere(actor) };
   if (filters.matterId) where.matterId = filters.matterId;
   if (filters.folder && filters.folder !== "all") where.folder = filters.folder;
-  const q = filters.q?.trim();
+  const q = filters.q?.trim() ? escapeLikePattern(filters.q.trim()) : undefined;
   if (q) {
     where.OR = [
       { name: { contains: q, mode: "insensitive" as const } },

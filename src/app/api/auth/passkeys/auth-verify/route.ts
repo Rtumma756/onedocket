@@ -5,6 +5,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getDb } from "@/lib/db";
 import { sessionCookie } from "@/lib/auth";
+import { trustedClientIp } from "@/lib/client-ip";
 import { verifyAuthentication } from "@/lib/services/passkeys";
 import { ValidationError } from "@/lib/access";
 import { errorResponse, rpFromRequest } from "../_shared";
@@ -20,7 +21,7 @@ export async function POST(req: NextRequest) {
     }
     const { token } = await verifyAuthentication(getDb(), rpFromRequest(req), body.response, {
       userAgent: req.headers.get("user-agent") ?? undefined,
-      ipAddress: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? undefined,
+      ipAddress: trustedClientIp(req.headers),
     });
     const res = NextResponse.json({ ok: true, needsMfa: false });
     res.headers.set("Set-Cookie", sessionCookie(token));

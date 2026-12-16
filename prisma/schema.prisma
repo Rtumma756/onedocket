@@ -1332,7 +1332,7 @@ model EmailDelivery {
   recipientEmail  String
   template        String
   subject         String
-  status          String       @default("queued") // queued | sent | failed | no_provider
+  status          String       @default("queued") // queued | sent | failed | dead | no_provider | expired
   provider        String? // resend when configured; null with no_provider
   providerRef     String?
   payload         Json         @default("{}")
