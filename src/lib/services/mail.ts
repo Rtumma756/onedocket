@@ -319,14 +319,95 @@ export async function expireEmailDelivery(
 }
 
 /** Scrub a terminal row's payload if it still carries the body
- *  (legacy rows sent/dead before MED-1). */
-async function scrubTerminalPayload(db: Db, row: DeliveryRow): Promise<void> {
-  if (payloadIsRedacted(row.payload)) return;
+ *  (legacy rows sent/dead before MED-1). Returns whether the row is
+ *  now redacted (already-redacted counts as done). */
+async function scrubTerminalPayload(db: Db, row: DeliveryRow): Promise<boolean> {
+  if (payloadIsRedacted(row.payload)) return true;
   const reason = row.status === "sent" ? "sent" : row.status === "expired" ? "expired" : "dead";
-  await db.emailDelivery.update({
+  return db.emailDelivery.update({
     where: { id: row.id },
     data: { payload: redactedEmailPayload(row.template, reason) },
-  }).catch(() => undefined);
+  }).then(() => true).catch(() => false);
+}
+
+/** Bulk-expire stale pending rows (QA LOW-4): one updateMany per
+ *  template instead of a row-at-a-time expiry, so a backlog of stale
+ *  rows is swept cheaply and never consumes the drain's send budget.
+ *  The status guard keeps a row concurrently sent/expired by another
+ *  drain from being clobbered. Returns rows actually expired. */
+async function expireEmailDeliveriesBulk(
+  db: Db,
+  rows: { id: string; template: string }[],
+): Promise<number> {
+  const byTemplate = new Map<string, string[]>();
+  for (const row of rows) {
+    const ids = byTemplate.get(row.template) ?? [];
+    ids.push(row.id);
+    byTemplate.set(row.template, ids);
+  }
+  let expired = 0;
+  for (const [template, ids] of byTemplate) {
+    const res = await db.emailDelivery.updateMany({
+      where: { id: { in: ids }, status: { in: ["queued", "no_provider", "failed"] } },
+      data: {
+        status: "expired",
+        payload: redactedEmailPayload(template, "expired"),
+        nextAttemptAt: null,
+        lastError: `expired_before_send: ${template} email passed its send window and was not sent`,
+      },
+    });
+    expired += res.count;
+  }
+  return expired;
+}
+
+/** Scrub EVERY terminal row still carrying a payload body (QA
+ *  LOW-3). The old drain took the oldest `limit` terminal rows and
+ *  skipped already-redacted ones in memory, so once `limit` redacted
+ *  rows sat at the head of the queue a legacy token-bearing row
+ *  behind them was never reached — starvation forever. The query now
+ *  filters to unredacted payloads only and batches loop until none
+ *  remain. Raw SQL because a Prisma JSON-path filter cannot express
+ *  "redacted is not true" for rows where the key is absent (the
+ *  path evaluates to SQL NULL and NOT NULL is NULL, excluding
+ *  exactly the legacy rows); jsonb containment has no such hole:
+ *  {text:…} does not contain {redacted:true}, {redacted:true,…}
+ *  does. A no-progress batch (updates failing) breaks the loop
+ *  rather than spinning. Returns rows scrubbed. */
+async function scrubLegacyTerminalPayloads(db: Db): Promise<number> {
+  const BATCH = 500;
+  let scrubbed = 0;
+  for (;;) {
+    const rows = await db.$queryRaw<{ id: string; template: string; status: string }[]>`
+      SELECT "id", "template", "status" FROM "email_deliveries"
+      WHERE "status" IN ('sent', 'dead', 'expired')
+        AND NOT ("payload" @> '{"redacted": true}'::jsonb)
+      ORDER BY "createdAt" ASC, "id" ASC
+      LIMIT ${BATCH}`;
+    if (!rows.length) break;
+    // One updateMany per (status, template): the redacted payload
+    // records both. Status guard avoids clobbering a row whose
+    // status changed under us.
+    const groups = new Map<string, { status: string; template: string; ids: string[] }>();
+    for (const row of rows) {
+      const k = `${row.status}|${row.template}`;
+      const g = groups.get(k) ?? { status: row.status, template: row.template, ids: [] };
+      g.ids.push(row.id);
+      groups.set(k, g);
+    }
+    let progressed = 0;
+    for (const g of groups.values()) {
+      const reason = g.status === "sent" ? "sent" : g.status === "expired" ? "expired" : "dead";
+      const res = await db.emailDelivery.updateMany({
+        where: { id: { in: g.ids }, status: g.status },
+        data: { payload: redactedEmailPayload(g.template, reason) },
+      }).catch(() => ({ count: 0 }));
+      progressed += res.count;
+    }
+    scrubbed += progressed;
+    if (progressed === 0 || rows.length < BATCH) break;
+  }
+  return scrubbed;
 }
 
 /** Attempt one delivery row now. Never throws for a provider failure;
@@ -453,7 +534,18 @@ export async function sendMail(
  *  payload still carries a body (legacy sent/dead) are scrubbed.
  *  Called from the daily cron; backoff times are honoured on drain,
  *  so with daily cron a retry may wait until the next drain —
- *  labelled in the UI. */
+ *  labelled in the UI.
+ *
+ *  QA LOW-4: `limit` is the SEND budget only. Pending rows are
+ *  scanned oldest-first in batches; stale rows are bulk-expired as
+ *  the scan passes them and not-yet-sendable rows (backoff, no
+ *  provider) are skipped — neither consumes the budget, and the
+ *  scan keeps going until `limit` sendable rows are collected or
+ *  the queue is exhausted. A fresh row queued behind any number of
+ *  stale rows therefore sends in the same drain instead of waiting
+ *  (with daily cron, possibly past its own TTL). QA LOW-3: the
+ *  legacy-payload scrub filters unredacted rows in the query and
+ *  loops until none remain (see scrubLegacyTerminalPayloads). */
 export async function drainEmailQueue(
   db: Db,
   opts: { limit?: number; env?: Record<string, string | undefined>; fetchFn?: MailFetch; now?: Date } = {},
@@ -465,22 +557,52 @@ export async function drainEmailQueue(
   const now = opts.now ?? new Date();
   const config = mailConfig(env);
   const limit = opts.limit ?? 50;
-  const rows = await db.emailDelivery.findMany({
-    where: { status: { in: ["queued", "no_provider", "failed"] } },
-    orderBy: { createdAt: "asc" },
-    take: limit,
-  });
   const out = { attempted: 0, sent: 0, failed: 0, dead: 0, noProvider: 0, expired: 0, scrubbed: 0 };
-  for (const row of rows) {
-    if (emailExpiresAt(row).getTime() <= now.getTime()) {
-      await expireEmailDelivery(db, row, now);
-      out.expired++;
-      continue;
+  if (limit <= 0) return out;
+
+  const SCAN_BATCH = 500;
+  const sendable: Awaited<ReturnType<typeof db.emailDelivery.findMany>> = [];
+  // Keyset pagination on (createdAt, id): rows expire (leave the
+  // pending set) as the scan passes them, so an offset or a Prisma
+  // cursor record would drift; the keyset position does not.
+  let after: { createdAt: Date; id: string } | undefined;
+  while (sendable.length < limit) {
+    const rows = await db.emailDelivery.findMany({
+      where: {
+        status: { in: ["queued", "no_provider", "failed"] },
+        ...(after
+          ? {
+              OR: [
+                { createdAt: { gt: after.createdAt } },
+                { createdAt: after.createdAt, id: { gt: after.id } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: SCAN_BATCH,
+    });
+    if (!rows.length) break;
+    after = { createdAt: rows[rows.length - 1].createdAt, id: rows[rows.length - 1].id };
+    const stale: { id: string; template: string }[] = [];
+    for (const row of rows) {
+      if (emailExpiresAt(row).getTime() <= now.getTime()) {
+        stale.push({ id: row.id, template: row.template });
+        continue;
+      }
+      // Not sendable yet: failed rows wait out their backoff;
+      // no_provider rows wait for a provider to exist. Skipped
+      // without consuming the send budget; a later drain (or the
+      // provider appearing) picks them up.
+      if (row.status === "failed" && row.nextAttemptAt && row.nextAttemptAt.getTime() > now.getTime()) continue;
+      if (row.status === "no_provider" && !config.configured) continue;
+      if (sendable.length < limit) sendable.push(row);
     }
-    // Not sendable yet: failed rows wait out their backoff;
-    // no_provider rows wait for a provider to exist.
-    if (row.status === "failed" && row.nextAttemptAt && row.nextAttemptAt.getTime() > now.getTime()) continue;
-    if (row.status === "no_provider" && !config.configured) continue;
+    if (stale.length) out.expired += await expireEmailDeliveriesBulk(db, stale);
+    if (rows.length < SCAN_BATCH) break;
+  }
+
+  for (const row of sendable) {
     out.attempted++;
     const r = await attemptEmailDelivery(db, row, { env, fetchFn: opts.fetchFn, now });
     if (r.status === "sent") out.sent++;
@@ -489,16 +611,8 @@ export async function drainEmailQueue(
     else if (r.status === "expired") out.expired++;
     else out.failed++;
   }
-  // Legacy terminal rows: purge any payload body still stored.
-  const terminal = await db.emailDelivery.findMany({
-    where: { status: { in: ["sent", "dead", "expired"] } },
-    orderBy: { createdAt: "asc" },
-    take: limit,
-  });
-  for (const row of terminal) {
-    if (payloadIsRedacted(row.payload)) continue;
-    await scrubTerminalPayload(db, row);
-    out.scrubbed++;
-  }
+  // Legacy terminal rows: purge any payload body still stored,
+  // however many already-redacted rows precede them (LOW-3).
+  out.scrubbed = await scrubLegacyTerminalPayloads(db);
   return out;
 }

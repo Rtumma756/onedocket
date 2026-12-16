@@ -667,12 +667,36 @@ export interface WebhookPostResult { status: number | null; body: string; error?
 
 /** POST one signed delivery. Redirects are never followed (3xx is a
  *  failed delivery); the validating lookup re-checks at connect time;
- *  the response body is capped while streaming. */
+ *  the response body is capped while streaming.
+ *  Defence in depth (QA LOW-2): an IP-literal target is asserted
+ *  public HERE, before any socket opens — Node's net layer skips the
+ *  `lookup` option entirely for IP literals, so the connect-time
+ *  validating lookup never sees them. The only production caller
+ *  (attemptDelivery) pre-validates via validateWebhookTarget, but
+ *  this function must not depend on that: a future caller passing a
+ *  literal private/loopback/metadata URL gets an SSRF-blocked result,
+ *  never a connection. The test-env allowLoopback opt-in still
+ *  permits a loopback literal (and only loopback — every other
+ *  non-public literal stays blocked, matching validateWebhookTarget).
+ *  Non-canonical literal spellings (2130706433, 0x7f000001, 127.1)
+ *  are normalised to dotted-quad by the URL parser before this
+ *  check, and IPv4-mapped/compatible IPv6 literals are judged by
+ *  their embedded IPv4 address via isPublicIp/isLoopbackIp. */
 export async function postWebhookSigned(
   url: string, rawBody: string, secret: string, eventId: string,
   opts: { allowLoopback?: boolean; timeoutMs?: number; lookupFn?: DnsLookupFn } = {},
 ): Promise<WebhookPostResult> {
   const parsed = new URL(url);
+  const literalHost = bareHostname(parsed.hostname);
+  if (isIP(literalHost)) {
+    const loopbackOptIn = opts.allowLoopback === true && isLoopbackIp(literalHost);
+    if (!loopbackOptIn && !isPublicIp(literalHost)) {
+      return {
+        status: null, body: "",
+        error: `SSRF blocked: '${literalHost}' is a non-public IP-literal target.`,
+      };
+    }
+  }
   const timestampSec = Math.floor(Date.now() / 1000);
   const signature = signWebhookPayload(secret, timestampSec, rawBody);
   const isHttps = parsed.protocol === "https:";

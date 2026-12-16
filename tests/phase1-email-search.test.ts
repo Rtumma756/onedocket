@@ -465,6 +465,102 @@ describe.skipIf(!TEST_DB)("phase1 email/search — integration (real Postgres)",
     await db!.emailDelivery.deleteMany();
   });
 
+  // QA LOW-4: stale rows must not consume the drain's send budget.
+  // 55 stale rows ahead of one fresh row at the cron limit of 50:
+  // the fresh row sends in the SAME drain (pre-fix it waited for a
+  // second drain — with daily cron it could pass its TTL unsent).
+  it("drain limit: fresh row behind 55 stale rows sends in the same drain (LOW-4)", async () => {
+    await db!.emailDelivery.deleteMany();
+    const env = { RESEND_API_KEY: "re_test", MAIL_FROM: "SecurCase <mail@securcase.example>" };
+    let sends = 0;
+    const okFetch: MailFetch = async () => {
+      sends++;
+      return { ok: true, status: 200, json: async () => ({ id: `re_low4_${sends}` }) };
+    };
+    const now = Date.now();
+    await db!.emailDelivery.createMany({
+      data: Array.from({ length: 55 }, (_, i) => ({
+        organizationId: orgA, recipientEmail: "pat@example.com", template: "password_reset",
+        subject: "Reset", status: "no_provider",
+        payload: {
+          text: `https://securcase.example/auth/reset?token=stale-${i}`,
+          expiresAt: new Date(now - 2 * 3_600_000).toISOString(),
+        },
+        dedupeKey: `low4-stale-${suffix}-${i}`,
+        createdAt: new Date(now - 2 * 24 * 3_600_000 + i * 1000),
+      })),
+    });
+    const fresh = await queueEmail(db!, orgA, {
+      to: "pat@example.com", template: "password_reset",
+      data: { name: "Pat", token: "fresh-low4-token" }, dedupeKey: `low4-fresh-${suffix}`,
+    }, {});
+
+    const drained = await drainEmailQueue(db!, { limit: 50, env, fetchFn: okFetch });
+    expect(drained.expired).toBe(55);
+    expect(drained.sent).toBe(1);
+    expect(sends).toBe(1); // only the fresh row reached the provider
+    const freshAfter = await db!.emailDelivery.findUniqueOrThrow({ where: { id: fresh.id } });
+    expect(freshAfter.status).toBe("sent");
+    expect(JSON.stringify(freshAfter.payload)).not.toContain("fresh-low4-token");
+    // Every stale row expired unsent with its payload purged.
+    const staleLeft = await db!.emailDelivery.count({
+      where: { organizationId: orgA, status: { in: ["queued", "no_provider", "failed"] } },
+    });
+    expect(staleLeft).toBe(0);
+    const expiredRows = await db!.emailDelivery.findMany({
+      where: { organizationId: orgA, status: "expired" }, select: { payload: true, lastError: true },
+    });
+    expect(expiredRows).toHaveLength(55);
+    expect(expiredRows.every((r) => (r.payload as { redacted?: boolean }).redacted === true
+      && /expired_before_send/.test(r.lastError ?? ""))).toBe(true);
+
+    await db!.emailDelivery.deleteMany();
+  });
+
+  // QA LOW-3: legacy-payload scrub must not starve behind already-
+  // redacted terminal rows. 55 redacted rows older than the legacy
+  // rows (pre-fix: drain took the oldest 50 terminal rows, skipped
+  // redacted ones in memory, scrubbed 0, forever) — and more legacy
+  // rows than one scrub batch, so the loop must run until none
+  // remain.
+  it("legacy scrub: unredacted payloads behind 55 redacted rows are all scrubbed (LOW-3)", async () => {
+    await db!.emailDelivery.deleteMany();
+    const now = Date.now();
+    await db!.emailDelivery.createMany({
+      data: Array.from({ length: 55 }, (_, i) => ({
+        organizationId: orgA, recipientEmail: "pat@example.com", template: "password_reset",
+        subject: "Reset", status: "sent", sentAt: new Date(now - 3 * 24 * 3_600_000),
+        payload: { redacted: true, reason: "sent", template: "password_reset" },
+        dedupeKey: `low3-redacted-${suffix}-${i}`,
+        createdAt: new Date(now - 3 * 24 * 3_600_000 + i * 1000),
+      })),
+    });
+    await db!.emailDelivery.createMany({
+      data: Array.from({ length: 501 }, (_, i) => ({
+        organizationId: orgA, recipientEmail: "pat@example.com", template: "password_reset",
+        subject: "Reset", status: i % 2 ? "dead" : "sent",
+        payload: { text: `https://securcase.example/auth/reset?token=legacy-low3-${i}` },
+        dedupeKey: `low3-legacy-${suffix}-${i}`,
+        createdAt: new Date(now - 2 * 24 * 3_600_000 + i * 1000),
+      })),
+    });
+
+    const drained = await drainEmailQueue(db!, { limit: 50, env: {} });
+    expect(drained.scrubbed).toBe(501);
+
+    const legacy = await db!.emailDelivery.findMany({
+      where: { organizationId: orgA, dedupeKey: { startsWith: `low3-legacy-${suffix}-` } },
+      select: { payload: true, status: true },
+    });
+    expect(legacy).toHaveLength(501);
+    expect(legacy.every((r) => (r.payload as { redacted?: boolean }).redacted === true
+      && !JSON.stringify(r.payload).includes("legacy-low3"))).toBe(true);
+    // A second drain finds nothing left to scrub.
+    expect((await drainEmailQueue(db!, { limit: 50, env: {} })).scrubbed).toBe(0);
+
+    await db!.emailDelivery.deleteMany();
+  });
+
   it("reminders: confirmed only (G3), deduped, clientVisible + firm-only email, overdue escalation", async () => {
     const mkEntry = (title: string, status: string, dueOffset: number, extra: Record<string, unknown> = {}) =>
       db!.docketEntry.create({

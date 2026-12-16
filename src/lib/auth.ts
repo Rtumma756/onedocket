@@ -155,6 +155,19 @@ export async function destroySession(db: PrismaClient, token: string): Promise<v
 // used to enumerate accounts. A successful sign-in clears the pair's
 // failure rows. The lockout is audited when the account exists (an
 // unknown email has no organisation to audit under).
+// QA MED-3b: the check-then-record sequence was racy — a parallel
+// burst of wrong passwords/codes all passed the lockout check before
+// any failure row landed (30/30 concurrent wrong TOTP codes were
+// processed). Attempts now CLAIM a slot atomically before the
+// credential is verified (claimAttempt below): under a per-bucket
+// advisory lock the in-window failures are counted and, if below the
+// cap, the attempt row is inserted in the same transaction. At most
+// MAX attempts per window ever reach verification, however parallel
+// the burst; the rest are refused as locked without being verified.
+// A failed verification leaves its claim row as the failure record
+// (sequential behaviour/messages unchanged); success clears the
+// bucket as before. A crash between claim and verify leaves the row
+// counting as a failure — fail-closed, and it ages out of the window.
 // The IP half of the key MUST come from trustedClientIp
 // (src/lib/client-ip.ts: x-real-ip, else the LAST x-forwarded-for
 // entry Vercel appended) — the first XFF entry is client-spoofable
@@ -169,10 +182,26 @@ function loginAttemptKey(email: string, ipAddress?: string): { email: string; ip
   };
 }
 
+type AttemptKey = { email: string; ipHash: string };
+
+/** Lockout seconds from in-window failure timestamps (oldest first). */
+function lockoutFromFailures(
+  failures: { createdAt: Date }[],
+  maxFailures: number,
+  windowMs: number,
+  now: Date,
+): number {
+  if (failures.length < maxFailures) return 0;
+  // Locked until enough old failures leave the window: the failure
+  // that must expire is the (count - MAX + 1)-th oldest.
+  const mustExpire = failures[failures.length - maxFailures];
+  return Math.max(1, Math.ceil((mustExpire.createdAt.getTime() + windowMs - now.getTime()) / 1000));
+}
+
 /** Shared sliding-window lockout over RegistrationAttempt failure rows. */
 async function lockoutSeconds(
   db: PrismaClient,
-  key: { email: string; ipHash: string },
+  key: AttemptKey,
   maxFailures: number,
   windowMs: number,
   now: Date,
@@ -183,11 +212,99 @@ async function lockoutSeconds(
     orderBy: { createdAt: "asc" },
     select: { createdAt: true },
   });
-  if (failures.length < maxFailures) return 0;
-  // Locked until enough old failures leave the window: the failure
-  // that must expire is the (count - MAX + 1)-th oldest.
-  const mustExpire = failures[failures.length - maxFailures];
-  return Math.max(1, Math.ceil((mustExpire.createdAt.getTime() + windowMs - now.getTime()) / 1000));
+  return lockoutFromFailures(failures, maxFailures, windowMs, now);
+}
+
+type AttemptClaim =
+  | { claimed: true; failuresAfterClaim: number }
+  | { claimed: false; retryAfterSeconds: number };
+
+/** Atomically claim one verification slot in a bucket (QA MED-3b).
+ *  A transaction-scoped advisory lock keyed by the bucket serialises
+ *  concurrent claims for that bucket only (other buckets proceed in
+ *  parallel): count in-window failures, refuse as locked at/over the
+ *  cap, otherwise insert the attempt row before returning. The row
+ *  IS the failure record if verification then fails, so a parallel
+ *  burst can never get more than maxFailures verifications per
+ *  window — claims beyond the cap are refused unverified, exactly
+ *  like a sequential attempt made while locked (and, like it, leave
+ *  no failure row). The transaction is deliberately tiny (lock +
+ *  count + insert) so the lock is never held across bcrypt/TOTP
+ *  verification. */
+async function claimAttempt(
+  db: PrismaClient,
+  key: AttemptKey,
+  maxFailures: number,
+  windowMs: number,
+): Promise<AttemptClaim> {
+  // Under a burst, claims queue on the advisory lock (and, in one
+  // process, behind synchronous bcrypt verifications), so the
+  // transaction gets a generous wait/timeout budget; if it still
+  // expires, re-check the bucket — by then it is normally locked,
+  // and the honest answer is the locked refusal, never a 500 — and
+  // otherwise retry the claim. A retry after an ambiguous commit
+  // can double-count one attempt; that only ever tightens the
+  // lockout, never loosens it.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await claimAttemptOnce(db, key, maxFailures, windowMs);
+    } catch (e) {
+      if (attempt >= 2 || !isClaimContentionError(e)) throw e;
+      const retryAfterSeconds = await lockoutSeconds(db, key, maxFailures, windowMs, new Date());
+      if (retryAfterSeconds > 0) return { claimed: false, retryAfterSeconds };
+    }
+  }
+}
+
+function isClaimContentionError(e: unknown): boolean {
+  const code = (e as { code?: unknown })?.code;
+  if (code === "P2028" || code === "P2034") return true;
+  const message = e instanceof Error ? e.message : String(e);
+  return /transaction.*(timeout|already closed)|unable to start a transaction/i.test(message);
+}
+
+async function claimAttemptOnce(
+  db: PrismaClient,
+  key: AttemptKey,
+  maxFailures: number,
+  windowMs: number,
+): Promise<AttemptClaim> {
+  const now = new Date();
+  return db.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${key.email}|${key.ipHash}`}, 0))`;
+    const since = new Date(now.getTime() - windowMs);
+    const failures = await tx.registrationAttempt.findMany({
+      where: { email: key.email, ipHash: key.ipHash, createdAt: { gte: since } },
+      orderBy: { createdAt: "asc" },
+      select: { createdAt: true },
+    });
+    if (failures.length >= maxFailures) {
+      return {
+        claimed: false as const,
+        retryAfterSeconds: lockoutFromFailures(failures, maxFailures, windowMs, now),
+      };
+    }
+    await tx.registrationAttempt.create({ data: key });
+    return { claimed: true as const, failuresAfterClaim: failures.length + 1 };
+  }, { maxWait: 15_000, timeout: 15_000 });
+}
+
+/** Audit the lockout once, from the failed attempt whose claim
+ *  reached the cap — in a burst that is exactly one attempt, the
+ *  same single audit the sequential path produced. The live re-check
+ *  suppresses the audit if a concurrent success already cleared the
+ *  bucket (then nothing is actually locked). */
+async function auditIfLockoutCrossed(
+  db: PrismaClient,
+  key: AttemptKey,
+  maxFailures: number,
+  windowMs: number,
+  claim: { failuresAfterClaim: number },
+  event: Parameters<typeof writeAuditEvent>[1],
+): Promise<void> {
+  if (claim.failuresAfterClaim !== maxFailures) return;
+  if ((await lockoutSeconds(db, key, maxFailures, windowMs, new Date())) <= 0) return;
+  await writeAuditEvent(db, event).catch(() => undefined);
 }
 
 /** Seconds until the email+IP pair may try again, or 0 if not locked. */
@@ -233,42 +350,48 @@ export async function mfaLockoutSeconds(
   return lockoutSeconds(db, mfaAttemptKey(userId, ipAddress), MFA_MAX_FAILURES, MFA_WINDOW_MS, now);
 }
 
-async function recordMfaFailure(
-  db: PrismaClient,
-  user: User,
-  ipAddress: string | undefined,
-): Promise<void> {
-  await db.registrationAttempt.create({ data: mfaAttemptKey(user.id, ipAddress) });
-  if ((await mfaLockoutSeconds(db, user.id, ipAddress)) > 0) {
-    await writeAuditEvent(db, {
-      organizationId: user.organizationId,
-      actorId: null,
-      action: "auth.mfa.locked",
-      entityType: "User",
-      entityId: user.id,
-      after: { windowMinutes: MFA_WINDOW_MS / 60000, maxFailures: MFA_MAX_FAILURES },
-    }).catch(() => undefined);
-  }
-}
-
-async function recordLoginFailure(
+/** A failed login: the claim row already stands as the failure
+ *  record (MED-3b); audit the lockout if this failure crossed the
+ *  cap and the account exists. */
+async function auditLoginFailure(
   db: PrismaClient,
   email: string,
   ipAddress: string | undefined,
   user: User | null,
+  claim: { failuresAfterClaim: number },
 ): Promise<void> {
-  const key = loginAttemptKey(email, ipAddress);
-  await db.registrationAttempt.create({ data: key });
-  if (user && (await loginLockoutSeconds(db, email, ipAddress)) > 0) {
-    await writeAuditEvent(db, {
+  if (!user) return;
+  await auditIfLockoutCrossed(
+    db, loginAttemptKey(email, ipAddress), LOGIN_MAX_FAILURES, LOGIN_WINDOW_MS, claim,
+    {
       organizationId: user.organizationId,
       actorId: null,
       action: "auth.login.locked",
       entityType: "User",
       entityId: user.id,
       after: { email, windowMinutes: LOGIN_WINDOW_MS / 60000, maxFailures: LOGIN_MAX_FAILURES },
-    }).catch(() => undefined);
-  }
+    },
+  );
+}
+
+/** A failed MFA verify: same claim-row/audit contract as login. */
+async function auditMfaFailure(
+  db: PrismaClient,
+  user: User,
+  ipAddress: string | undefined,
+  claim: { failuresAfterClaim: number },
+): Promise<void> {
+  await auditIfLockoutCrossed(
+    db, mfaAttemptKey(user.id, ipAddress), MFA_MAX_FAILURES, MFA_WINDOW_MS, claim,
+    {
+      organizationId: user.organizationId,
+      actorId: null,
+      action: "auth.mfa.locked",
+      entityType: "User",
+      entityId: user.id,
+      after: { windowMinutes: MFA_WINDOW_MS / 60000, maxFailures: MFA_MAX_FAILURES },
+    },
+  );
 }
 
 export type SignInResult =
@@ -283,8 +406,14 @@ export async function signIn(
   opts: { userAgent?: string; ipAddress?: string } = {},
 ): Promise<SignInResult> {
   const normalized = email.trim().toLowerCase();
-  const retryAfterSeconds = await loginLockoutSeconds(db, normalized, opts.ipAddress);
-  if (retryAfterSeconds > 0) {
+  // Claim a verification slot atomically BEFORE checking the password
+  // (MED-3b): once locked — including by a parallel burst that filled
+  // the bucket moments ago — even the correct password is refused.
+  const claim = await claimAttempt(
+    db, loginAttemptKey(normalized, opts.ipAddress), LOGIN_MAX_FAILURES, LOGIN_WINDOW_MS,
+  );
+  if (!claim.claimed) {
+    const retryAfterSeconds = claim.retryAfterSeconds;
     const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
     return {
       ok: false,
@@ -296,13 +425,14 @@ export async function signIn(
   const user = await db.user.findUnique({ where: { email: normalized } });
   // Pending users (self-registered, not yet accepted — spec §2.3) sign
   // in normally and land in the waiting room; they see no firm data.
-  // Suspended (and invited) users still get the generic refusal.
+  // Suspended (and invited) users still get the generic refusal. The
+  // claim row stands as the failure record either way.
   if (!user || (user.status !== "active" && user.status !== "pending")) {
-    await recordLoginFailure(db, normalized, opts.ipAddress, user);
+    await auditLoginFailure(db, normalized, opts.ipAddress, user, claim);
     return { ok: false, error: "Invalid email or password." };
   }
   if (!verifyPassword(password, user.passwordHash)) {
-    await recordLoginFailure(db, normalized, opts.ipAddress, user);
+    await auditLoginFailure(db, normalized, opts.ipAddress, user, claim);
     return { ok: false, error: "Invalid email or password." };
   }
   // Success clears this pair's failure history.
@@ -395,10 +525,14 @@ export async function verifyMfa(
   const ctx = await getSessionContext(db, token);
   if (!ctx) return { ok: false, error: "Your session expired. Sign in again." };
   const user = ctx.user;
-  // Rate limit BEFORE checking the code: once locked, even the
-  // correct code is refused until the window clears (QA MED-3).
-  const retryAfterSeconds = await mfaLockoutSeconds(db, user.id, opts.ipAddress);
-  if (retryAfterSeconds > 0) {
+  // Claim a verification slot atomically BEFORE checking the code
+  // (QA MED-3/MED-3b): once locked — including by a parallel burst —
+  // even the correct code is refused until the window clears.
+  const claim = await claimAttempt(
+    db, mfaAttemptKey(user.id, opts.ipAddress), MFA_MAX_FAILURES, MFA_WINDOW_MS,
+  );
+  if (!claim.claimed) {
+    const retryAfterSeconds = claim.retryAfterSeconds;
     const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
     return {
       ok: false,
@@ -439,7 +573,8 @@ export async function verifyMfa(
       return { ok: true };
     }
   }
-  await recordMfaFailure(db, user, opts.ipAddress);
+  // The claim row stands as the failure record (MED-3b).
+  await auditMfaFailure(db, user, opts.ipAddress, claim);
   return { ok: false, error: "That code did not match. Try again, or use a backup code." };
 }
 

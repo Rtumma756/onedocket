@@ -625,4 +625,86 @@ describe.skipIf(!TEST_DB)("phase1 passkey — integration (real Postgres)", () =
       ipAddress: realIp,
     })).ok).toBe(true);
   });
+
+  // QA MED-3b: the lockout claim is atomic, so a parallel burst
+  // cannot slip extra guesses past the check-then-record race
+  // (pre-fix probe: 30/30 concurrent wrong TOTP codes processed,
+  // 0 locked; 20/20 concurrent wrong passwords processed). Exactly
+  // 10 attempts reach verification; the rest are refused as locked
+  // unverified and leave no failure row; the correct credential
+  // after the burst is refused; the lockout is audited exactly once.
+  it("parallel burst: 30 concurrent wrong TOTP codes lock after 10, correct code refused", async () => {
+    const ip = "198.51.100.202";
+    let wrong = "000000";
+    while (verifyTotp(ownerSecret, wrong)) {
+      wrong = String(Number(wrong) + 1).padStart(6, "0");
+    }
+    const signedIn = await signIn(db!, ownerEmail, PASSWORD, { ipAddress: ip });
+    expect(signedIn.ok).toBe(true);
+    if (!signedIn.ok) throw new Error("sign-in failed");
+    const token = signedIn.token;
+
+    const auditWhere = { organizationId: orgA, action: "auth.mfa.locked", entityId: ownerId };
+    const auditsBefore = await db!.auditEvent.count({ where: auditWhere });
+
+    const results = await Promise.all(
+      Array.from({ length: 30 }, () => verifyMfa(db!, token, wrong, { ipAddress: ip })),
+    );
+    const processed = results.filter((r) => !r.locked);
+    const locked = results.filter((r) => r.locked);
+    expect(processed).toHaveLength(10);
+    expect(processed.every((r) => !r.ok && /did not match/.test(r.error ?? ""))).toBe(true);
+    expect(locked).toHaveLength(20);
+    expect(locked.every((r) => !r.ok && (r.retryAfterSeconds ?? 0) > 0
+      && /Too many incorrect codes/.test(r.error ?? ""))).toBe(true);
+
+    // Exactly 10 failure rows: refused claims recorded nothing.
+    const ipHash = createHash("sha256").update(`mfa:${ip}`).digest("hex");
+    expect(await db!.registrationAttempt.count({
+      where: { email: `mfa:${ownerId}`, ipHash },
+    })).toBe(10);
+    expect(await mfaLockoutSeconds(db!, ownerId, ip)).toBeGreaterThan(0);
+
+    // The correct code after the burst is refused as locked.
+    const correct = await verifyMfa(db!, token, authenticator.generate(ownerSecret), { ipAddress: ip });
+    expect(correct.ok).toBe(false);
+    expect(correct.locked).toBe(true);
+
+    // One lockout audit for the whole burst, as sequentially.
+    expect(await db!.auditEvent.count({ where: auditWhere })).toBe(auditsBefore + 1);
+  }, 120_000);
+
+  it("parallel burst: 20 concurrent wrong passwords lock after 10, correct password refused", async () => {
+    const ip = "198.51.100.201";
+    const auditWhere = { organizationId: orgA, action: "auth.login.locked", entityId: ownerId };
+    const auditsBefore = await db!.auditEvent.count({ where: auditWhere });
+
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => signIn(db!, ownerEmail, "wrong-password", { ipAddress: ip })),
+    );
+    const failures = results.filter(
+      (r): r is Extract<typeof r, { ok: false }> => !r.ok,
+    );
+    expect(failures).toHaveLength(20);
+    const processed = failures.filter((r) => !r.locked);
+    const locked = failures.filter((r) => r.locked);
+    expect(processed).toHaveLength(10);
+    expect(processed.every((r) => r.error === "Invalid email or password.")).toBe(true);
+    expect(locked).toHaveLength(10);
+    expect(locked.every((r) => (r.retryAfterSeconds ?? 0) > 0
+      && /Too many failed sign-in attempts/.test(r.error))).toBe(true);
+
+    const ipHash = createHash("sha256").update(`login:${ip}`).digest("hex");
+    expect(await db!.registrationAttempt.count({
+      where: { email: `login:${ownerEmail}`, ipHash },
+    })).toBe(10);
+    expect(await loginLockoutSeconds(db!, ownerEmail, ip)).toBeGreaterThan(0);
+
+    // The correct password after the burst is refused as locked.
+    const correct = await signIn(db!, ownerEmail, PASSWORD, { ipAddress: ip });
+    expect(correct.ok).toBe(false);
+    if (!correct.ok) expect(correct.locked).toBe(true);
+
+    expect(await db!.auditEvent.count({ where: auditWhere })).toBe(auditsBefore + 1);
+  }, 120_000);
 });

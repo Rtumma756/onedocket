@@ -187,6 +187,56 @@ describe("phase1 api — webhook connect-time SSRF lookup (unit, HIGH-1)", () =>
       server.close();
     }
   });
+
+  // QA LOW-2 (defence in depth): Node skips the lookup option for
+  // IP-literal hosts, so postWebhookSigned ALONE — with no
+  // validateWebhookTarget pre-check by the caller — must refuse
+  // literal private/loopback/metadata targets before connecting.
+  it("postWebhookSigned itself rejects IP-literal non-public targets (LOW-2)", async () => {
+    const { server, hits, port } = await stubServer();
+    try {
+      const literals = [
+        `http://127.0.0.1:${port}/hook`,
+        `http://[::1]:${port}/hook`,
+        `https://169.254.169.254:${port}/hook`,
+        `http://10.0.0.5:${port}/hook`,
+        `http://192.168.1.10:${port}/hook`,
+        `http://[::ffff:7f00:1]:${port}/hook`,
+        `http://[fe80::1]:${port}/hook`,
+        `http://0.0.0.0:${port}/hook`,
+        // Non-canonical spellings: the URL parser normalises these
+        // to 127.0.0.1 before the literal check sees them.
+        `http://2130706433:${port}/hook`,
+        `http://0x7f000001:${port}/hook`,
+        `http://127.1:${port}/hook`,
+      ];
+      for (const url of literals) {
+        const result = await postWebhookSigned(url, '{"id":"evt-lit"}', "whsec_test", "evt-lit");
+        expect(result.status, url).toBeNull();
+        expect(result.error, url).toMatch(/SSRF blocked/);
+      }
+      expect(hits).toHaveLength(0);
+
+      // The test-env opt-in still permits a loopback literal (the
+      // stub), and ONLY loopback: a private literal stays blocked
+      // even with allowLoopback.
+      const allowed = await postWebhookSigned(
+        `http://127.0.0.1:${port}/hook`, '{"id":"evt-lit-ok"}', "whsec_test", "evt-lit-ok",
+        { allowLoopback: true },
+      );
+      expect(allowed.status).toBe(200);
+      expect(hits).toHaveLength(1);
+      const stillBlocked = await postWebhookSigned(
+        `http://10.0.0.5:${port}/hook`, '{"id":"evt-lit-no"}', "whsec_test", "evt-lit-no",
+        { allowLoopback: true },
+      );
+      expect(stillBlocked.status).toBeNull();
+      expect(stillBlocked.error).toMatch(/SSRF blocked/);
+      expect(hits).toHaveLength(1);
+    } finally {
+      server.close();
+    }
+  });
 });
 
 describe("phase1 api — HMAC signing (unit)", () => {
