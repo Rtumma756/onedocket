@@ -44,6 +44,7 @@ async function ProfileContent() {
           {canAdmin && (
             <p className="mt-3 text-[15px]"><Link href="/app/admin/firm">Open the firm profile →</Link></p>
           )}
+          <p className="mt-3 text-[15px]"><Link href="/app/profile/security">Security — passkeys &amp; sessions →</Link></p>
         </Card>
       </div>
     );
@@ -78,6 +79,7 @@ async function ProfileContent() {
         ) : (
           <p className="text-[15px]">Add an authenticator for extra security — optional, never required. <Link href="/auth/mfa/setup">Set up an authenticator</Link></p>
         )}
+        <p className="mt-3 text-[15px]"><Link href="/app/profile/security">Security — passkeys &amp; sessions →</Link></p>
       </Card>
       <Card className="mb-6">
         <h2>Notifications {unread > 0 ? <Pill tone="amber">{unread} unread</Pill> : null}</h2>

@@ -36,9 +36,11 @@ Cross-cutting honest fallbacks (apply to every slice):
   in practice wait until the next daily drain. This degraded delay is
   labelled in the admin UI, never hidden. Manual "drain / replay now" in
   admin is the immediate path.
-- **Passkeys:** relying-party identity from `APP_ORIGIN` / `RP_ID` env; if
-  unset, passkey enrolment is shown as not configured rather than guessing an
-  origin.
+- **Passkeys:** relying-party identity from `APP_ORIGIN` / `RP_ID` env when
+  set; if unset, derived from the request host and labelled as such in the
+  UI (Slice D decision — a Preview domain differs per deployment, and a
+  passkey created on Preview will not work on production, or vice versa;
+  the security page says so plainly).
 
 ---
 
@@ -112,7 +114,7 @@ Cross-cutting honest fallbacks (apply to every slice):
   label: on free tier this is an application-level export snapshot, **not**
   a managed PITR backup; the UI must say so.
 
-## Slice D — 5. Document scanning & legal hold (schema now, build later)
+## Capability 5 — Document scanning & legal hold (schema in Slice A; implemented with Slice C below)
 
 - Scan fields on `DocumentVersion`/`IntakeDocument`: `scanStatus`
   (`legacy_unscanned` for pre-existing rows, `pending` for new uploads,
@@ -126,14 +128,57 @@ Cross-cutting honest fallbacks (apply to every slice):
   deletion/retention actions on in-scope records; retention actions are
   review-first, never silent auto-delete of legal records.
 
-## Slice E — 14. Passkeys & session hardening (schema now, build later)
+## Slice D — 14. Passkeys & session hardening (implemented)
 
-- `WebAuthnCredential` / `WebAuthnChallenge` (hashed, expiring, single-use
-  challenges); RP id/origin from `APP_ORIGIN` / `RP_ID` env, unconfigured =
-  labelled not-configured. Passkey sign-in sets `Session.authMethod =
-  'passkey'`; password+TOTP remains available (MFA enrolment rule for firm
-  users unchanged until a separate decision). Session hardening: authMethod
-  recorded, idle/absolute expiry review, revoke-other-sessions in profile.
+- Passkeys via `@simplewebauthn/server` + `@simplewebauthn/browser` (free
+  OSS), adapted from the DigiSign donor routes/tests. Challenges are
+  DB-backed (`WebAuthnChallenge`): sha256-hashed at rest (plaintext
+  recovered from `clientDataJSON` at verify), 5-minute TTL, atomic
+  single-use consume, purpose-bound (`registration` | `authentication`),
+  user-bound where known. Routes under `/api/auth/passkeys/`:
+  `register-options` / `register-verify` (authenticated + MFA-satisfied
+  session required), `auth-options` / `auth-verify` (discoverable
+  credential), `credentials` (list), `remove` (step-up: fresh password or
+  TOTP; revokes other sessions; audited). Adding a passkey also revokes
+  other sessions. RP ID/origin from `RP_ID` / `APP_ORIGIN` env, else
+  derived from the request host with the Preview-domain limitation
+  labelled in the UI.
+- **Semantics decision:** passkey sign-in = passwordless + MFA-satisfied.
+  User verification (Face ID / fingerprint / PIN) is required in both
+  ceremonies; the session is created with `Session.authMethod='passkey'`
+  and `mfaVerifiedAt` set. Password+TOTP is unchanged
+  (`authMethod='password'` / `'password_totp'`). Firm users must enrol
+  TOTP first (recovery path) — passkey registration is refused until
+  then, and the enrolment gate still applies after a passkey sign-in.
+  Auth options are always discoverable (no `allowCredentials`), so they
+  reveal nothing about whether an email exists or has passkeys; an
+  optional email only binds the challenge server-side. Counter
+  regression is rejected and audited; `credentialId` is unique;
+  transports/device type/backed-up/last-used are recorded.
+- Security UI `/app/profile/security` (premium shell, 390px): passkey
+  list/add/remove, active sessions (device, IP, last seen, auth method,
+  current marked), revoke other sessions, honest domain-binding labels.
+  Sign-in page: "Sign in with a passkey" with graceful
+  unsupported-browser fallback; password flow untouched on any failure.
+- Login hardening: password sign-in rate limit, 10 failures per
+  email+IP pair in 15 minutes → lockout with honest message + `429` /
+  `Retry-After`, audited (`auth.login.locked`) when the account exists;
+  failures recorded for unknown emails too (no enumeration); success
+  clears the pair. DB-backed via `RegistrationAttempt` rows in a
+  `login:` namespace (no schema change; registration limits unaffected).
+  Session revocation on password reset already existed (verified:
+  `resetPassword` + `firmResetPassword` delete all sessions) — unchanged.
+  Known gap, later round: TOTP verify attempts are not rate-limited.
+- **SSO: deliberately NOT built in Phase 1.** No donor exists and a half
+  OIDC is worse than none; there is no SSO button or label anywhere in
+  the UI. Phase-later interface notes: per-organisation OIDC config
+  (issuer, client id, encrypted client secret, allowed email domains,
+  JIT provisioning role mapping), authorization-code + PKCE flow,
+  state/nonce in DB-backed single-use rows like `WebAuthnChallenge`,
+  `Session.authMethod='sso'`, firm MFA policy decision (IdP MFA claim
+  `amr`/`acr` vs local TOTP), and a break-glass local Firm Owner
+  password+TOTP path that SSO can never disable. Needs its own spec,
+  threat review and IdP test tenant before any code.
 
 ## Verification bar (every slice)
 

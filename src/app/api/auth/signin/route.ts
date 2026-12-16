@@ -15,7 +15,15 @@ export async function POST(req: NextRequest) {
       userAgent: req.headers.get("user-agent") ?? undefined,
       ipAddress: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? undefined,
     });
-    if (!result.ok) return NextResponse.json({ error: result.error }, { status: 401 });
+    if (!result.ok) {
+      if (result.locked) {
+        return NextResponse.json(
+          { error: result.error },
+          { status: 429, headers: { "Retry-After": String(result.retryAfterSeconds ?? 900) } },
+        );
+      }
+      return NextResponse.json({ error: result.error }, { status: 401 });
+    }
     const res = NextResponse.json({ needsMfa: result.needsMfa });
     res.headers.set("Set-Cookie", sessionCookie(result.token));
     return res;

@@ -12,6 +12,7 @@ import { authenticator } from "otplib";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PrismaClient, User } from "@prisma/client";
 import { getDb } from "./db";
+import { writeAuditEvent } from "./audit";
 
 // DEFECT-1 (Dec 9 fix round): otplib v12 defaults the TOTP verification
 // window to 0 — only the exact current 30-second step is accepted — and
@@ -82,12 +83,24 @@ function hashToken(token: string): string {
 export interface SessionContext {
   user: User & { roles: string[] };
   mfaPending: boolean;
+  /** Phase 1 Slice D: the Session row id + how it authenticated
+   *  (password | password_totp | passkey; null = legacy session).
+   *  Used to mark/revoke "other" sessions without touching this one. */
+  sessionId: string;
+  authMethod: string | null;
 }
 
 export async function createSession(
   db: PrismaClient,
   userId: string,
-  opts: { userAgent?: string; ipAddress?: string } = {},
+  opts: {
+    userAgent?: string;
+    ipAddress?: string;
+    authMethod?: string;
+    /** Set when the ceremony itself satisfies MFA (passkey with user
+     *  verification — see services/passkeys.ts semantics decision). */
+    mfaVerifiedAt?: Date;
+  } = {},
 ): Promise<{ token: string; sessionId: string }> {
   const token = randomBytes(32).toString("hex");
   const session = await db.session.create({
@@ -97,6 +110,8 @@ export async function createSession(
       expiresAt: new Date(Date.now() + SESSION_TTL_MS),
       userAgent: opts.userAgent ?? null,
       ipAddress: opts.ipAddress ?? null,
+      authMethod: opts.authMethod ?? null,
+      mfaVerifiedAt: opts.mfaVerifiedAt ?? null,
     },
   });
   return { token, sessionId: session.id };
@@ -119,6 +134,8 @@ export async function getSessionContext(db: PrismaClient, token: string): Promis
   return {
     user: { ...user, roles: userRoles.map((ur) => ur.role.name) },
     mfaPending: session.mfaVerifiedAt == null,
+    sessionId: session.id,
+    authMethod: session.authMethod,
   };
 }
 
@@ -128,8 +145,69 @@ export async function destroySession(db: PrismaClient, token: string): Promise<v
 
 // ---------- Sign-in ----------
 
+// Login rate limit (Phase 1 Slice D): 10 failed password attempts per
+// email+IP pair inside 15 minutes locks that pair out until the oldest
+// failures age out of the window. DB-backed via RegistrationAttempt
+// rows in a login namespace (email stored as "login:<email>", ipHash as
+// sha256("login:<ip>")) so login failures never consume the separate
+// registration limits and no schema change is needed. Failures are
+// recorded for unknown emails too, so the lockout message cannot be
+// used to enumerate accounts. A successful sign-in clears the pair's
+// failure rows. The lockout is audited when the account exists (an
+// unknown email has no organisation to audit under).
+export const LOGIN_MAX_FAILURES = 10;
+export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+
+function loginAttemptKey(email: string, ipAddress?: string): { email: string; ipHash: string } {
+  return {
+    email: `login:${email}`,
+    ipHash: createHash("sha256").update(`login:${ipAddress?.trim() || "unknown"}`).digest("hex"),
+  };
+}
+
+/** Seconds until the email+IP pair may try again, or 0 if not locked. */
+export async function loginLockoutSeconds(
+  db: PrismaClient,
+  email: string,
+  ipAddress?: string,
+  now: Date = new Date(),
+): Promise<number> {
+  const key = loginAttemptKey(email.trim().toLowerCase(), ipAddress);
+  const since = new Date(now.getTime() - LOGIN_WINDOW_MS);
+  const failures = await db.registrationAttempt.findMany({
+    where: { email: key.email, ipHash: key.ipHash, createdAt: { gte: since } },
+    orderBy: { createdAt: "asc" },
+    select: { createdAt: true },
+  });
+  if (failures.length < LOGIN_MAX_FAILURES) return 0;
+  // Locked until enough old failures leave the window: the failure
+  // that must expire is the (count - MAX + 1)-th oldest.
+  const mustExpire = failures[failures.length - LOGIN_MAX_FAILURES];
+  return Math.max(1, Math.ceil((mustExpire.createdAt.getTime() + LOGIN_WINDOW_MS - now.getTime()) / 1000));
+}
+
+async function recordLoginFailure(
+  db: PrismaClient,
+  email: string,
+  ipAddress: string | undefined,
+  user: User | null,
+): Promise<void> {
+  const key = loginAttemptKey(email, ipAddress);
+  await db.registrationAttempt.create({ data: key });
+  if (user && (await loginLockoutSeconds(db, email, ipAddress)) > 0) {
+    await writeAuditEvent(db, {
+      organizationId: user.organizationId,
+      actorId: null,
+      action: "auth.login.locked",
+      entityType: "User",
+      entityId: user.id,
+      after: { email, windowMinutes: LOGIN_WINDOW_MS / 60000, maxFailures: LOGIN_MAX_FAILURES },
+    }).catch(() => undefined);
+  }
+}
+
 export type SignInResult =
-  | { ok: false; error: string }
+  | { ok: false; error: string; locked?: boolean; retryAfterSeconds?: number }
   | { ok: true; needsMfa: true; token: string }
   | { ok: true; needsMfa: false; token: string };
 
@@ -139,15 +217,36 @@ export async function signIn(
   password: string,
   opts: { userAgent?: string; ipAddress?: string } = {},
 ): Promise<SignInResult> {
-  const user = await db.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+  const normalized = email.trim().toLowerCase();
+  const retryAfterSeconds = await loginLockoutSeconds(db, normalized, opts.ipAddress);
+  if (retryAfterSeconds > 0) {
+    const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+    return {
+      ok: false,
+      locked: true,
+      retryAfterSeconds,
+      error: `Too many failed sign-in attempts. Wait ${minutes} minute${minutes === 1 ? "" : "s"} and try again, or reset your password.`,
+    };
+  }
+  const user = await db.user.findUnique({ where: { email: normalized } });
   // Pending users (self-registered, not yet accepted — spec §2.3) sign
   // in normally and land in the waiting room; they see no firm data.
   // Suspended (and invited) users still get the generic refusal.
   if (!user || (user.status !== "active" && user.status !== "pending")) {
+    await recordLoginFailure(db, normalized, opts.ipAddress, user);
     return { ok: false, error: "Invalid email or password." };
   }
-  if (!verifyPassword(password, user.passwordHash)) return { ok: false, error: "Invalid email or password." };
-  const { token } = await createSession(db, user.id, opts);
+  if (!verifyPassword(password, user.passwordHash)) {
+    await recordLoginFailure(db, normalized, opts.ipAddress, user);
+    return { ok: false, error: "Invalid email or password." };
+  }
+  // Success clears this pair's failure history.
+  const key = loginAttemptKey(normalized, opts.ipAddress);
+  await db.registrationAttempt.deleteMany({ where: { email: key.email, ipHash: key.ipHash } });
+  const { token } = await createSession(db, user.id, {
+    ...opts,
+    authMethod: user.mfaEnabled ? "password_totp" : "password",
+  });
   if (user.mfaEnabled) {
     // Session exists but is NOT fully authenticated until MFA passes.
     return { ok: true, needsMfa: true, token };
@@ -235,7 +334,7 @@ export async function verifyMfa(
   if (user.mfaSecret) {
     try {
       if (verifyTotp(decryptSecret(user.mfaSecret), code)) {
-        await db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date() } });
+        await db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date(), authMethod: "password_totp" } });
         return { ok: true };
       }
     } catch {
@@ -252,7 +351,7 @@ export async function verifyMfa(
     if (backupCodeMatches(code, row.codeHash)) {
       await db.$transaction([
         db.mfaBackupCode.update({ where: { id: row.id }, data: { usedAt: new Date() } }),
-        db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date() } }),
+        db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date(), authMethod: "password_totp" } }),
       ]);
       return { ok: true };
     }
