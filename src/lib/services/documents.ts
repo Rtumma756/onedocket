@@ -12,6 +12,7 @@ import { writeAuditEvent } from "../audit";
 import { matterAccessFor, requireOrgPermission, ValidationError, type Actor, type Db } from "../access";
 import { canSeeDocument } from "../permissions";
 import { notifyUser } from "./notifications";
+import { emitOutboxEvent } from "./api-platform";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per version
 export const DOCUMENT_FOLDERS = ["General", "Pleadings", "Disclosure", "Correspondence", "Evidence", "Internal"] as const;
@@ -97,6 +98,9 @@ export async function uploadDocument(db: Db, actor: Actor, input: UploadInput) {
       mimeType: input.mimeType,
       hash,
       uploadedById: actor.userId,
+      // Phase 1 Slice D: new uploads start pending basic screening
+      // (NOT antivirus); pre-existing rows are 'legacy_unscanned'.
+      scanStatus: "pending",
     },
   });
   await db.document.update({ where: { id: documentId as string }, data: { currentVersionId: version.id } });
@@ -105,6 +109,22 @@ export async function uploadDocument(db: Db, actor: Actor, input: UploadInput) {
     action: "document.upload", entityType: "Document", entityId: documentId,
     after: { matterId: access.matter.id, name, version: versionNumber, sizeBytes: input.bytes.length, hash, clientVisible },
   });
+  // Phase 1 Slice A: webhook outbox event. Privilege-safe: ids and
+  // version only; the document name is included only for non-internal
+  // classifications, and content/classification never leave the firm.
+  try {
+    await emitOutboxEvent(db, {
+      organizationId: actor.organizationId, type: "document.uploaded",
+      entityType: "Document", entityId: documentId as string,
+      data: {
+        documentId: documentId as string, matterId: access.matter.id,
+        version: versionNumber,
+        ...(isInternalClassification(classification) ? {} : { name }),
+      },
+    });
+  } catch (e) {
+    console.error("[documents] outbox emit failed for document.uploaded", documentId, e);
+  }
   return { documentId: documentId as string, version };
 }
 

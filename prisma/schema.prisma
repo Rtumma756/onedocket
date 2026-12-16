@@ -51,6 +51,18 @@ model Organization {
   connectSyncJobs      ConnectSyncJob[]
   intakeRequests       IntakeRequest[]
   clientRequests       ClientRequest[]
+  apiCredentials       ApiCredential[]
+  apiRequestLogs       ApiRequestLog[]
+  webhookSubscriptions WebhookSubscription[]
+  webhookDeliveries    WebhookDelivery[]
+  outboxEvents         OutboxEvent[]
+  idempotencyKeys      IdempotencyKey[]
+  emailDeliveries      EmailDelivery[]
+  deadlineReminders    DeadlineReminder[]
+  exportJobs           ExportJob[]
+  backupRuns           BackupRun[]
+  legalHolds           LegalHold[]
+  retentionPolicies    RetentionPolicy[]
 
   @@map("organizations")
 }
@@ -79,31 +91,42 @@ model User {
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
-  userRoles                  UserRole[]
-  linkedClients              Client[]             @relation("ClientPortalUser")
-  sessions                   Session[]
-  backupCodes                MfaBackupCode[]
-  responsibleMatters         Matter[]             @relation("ResponsibleLawyer")
-  matterParticipants         MatterParticipant[]
-  timeEntries                TimeEntry[]
-  auditEvents                AuditEvent[]         @relation("AuditActor")
-  notifications              Notification[]
-  documentsUploaded          Document[]           @relation("UploadedBy")
-  communicationsAuthored     Communication[]      @relation("CommunicationAuthor")
-  communicationsApproved     Communication[]      @relation("CommunicationApprover")
-  communicationsHidden       Communication[]      @relation("CommunicationHider")
-  aiReviews                  AIProcessingRecord[] @relation("AIReviewer")
-  trustTransactionsCreated   TrustTransaction[]   @relation("TrustTxCreator")
-  docketEntriesConfirmed     DocketEntry[]        @relation("DocketConfirmedBy")
-  calendarActivitiesAssigned CalendarActivity[]   @relation("CalendarAssignee")
-  calendarConnections        CalendarConnection[]
-  verificationTokens         VerificationToken[]
-  intakeRequests             IntakeRequest[]
-  intakeDecisions            IntakeRequest[]      @relation("IntakeDecider")
-  requestsCreated            ClientRequest[]      @relation("RequestCreator")
-  requestsAssigned           ClientRequest[]      @relation("RequestAssignee")
-  requestsCompleted          ClientRequest[]      @relation("RequestCompleter")
-  messageReads               MessageRead[]
+  userRoles                   UserRole[]
+  linkedClients               Client[]              @relation("ClientPortalUser")
+  sessions                    Session[]
+  backupCodes                 MfaBackupCode[]
+  responsibleMatters          Matter[]              @relation("ResponsibleLawyer")
+  matterParticipants          MatterParticipant[]
+  timeEntries                 TimeEntry[]
+  auditEvents                 AuditEvent[]          @relation("AuditActor")
+  notifications               Notification[]
+  documentsUploaded           Document[]            @relation("UploadedBy")
+  communicationsAuthored      Communication[]       @relation("CommunicationAuthor")
+  communicationsApproved      Communication[]       @relation("CommunicationApprover")
+  communicationsHidden        Communication[]       @relation("CommunicationHider")
+  aiReviews                   AIProcessingRecord[]  @relation("AIReviewer")
+  trustTransactionsCreated    TrustTransaction[]    @relation("TrustTxCreator")
+  docketEntriesConfirmed      DocketEntry[]         @relation("DocketConfirmedBy")
+  calendarActivitiesAssigned  CalendarActivity[]    @relation("CalendarAssignee")
+  calendarConnections         CalendarConnection[]
+  verificationTokens          VerificationToken[]
+  intakeRequests              IntakeRequest[]
+  intakeDecisions             IntakeRequest[]       @relation("IntakeDecider")
+  requestsCreated             ClientRequest[]       @relation("RequestCreator")
+  requestsAssigned            ClientRequest[]       @relation("RequestAssignee")
+  requestsCompleted           ClientRequest[]       @relation("RequestCompleter")
+  messageReads                MessageRead[]
+  apiCredentialsCreated       ApiCredential[]       @relation("ApiCredentialCreator")
+  webhookSubscriptionsCreated WebhookSubscription[] @relation("WebhookCreator")
+  emailDeliveries             EmailDelivery[]       @relation("EmailRecipientUser")
+  deadlineReminders           DeadlineReminder[]    @relation("ReminderRecipient")
+  exportJobsRequested         ExportJob[]           @relation("ExportRequester")
+  backupRunsRequested         BackupRun[]           @relation("BackupRequester")
+  legalHoldsPlaced            LegalHold[]           @relation("LegalHoldPlacedBy")
+  legalHoldsReleased          LegalHold[]           @relation("LegalHoldReleasedBy")
+  retentionPoliciesCreated    RetentionPolicy[]     @relation("RetentionPolicyCreator")
+  webAuthnCredentials         WebAuthnCredential[]
+  webAuthnChallenges          WebAuthnChallenge[]
 
   @@index([organizationId])
   @@map("users")
@@ -158,6 +181,9 @@ model Session {
   // MFA step-up: a session is created at sign-in but is NOT fully
   // authenticated until MFA passes (mfaVerifiedAt set).
   mfaVerifiedAt DateTime?
+  // Phase 1 Slice E: how this session authenticated
+  // (password | passkey | password_totp). Null = legacy session.
+  authMethod    String?
   expiresAt     DateTime
   createdAt     DateTime  @default(now())
   lastSeenAt    DateTime  @default(now())
@@ -275,6 +301,8 @@ model Matter {
   intakeRequests       IntakeRequest[]
   clientRequests       ClientRequest[]
   portalPayments       PortalPayment[]
+  deadlineReminders    DeadlineReminder[]
+  legalHolds           LegalHold[]
 
   @@unique([organizationId, reference])
   @@index([organizationId])
@@ -376,6 +404,7 @@ model DocketEntry {
 
   courtEvents        CourtEvent[]
   calendarActivities CalendarActivity[]
+  deadlineReminders  DeadlineReminder[]
 
   @@index([matterId])
   @@index([dueAt])
@@ -516,9 +545,9 @@ model Document {
 }
 
 model DocumentVersion {
-  id           String   @id @default(uuid()) @db.Uuid
-  documentId   String   @db.Uuid
-  document     Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  id           String    @id @default(uuid()) @db.Uuid
+  documentId   String    @db.Uuid
+  document     Document  @relation(fields: [documentId], references: [id], onDelete: Cascade)
   version      Int
   // Phase 4b: file bytes live in Postgres (bytea) — no paid storage
   // service, bytes persist across redeploys. 10 MB per version limit
@@ -528,8 +557,15 @@ model DocumentVersion {
   mimeType     String?
   storageRef   String? // object-storage reference (future, 4b+); null while bytes are in Postgres
   hash         String?
-  uploadedById String?  @db.Uuid
-  uploadedAt   DateTime @default(now())
+  uploadedById String?   @db.Uuid
+  uploadedAt   DateTime  @default(now())
+  // Phase 1 Slice D — basic screening, NOT antivirus. DB default is
+  // 'legacy_unscanned' so pre-existing rows are honestly labelled;
+  // new uploads are written as 'pending' by the upload path.
+  scanStatus   String    @default("legacy_unscanned") // legacy_unscanned | pending | clean | flagged | error
+  scanDetail   String?
+  scanProvider String? // basic_screening | external (SCAN_SERVICE_URL)
+  scannedAt    DateTime?
 
   @@unique([documentId, version])
   @@map("document_versions")
@@ -903,6 +939,11 @@ model IntakeDocument {
   content         Bytes?
   hash            String?
   uploadedAt      DateTime      @default(now())
+  // Phase 1 Slice D — see DocumentVersion scan fields.
+  scanStatus      String        @default("legacy_unscanned")
+  scanDetail      String?
+  scanProvider    String?
+  scannedAt       DateTime?
 
   @@index([intakeRequestId])
   @@map("intake_documents")
@@ -1129,4 +1170,337 @@ model ConnectOAuthState {
 
   @@index([expiresAt])
   @@map("connect_oauth_states")
+}
+
+// ---------- Phase 1 foundation (SPEC-PHASE1.md) ----------
+// Shared schema for all five Phase 1 slices lands in Slice A so later
+// slices do not churn migrations. Slice A builds the API platform +
+// webhooks on these tables; email/reminders/search (6), backup/export
+// (19), scanning/hold (5) and passkeys (14) build on theirs later.
+// Honest fallbacks (spec): email only via Resend when RESEND_API_KEY +
+// MAIL_FROM are configured, else 'no_provider'; scanning is basic
+// screening, NOT antivirus; scheduler is a daily-cron outbox drain, so
+// retry times are honoured on drain (degraded delay, labelled in UI).
+
+model ApiCredential {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // A key acts as its creator: effective access is scopes ∩ creator's
+  // role permissions ∩ visibleMattersWhere(creator).
+  createdById    String       @db.Uuid
+  createdBy      User         @relation("ApiCredentialCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  name           String
+  prefix         String // display prefix, e.g. sc_live_ab12cd34 — never the secret
+  keyHash        String       @unique // sha256 hex of the full key; plaintext shown once, never stored
+  scopes         Json         @default("[]") // subset of API_SCOPES catalogue
+  status         String       @default("active") // active | revoked
+  expiresAt      DateTime?
+  lastUsedAt     DateTime?
+  revokedAt      DateTime?
+  rotatedFromId  String?      @db.Uuid // credential this one replaced, if rotated
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  requestLogs     ApiRequestLog[]
+  idempotencyKeys IdempotencyKey[]
+
+  @@index([organizationId, status])
+  @@index([prefix])
+  @@index([createdById])
+  @@map("api_credentials")
+}
+
+model ApiRequestLog {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @db.Uuid
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  credentialId   String?        @db.Uuid
+  credential     ApiCredential? @relation(fields: [credentialId], references: [id], onDelete: SetNull)
+  method         String
+  path           String
+  statusCode     Int?
+  ipAddress      String?
+  createdAt      DateTime       @default(now())
+
+  @@index([credentialId, createdAt])
+  @@index([organizationId, createdAt])
+  @@map("api_request_logs")
+}
+
+model WebhookSubscription {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String       @db.Uuid
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdById     String       @db.Uuid
+  createdBy       User         @relation("WebhookCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  name            String
+  url             String
+  eventTypes      Json         @default("[]") // subset of WEBHOOK_EVENT_TYPES; empty = none
+  secretEncrypted String // AES-256-GCM (WEBHOOK_ENCRYPTION_KEY, fallback MFA_ENCRYPTION_KEY); shown once
+  status          String       @default("active") // active | disabled
+  lastDeliveryAt  DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  deliveries WebhookDelivery[]
+
+  @@index([organizationId, status])
+  @@map("webhook_subscriptions")
+}
+
+model OutboxEvent {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  type           String // matter.created | document.uploaded | webhook.test | ...
+  entityType     String
+  entityId       String?
+  payload        Json         @default("{}") // privilege-safe: ids/titles only, never document content
+  status         String       @default("pending") // pending | dispatched | failed
+  attempts       Int          @default(0)
+  availableAt    DateTime     @default(now())
+  dispatchedAt   DateTime?
+  lastError      String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  deliveries WebhookDelivery[]
+
+  @@index([status, availableAt])
+  @@index([organizationId, createdAt])
+  @@map("outbox_events")
+}
+
+model WebhookDelivery {
+  id             String              @id @default(uuid()) @db.Uuid
+  organizationId String              @db.Uuid
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  subscriptionId String              @db.Uuid
+  subscription   WebhookSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  outboxEventId  String?             @db.Uuid
+  outboxEvent    OutboxEvent?        @relation(fields: [outboxEventId], references: [id], onDelete: SetNull)
+  eventId        String // outbox event id (or test-event id); consumer dedup key
+  eventType      String
+  payload        Json                @default("{}")
+  status         String              @default("pending") // pending | delivered | failed | dead_letter
+  attemptCount   Int                 @default(0)
+  nextAttemptAt  DateTime?
+  lastAttemptAt  DateTime?
+  deliveredAt    DateTime?
+  lastStatusCode Int?
+  lastError      String?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  @@unique([subscriptionId, eventId])
+  @@index([status, nextAttemptAt])
+  @@index([organizationId, createdAt])
+  @@map("webhook_deliveries")
+}
+
+model IdempotencyKey {
+  id                 String         @id @default(uuid()) @db.Uuid
+  organizationId     String         @db.Uuid
+  organization       Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  credentialId       String?        @db.Uuid
+  credential         ApiCredential? @relation(fields: [credentialId], references: [id], onDelete: SetNull)
+  key                String
+  method             String
+  path               String
+  requestFingerprint String // sha256(method + path + canonical body)
+  state              String         @default("in_progress") // in_progress | completed
+  responseStatus     Int?
+  responseBody       Json? // secret-redacted before storage
+  expiresAt          DateTime
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  @@unique([organizationId, key])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+// ----- Slice B (6): email / reminders / search -----
+
+model EmailDelivery {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String       @db.Uuid
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  recipientUserId String?      @db.Uuid
+  recipientUser   User?        @relation("EmailRecipientUser", fields: [recipientUserId], references: [id], onDelete: SetNull)
+  recipientEmail  String
+  template        String
+  subject         String
+  status          String       @default("queued") // queued | sent | failed | no_provider
+  provider        String? // resend when configured; null with no_provider
+  providerRef     String?
+  payload         Json         @default("{}")
+  dedupeKey       String?
+  attempts        Int          @default(0)
+  nextAttemptAt   DateTime?
+  lastError       String?
+  sentAt          DateTime?
+  entityType      String?
+  entityId        String?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@unique([organizationId, dedupeKey])
+  @@index([status, nextAttemptAt])
+  @@index([organizationId, createdAt])
+  @@map("email_deliveries")
+}
+
+model DeadlineReminder {
+  id              String       @id @default(uuid()) @db.Uuid
+  organizationId  String       @db.Uuid
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  matterId        String?      @db.Uuid
+  matter          Matter?      @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  docketEntryId   String?      @db.Uuid
+  docketEntry     DocketEntry? @relation(fields: [docketEntryId], references: [id], onDelete: Cascade)
+  recipientUserId String       @db.Uuid
+  recipientUser   User         @relation("ReminderRecipient", fields: [recipientUserId], references: [id], onDelete: Cascade)
+  channel         String       @default("email") // email | in_app
+  offsetDays      Int          @default(1)
+  remindAt        DateTime
+  status          String       @default("scheduled") // scheduled | sent | cancelled | failed
+  dedupeKey       String // e.g. docketEntryId:userId:offsetDays:channel
+  sentAt          DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@unique([organizationId, dedupeKey])
+  @@index([status, remindAt])
+  @@index([matterId])
+  @@map("deadline_reminders")
+}
+
+// ----- Slice C (19): backup / export -----
+
+model ExportJob {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requestedById  String       @db.Uuid
+  requestedBy    User         @relation("ExportRequester", fields: [requestedById], references: [id], onDelete: Cascade)
+  kind           String // firm_export | audit_csv | matter_export
+  format         String       @default("json") // json | csv | zip
+  status         String       @default("queued") // queued | running | completed | failed | expired
+  filters        Json         @default("{}")
+  resultRef      String?
+  sizeBytes      Int?
+  rowCount       Int?
+  error          String?
+  expiresAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId, status])
+  @@map("export_jobs")
+}
+
+model BackupRun {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String?       @db.Uuid // null = platform-wide run
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  requestedById  String?       @db.Uuid
+  requestedBy    User?         @relation("BackupRequester", fields: [requestedById], references: [id], onDelete: SetNull)
+  kind           String        @default("export_snapshot") // export_snapshot (free tier — NOT managed PITR)
+  status         String        @default("queued") // queued | running | completed | failed
+  storageRef     String?
+  sizeBytes      Int?
+  checksum       String?
+  error          String?
+  retentionUntil DateTime?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([organizationId, status])
+  @@map("backup_runs")
+}
+
+// ----- Slice D (5): scanning / legal hold -----
+
+model LegalHold {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  matterId       String?      @db.Uuid // null = firm-wide hold
+  matter         Matter?      @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  name           String
+  reason         String
+  scope          Json         @default("{}")
+  status         String       @default("active") // active | released
+  placedById     String       @db.Uuid
+  placedBy       User         @relation("LegalHoldPlacedBy", fields: [placedById], references: [id], onDelete: Restrict)
+  placedAt       DateTime     @default(now())
+  releasedById   String?      @db.Uuid
+  releasedBy     User?        @relation("LegalHoldReleasedBy", fields: [releasedById], references: [id], onDelete: SetNull)
+  releasedAt     DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId, status])
+  @@index([matterId, status])
+  @@map("legal_holds")
+}
+
+model RetentionPolicy {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdById    String?      @db.Uuid
+  createdBy      User?        @relation("RetentionPolicyCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  name           String
+  entityType     String // Document | Matter | Communication | ...
+  retainDays     Int
+  action         String       @default("review") // review | archive | delete (review-first; holds block all)
+  status         String       @default("active") // active | disabled
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([organizationId, name])
+  @@index([organizationId, entityType])
+  @@map("retention_policies")
+}
+
+// ----- Slice E (14): passkeys / session hardening -----
+
+model WebAuthnCredential {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentialId String    @unique // base64url credential id from the authenticator
+  publicKey    String // base64url COSE public key
+  counter      Int       @default(0)
+  transports   Json      @default("[]")
+  deviceType   String? // singleDevice | multiDevice
+  backedUp     Boolean   @default(false)
+  name         String?
+  lastUsedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("webauthn_credentials")
+}
+
+model WebAuthnChallenge {
+  id            String    @id @default(uuid()) @db.Uuid
+  userId        String?   @db.Uuid // null for discoverable-credential sign-in
+  user          User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  challengeHash String    @unique // sha256 of the challenge; plaintext never stored
+  purpose       String // registration | authentication
+  expiresAt     DateTime
+  usedAt        DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([expiresAt])
+  @@index([userId])
+  @@map("webauthn_challenges")
 }

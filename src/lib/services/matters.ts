@@ -8,6 +8,7 @@ import {
   matterAccessFor, nextMatterReference, requireOrgPermission, ValidationError,
   visibleMattersWhere, type Actor, type Db,
 } from "../access";
+import { emitOutboxEvent } from "./api-platform";
 
 export const MATTER_CLASSIFICATIONS = [
   "Civil litigation",
@@ -108,6 +109,18 @@ export async function createMatter(db: Db, actor: Actor, input: CreateMatterInpu
     action: "matter.create", entityType: "Matter", entityId: matter.id,
     after: { reference, title, clientId: client.id },
   });
+  // Phase 1 Slice A: webhook outbox event (privilege-safe payload —
+  // ids/reference/title only). A webhook failure must never break
+  // matter creation, so this is best-effort with a logged error.
+  try {
+    await emitOutboxEvent(db, {
+      organizationId: actor.organizationId, type: "matter.created",
+      entityType: "Matter", entityId: matter.id,
+      data: { matterId: matter.id, reference, title, clientId: client.id, status: matter.status },
+    });
+  } catch (e) {
+    console.error("[matters] outbox emit failed for matter.created", matter.id, e);
+  }
   return matter;
 }
 

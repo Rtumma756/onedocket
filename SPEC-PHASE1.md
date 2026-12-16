@@ -1,0 +1,143 @@
+# SecurCase Phase 1 — Foundation Spec (5 slices)
+
+Branch: `securcase-phase1-foundation` (base `2dc5666`, SyncBridge head).
+Status: **Preview-only work. No deploy, no production, no merge/push without
+separate approval.** Always free: free tiers only, no paid keys, no spending.
+Existing honesty gates are preserved unchanged: **Beta** mark; **G1** trust
+wording stays "high-level validation by Ana, one more round pending" (never
+"fully validated"); **G3** deadline drag-apply still needs lawyer
+re-confirmation; **G4** clients see only what the lawyer pushes / internal
+classifications never client-visible; **Pay stays disabled** until firm Stripe
+onboarding. Nothing in Phase 1 weakens or re-labels any of these.
+
+Shared schema for **all five slices lands in Slice A** (one migration,
+`20261215190000_phase1_foundation`, after `20261211190000`) so later slices do
+not churn migrations: `ApiCredential`, `ApiRequestLog`, `WebhookSubscription`,
+`WebhookDelivery`, `OutboxEvent`, `IdempotencyKey`, `EmailDelivery`,
+`DeadlineReminder`, `ExportJob`, `BackupRun`, `LegalHold`, `RetentionPolicy`,
+`WebAuthnCredential`, `WebAuthnChallenge`, scan fields on `DocumentVersion` +
+`IntakeDocument`, `Session.authMethod` (nullable).
+
+Cross-cutting honest fallbacks (apply to every slice):
+
+- **Email:** Resend HTTP API **only if** `RESEND_API_KEY` **and** `MAIL_FROM`
+  env are configured. Otherwise the delivery is recorded as `no_provider` and
+  the UI shows the message/link on screen, labelled as not sent. Email is
+  never faked as delivered.
+- **Scanning:** basic screening only (magic-byte / MIME mismatch / EICAR test
+  string), labelled **"basic screening — NOT antivirus"** everywhere it
+  surfaces. Optional `SCAN_SERVICE_URL` adapter for a real scanner if one is
+  ever configured; absent that, no antivirus claim is made. Pre-existing
+  files carry `scanStatus = 'legacy_unscanned'` (labelled as such); new
+  uploads start at `'pending'`.
+- **Scheduler:** an outbox drain endpoint (`/api/cron/outbox`, `CRON_SECRET`
+  required — unset means refuse) plus a **daily** Vercel cron (free tier).
+  Retry backoff times are honoured **on drain**: a retry due in 1 minute may
+  in practice wait until the next daily drain. This degraded delay is
+  labelled in the admin UI, never hidden. Manual "drain / replay now" in
+  admin is the immediate path.
+- **Passkeys:** relying-party identity from `APP_ORIGIN` / `RP_ID` env; if
+  unset, passkey enrolment is shown as not configured rather than guessing an
+  origin.
+
+---
+
+## Slice A — 18. API platform & webhooks (this slice, implemented)
+
+- API keys: `sc_live_<prefix>_<secret>` shown **once**; only the SHA-256 hash
+  + display prefix are stored. Fixed scope catalogue: `matters:read`,
+  `clients:read`, `documents:read`, `webhooks:manage`. A key **acts as its
+  creator**: effective access = key scopes ∩ creator's role permissions ∩
+  `visibleMattersWhere(creator)`. Revoking/rotating is immediate; a suspended
+  creator's keys stop working. Keys are not "sandbox" keys — they read real
+  firm data within that intersection, and the UI says so.
+- Public API v1 (Bearer key): `GET /api/v1/matters`, `GET /api/v1/clients`
+  (org-isolated, permission-filtered, paginated), and the mutating
+  `POST /api/v1/webhook-deliveries/:id/replay` (scope `webhooks:manage`).
+  `documents:read` is in the catalogue for the document endpoints of a later
+  round; no document bytes are exposed by v1 in this slice.
+- Rate limit: DB-backed, 120 requests/minute/key (`ApiRequestLog` count);
+  429 with `Retry-After` beyond that. Every authenticated v1 call is logged
+  (method/path/status, never the key or body).
+- Idempotency: mutating v1 calls **require** `Idempotency-Key` (422 if
+  missing). Fingerprint = SHA-256 of method+path+canonical body; same key +
+  same fingerprint replays the stored response (secrets redacted before
+  storage); same key + different fingerprint is a 409. Unique per
+  organisation.
+- Webhooks: subscriptions per firm with event-type filter; signing secret
+  generated server-side, shown once, stored AES-256-GCM encrypted
+  (`WEBHOOK_ENCRYPTION_KEY`, falling back to `MFA_ENCRYPTION_KEY`).
+  Deliveries are HMAC-SHA256 signed over `timestamp + "." + rawBody`
+  (`SecurCase-Signature: sha256=…`, `SecurCase-Timestamp`, `SecurCase-Event-Id`);
+  consumers reject timestamps outside ±300 s.
+- SSRF defence (adapted from DigiSign `webhooks.ts`): https only (http +
+  loopback allowed **only** when `NODE_ENV=test`, for local stub servers);
+  embedded credentials rejected; hostname resolved and **every** address must
+  be globally routable (loopback/RFC1918/link-local/CGNAT/documentation/
+  multicast/reserved and IPv6 embedded-IPv4 forms blocked); re-validated at
+  connect time via a validating DNS lookup (rebinding defence); redirects
+  never followed; response body capped.
+- Outbox: domain events (`matter.created`, `document.uploaded`) are written
+  to `OutboxEvent` in the same flow as the change, fanned out to matching
+  subscriptions as `WebhookDelivery` rows (unique per subscription+event),
+  payload privilege-safe (ids/titles/reference only — never document content,
+  notes, or internal classifications). Drain delivers due rows; failures
+  retry after 1m / 5m / 30m / 2h / 12h (jittered), then `dead_letter` —
+  never silently dropped. Replay re-queues a delivery (attempts reset is
+  labelled as a manual replay in the audit log).
+- Admin UI `/app/admin/api` (Firm Owner gated like other admin): create key
+  (secret shown once), list/revoke/rotate, create webhook (secret shown
+  once), list subscriptions/deliveries, replay, drain now, honest labels
+  (key acts as creator; daily-cron retry delay).
+
+## Slice B — 6. Email, reminders & search (schema now, build later)
+
+- `EmailDelivery` queue drained by the same cron/outbox path; Resend HTTP API
+  only when `RESEND_API_KEY` + `MAIL_FROM` are set, else `no_provider` +
+  on-screen fallback (see cross-cutting). Templates for portal invites,
+  request pushes, invoice issued — content privilege-safe, G4 preserved.
+- `DeadlineReminder`: scheduled offsets before `DocketEntry.dueAt`, deduped
+  per (org, dedupeKey) so re-planning never double-sends; reminders never
+  move a deadline (G3 untouched — reminder ≠ drag-apply).
+- Search: Postgres full-text / trigram over matters, clients, documents
+  (metadata), permission-filtered through the same visibility rules as lists;
+  no external search service (free tier).
+
+## Slice C — 19. Backup & export (schema now, build later)
+
+- `ExportJob`: firm data export (matters/clients/documents metadata + audit
+  CSV) generated on drain, expiring download, Firm Owner only, audit-logged.
+  Export is a view; it never edits or deletes source rows.
+- `BackupRun`: recorded backup attempts with checksum/size/status. Honest
+  label: on free tier this is an application-level export snapshot, **not**
+  a managed PITR backup; the UI must say so.
+
+## Slice D — 5. Document scanning & legal hold (schema now, build later)
+
+- Scan fields on `DocumentVersion`/`IntakeDocument`: `scanStatus`
+  (`legacy_unscanned` for pre-existing rows, `pending` for new uploads,
+  then `clean` / `flagged` / `error`), `scanDetail`, `scannedAt`,
+  `scanProvider`. Basic screening = magic-byte vs claimed MIME, EICAR string,
+  size/extension sanity — labelled **NOT antivirus**; optional
+  `SCAN_SERVICE_URL` adapter upgrades the provider label only when actually
+  configured and responding. Flagged files are quarantined from client
+  visibility (G4) until a firm user reviews.
+- `LegalHold` (matter-scoped or firm-wide) + `RetentionPolicy`: a hold blocks
+  deletion/retention actions on in-scope records; retention actions are
+  review-first, never silent auto-delete of legal records.
+
+## Slice E — 14. Passkeys & session hardening (schema now, build later)
+
+- `WebAuthnCredential` / `WebAuthnChallenge` (hashed, expiring, single-use
+  challenges); RP id/origin from `APP_ORIGIN` / `RP_ID` env, unconfigured =
+  labelled not-configured. Passkey sign-in sets `Session.authMethod =
+  'passkey'`; password+TOTP remains available (MFA enrolment rule for firm
+  users unchanged until a separate decision). Session hardening: authMethod
+  recorded, idle/absolute expiry review, revoke-other-sessions in profile.
+
+## Verification bar (every slice)
+
+Independent QA + live-browser UAT on Preview + phone test before any
+production promotion; regression suite green; DB-gated integration tests run
+against a scratch Postgres, never production. A green suite alone is not
+done.
