@@ -40,6 +40,7 @@ const PORTAL_PREFIXES = [
   "/app/messages",
   "/app/my-tasks",
   "/app/intake",
+  "/app/search",
 ];
 
 const EXTERNAL_ROLES = ["External Client", "External Participant"];

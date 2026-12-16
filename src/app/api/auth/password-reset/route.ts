@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { requestPasswordReset, resetPassword } from "@/lib/services/registration";
+import { mailConfigured } from "@/lib/services/mail";
 
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
@@ -10,8 +11,10 @@ export async function POST(req: NextRequest) {
     if (action === "request") {
       const parsed = z.object({ email: z.string().email() }).safeParse(body);
       if (!parsed.success) return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
-      const result = await requestPasswordReset(getDb(), parsed.data.email);
-      if (!result.sent) {
+      await requestPasswordReset(getDb(), parsed.data.email);
+      // Enumeration-safe: the answer depends only on whether a mail
+      // provider is configured, never on whether the email exists.
+      if (!mailConfigured()) {
         // Honest fallback: no mail provider — the firm resets it.
         return NextResponse.json({ ok: true, mailSent: false, message: "Ask the firm to reset your password." });
       }

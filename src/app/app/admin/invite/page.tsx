@@ -85,8 +85,8 @@ async function InviteContent() {
         <div className="mt-3">
           <Callout tone="amber">
             Staff invites by email are not set up yet. {mailConnected
-              ? "An email provider is marked connected, but no sender is wired — invites cannot be sent until the sender is implemented."
-              : "No email provider is connected for this firm, so SecurCase cannot send an invite email."}{" "}
+              ? "Email sending is configured (deadline reminders and retries are processed once a day, not in real time), but the staff-invite flow itself is not available in this build yet."
+              : "No email provider is configured (a Resend API key and verified sender are needed), so SecurCase cannot send an invite email — nothing is faked as sent."}{" "}
             There is also no way to create a staff account inside the app today — the Staff &amp; roles tab manages roles for people who already have accounts. The emailed staff invite (invite link + set-your-own-password) is a named follow-up, not something this screen pretends to do.
           </Callout>
         </div>

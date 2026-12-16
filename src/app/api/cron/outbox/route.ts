@@ -7,6 +7,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { drainOutbox } from "@/lib/services/api-platform";
+import { drainEmailQueue } from "@/lib/services/mail";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -29,6 +30,8 @@ export async function GET(req: Request) {
   if (!isDatabaseConfigured()) {
     return NextResponse.json({ error: "Database not connected." }, { status: 503 });
   }
-  const result = await drainOutbox(getDb(), { limit: 50 });
-  return NextResponse.json({ ok: true, ...result });
+  const db = getDb();
+  const result = await drainOutbox(db, { limit: 50 });
+  const email = await drainEmailQueue(db, { limit: 50 });
+  return NextResponse.json({ ok: true, ...result, email });
 }

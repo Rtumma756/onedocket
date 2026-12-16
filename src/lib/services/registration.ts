@@ -170,6 +170,8 @@ export async function requestVerificationEmail(db: Db, userId: string): Promise<
   const token = await createVerificationToken(db, userId, "verify_email", 24 * 60 * 60 * 1000);
   const result = await sendMail(db, user.organizationId, {
     to: user.email, template: "verify_email", data: { name: user.name, token },
+    recipientUserId: user.id, dedupeKey: `verify_email:${user.id}:${token.slice(0, 16)}`,
+    entityType: "User", entityId: user.id,
   });
   return result;
 }
@@ -198,10 +200,14 @@ export async function verifyEmail(db: PrismaClient, token: string): Promise<{ ok
  *  "Ask the firm to reset your password." (UAT R18). */
 export async function requestPasswordReset(db: Db, email: string): Promise<{ sent: boolean; reason?: string }> {
   const user = await db.user.findUnique({ where: { email: email.trim().toLowerCase() } });
-  if (!user) return { sent: false, reason: "no_provider" };
+  // Internal reason only — the route answers identically whether or
+  // not the email exists (enumeration safety).
+  if (!user) return { sent: false, reason: "no_user" };
   const token = await createVerificationToken(db, user.id, "password_reset", 60 * 60 * 1000);
   return sendMail(db, user.organizationId, {
     to: user.email, template: "password_reset", data: { name: user.name, token },
+    recipientUserId: user.id, dedupeKey: `password_reset:${user.id}:${token.slice(0, 16)}`,
+    entityType: "User", entityId: user.id,
   });
 }
 

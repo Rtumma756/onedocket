@@ -81,7 +81,7 @@ async function ProfileContent() {
       </Card>
       <Card className="mb-6">
         <h2>Notifications {unread > 0 ? <Pill tone="amber">{unread} unread</Pill> : null}</h2>
-        <p className="mb-3 text-[13px] text-[#5b6577]">In-app notifications arrive here. Email is {mailConnected ? "available" : "not set up yet — Email notifications aren't set up yet."}</p>
+        <p className="mb-3 text-[13px] text-[#5b6577]">In-app notifications arrive here. Email is {mailConnected ? "available — deadline reminders and email retries are processed once a day, not in real time" : "not set up yet — Email notifications aren't set up yet."}</p>
         <ActionForm action={savePrefsAction} submitLabel="Save preferences">
           <table className="od-responsive w-full border-collapse text-[15px]">
             <thead><tr className="border-b border-[#d9dee6] text-left text-[13px] text-[#8a94a6]">

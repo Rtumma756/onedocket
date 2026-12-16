@@ -9,8 +9,8 @@
 // clientVisible=true rows; this service is the enforcement point.
 import { createHash } from "node:crypto";
 import { writeAuditEvent } from "../audit";
-import { matterAccessFor, requireOrgPermission, ValidationError, type Actor, type Db } from "../access";
-import { canSeeDocument } from "../permissions";
+import { matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db } from "../access";
+import { canSeeDocument, resolveMatterAccess, type MatterAccess } from "../permissions";
 import { notifyUser } from "./notifications";
 import { emitOutboxEvent } from "./api-platform";
 
@@ -240,4 +240,93 @@ export async function addEvidenceRecord(
     after: { matterId: access.matter.id, exhibitRef, documentId: input.documentId ?? null },
   });
   return record;
+}
+
+
+// ---------- Permission-filtered document listing (Phase 1 Slice B) ----------
+// The documents list page previously queried by visibleMattersWhere
+// alone, so a matter participant WITHOUT documents.read still saw
+// document names/classifications (metadata leak), and an external
+// user could see non-client-visible metadata. Listing now applies
+// canSeeDocument per document, exactly like download does, plus the
+// G4 hard rule: internal classifications are never visible to an
+// external role even if clientVisible was somehow set.
+
+export const EXTERNAL_ROLES = ["External Client", "External Participant"] as const;
+
+export function isExternalActor(actor: Actor): boolean {
+  return actor.roles.some((r) => (EXTERNAL_ROLES as readonly string[]).includes(r));
+}
+
+/** Matter access for the actor across a set of matters, in one query. */
+export async function matterAccessMap(
+  db: Db,
+  actor: Actor,
+  matters: { id: string; responsibleLawyerId: string | null }[],
+): Promise<Map<string, MatterAccess>> {
+  const ids = [...new Set(matters.map((m) => m.id))];
+  const participants = ids.length
+    ? await db.matterParticipant.findMany({
+        where: { matterId: { in: ids }, userId: actor.userId },
+        select: { matterId: true, permissions: true },
+      })
+    : [];
+  const permsByMatter = new Map(
+    participants.map((p) => [p.matterId, Array.isArray(p.permissions) ? (p.permissions as string[]) : []]),
+  );
+  const out = new Map<string, MatterAccess>();
+  for (const m of matters) {
+    out.set(m.id, resolveMatterAccess({
+      roles: actor.roles,
+      isResponsibleLawyer: m.responsibleLawyerId === actor.userId,
+      isParticipant: permsByMatter.has(m.id),
+      participantPermissions: permsByMatter.get(m.id) ?? [],
+    }));
+  }
+  return out;
+}
+
+/** The one document-visibility predicate for lists and search. */
+export function actorCanSeeDocument(
+  actor: Actor,
+  doc: { clientVisible: boolean; classification?: string | null },
+  access: MatterAccess,
+): boolean {
+  // G4 hard rule, independent of the clientVisible flag.
+  if (isExternalActor(actor) && isInternalClassification(doc.classification)) return false;
+  return canSeeDocument(actor.roles, doc, access);
+}
+
+export interface ListDocumentsFilters {
+  q?: string;
+  matterId?: string;
+  folder?: string;
+}
+
+export async function listDocuments(db: Db, actor: Actor, filters: ListDocumentsFilters = {}) {
+  const where: Record<string, unknown> = { matter: visibleMattersWhere(actor) };
+  if (filters.matterId) where.matterId = filters.matterId;
+  if (filters.folder && filters.folder !== "all") where.folder = filters.folder;
+  const q = filters.q?.trim();
+  if (q) {
+    where.OR = [
+      { name: { contains: q, mode: "insensitive" as const } },
+      { classification: { contains: q, mode: "insensitive" as const } },
+      { evidenceRecords: { some: { exhibitRef: { contains: q, mode: "insensitive" as const } } } },
+    ];
+  }
+  const docs = await db.document.findMany({
+    where,
+    include: {
+      matter: { select: { id: true, reference: true, title: true, responsibleLawyerId: true } },
+      versions: { orderBy: { version: "desc" }, take: 1 },
+      _count: { select: { versions: true, evidenceRecords: true } },
+    },
+    orderBy: { updatedAt: "desc" },
+  });
+  const access = await matterAccessMap(db, actor, docs.map((d) => d.matter));
+  return docs.filter((d) => {
+    const a = access.get(d.matterId);
+    return a != null && actorCanSeeDocument(actor, d, a);
+  });
 }

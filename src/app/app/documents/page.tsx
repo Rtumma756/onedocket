@@ -9,7 +9,7 @@ import { fmtDateLong, orgTimezone } from "@/lib/access";
 import {PageHeader,  Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { visibleMattersWhere } from "@/lib/access";
-import { DOCUMENT_FOLDERS, isInternalClassification } from "@/lib/services/documents";
+import { DOCUMENT_FOLDERS, isInternalClassification, listDocuments } from "@/lib/services/documents";
 
 export const dynamic = "force-dynamic";
 
@@ -22,28 +22,9 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   const matters = await db.matter.findMany({ where: visibleMattersWhere(actor), orderBy: { title: "asc" }, select: { id: true, reference: true, title: true } });
 
-  const where: Record<string, unknown> = { matter: visibleMattersWhere(actor) };
-  if (sp.matterId) where.matterId = sp.matterId;
-  if (sp.folder && sp.folder !== "all") where.folder = sp.folder;
-  if (sp.q) {
-    const q = sp.q.trim();
-    where.OR = [
-      { name: { contains: q, mode: "insensitive" as const } },
-      { classification: { contains: q, mode: "insensitive" as const } },
-      { evidenceRecords: { some: { OR: [
-        { exhibitRef: { contains: q, mode: "insensitive" as const } },
-      ] } } },
-    ];
-  }
-  const docs = await db.document.findMany({
-    where,
-    include: {
-      matter: { select: { id: true, reference: true, title: true } },
-      versions: { orderBy: { version: "desc" }, take: 1 },
-      _count: { select: { versions: true, evidenceRecords: true } },
-    },
-    orderBy: { updatedAt: "desc" },
-  });
+  // Permission-filtered in the service (canSeeDocument + G4): a
+  // participant without document access sees no document metadata.
+  const docs = await listDocuments(db, actor, { q: sp.q, matterId: sp.matterId, folder: sp.folder });
   const canWrite = hasPermission(ctx.user.roles, "documents", "write");
 
   return (
