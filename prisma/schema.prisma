@@ -63,6 +63,14 @@ model Organization {
   backupRuns           BackupRun[]
   legalHolds           LegalHold[]
   retentionPolicies    RetentionPolicy[]
+  financialAccounts    FinancialAccount[]
+  trustLedgerEntries   TrustLedgerEntry[]
+  trustWithdrawalRequests TrustWithdrawalRequest[]
+  trustReservations    TrustReservation[]
+  trustMigrationQuarantine TrustMigrationQuarantine[]
+  trustQuarantineAcknowledgements TrustQuarantineAcknowledgement[]
+  userLicenseProfiles  UserLicenseProfile[]
+  orgTrustSettings     OrgTrustSettings?
 
   @@map("organizations")
 }
@@ -127,6 +135,12 @@ model User {
   retentionPoliciesCreated    RetentionPolicy[]     @relation("RetentionPolicyCreator")
   webAuthnCredentials         WebAuthnCredential[]
   webAuthnChallenges          WebAuthnChallenge[]
+  licenseProfile              UserLicenseProfile?
+  financialAccountsCreated    FinancialAccount[] @relation("FinancialAccountCreator")
+  trustEntriesPosted          TrustLedgerEntry[] @relation("TrustEntryPoster")
+  trustEntriesAuthorized      TrustLedgerEntry[] @relation("TrustEntryAuthorizer")
+  trustWithdrawalsRequested   TrustWithdrawalRequest[] @relation("TrustWithdrawalRequester")
+  trustWithdrawalsDecided     TrustWithdrawalRequest[] @relation("TrustWithdrawalDecider")
 
   @@index([organizationId])
   @@map("users")
@@ -230,6 +244,10 @@ model Client {
   portalPayments    PortalPayment[]
   retainers         Retainer[]
   trustTransactions TrustTransaction[]
+  trustLedgerEntries TrustLedgerEntry[]
+  clientSpecificTrustAccounts ClientSpecificTrustAccount[]
+  trustWithdrawalRequests TrustWithdrawalRequest[]
+  trustReservations TrustReservation[]
 
   @@index([organizationId])
   @@map("clients")
@@ -303,6 +321,10 @@ model Matter {
   portalPayments       PortalPayment[]
   deadlineReminders    DeadlineReminder[]
   legalHolds           LegalHold[]
+  trustLedgerEntries   TrustLedgerEntry[]
+  trustWithdrawalRequests TrustWithdrawalRequest[]
+  trustReservations    TrustReservation[]
+  clientSpecificTrustAccounts ClientSpecificTrustAccount[]
 
   @@unique([organizationId, reference])
   @@index([organizationId])
@@ -780,6 +802,7 @@ model TrustAccount {
   createdAt      DateTime     @default(now())
 
   transactions TrustTransaction[]
+  financialAccount FinancialAccount?
   // NOTE: no balance column. Balance is derived from TrustTransactions.
 
   @@index([organizationId])
@@ -803,6 +826,8 @@ model TrustTransaction {
   at             DateTime     @default(now())
 
   payments Payment[]
+  ledgerEntry TrustLedgerEntry?
+  quarantine  TrustMigrationQuarantine?
 
   @@index([trustAccountId])
   @@index([matterId])
@@ -825,6 +850,8 @@ model Invoice {
   items          InvoiceItem[]
   payments       Payment[]
   portalPayments PortalPayment[]
+  trustLedgerEntries TrustLedgerEntry[]
+  trustWithdrawalRequests TrustWithdrawalRequest[]
   // NOTE: no stored total. Total is derived from InvoiceItems.
 
   @@unique([matterId, number])
@@ -858,6 +885,7 @@ model Payment {
   receivedAt         DateTime          @db.Date
   trustTransactionId String?           @db.Uuid
   trustTransaction   TrustTransaction? @relation(fields: [trustTransactionId], references: [id], onDelete: SetNull)
+  trustLedgerEntries TrustLedgerEntry[]
   createdAt          DateTime          @default(now())
 
   @@index([invoiceId])
@@ -1503,4 +1531,286 @@ model WebAuthnChallenge {
   @@index([expiresAt])
   @@index([userId])
   @@map("webauthn_challenges")
+}
+
+// ---------- By-Law 9 Slice 1: trust ledger core (2026-12-16) ----------
+// EXPAND phase of expand-contract. New tables only in the Prisma
+// schema: NO new columns on existing tables are declared here, because
+// Prisma selects every declared scalar — declaring e.g. User.isLicensee
+// or Retainer.amountCents before the migration reaches a database
+// breaks sign-in / trust reads on that database (Dec 7, 2026 lesson:
+// an unmigrated avatarUrl column broke every user query). The
+// migration SQL adds the BIGINT cents columns to retainers /
+// invoice_items / payments / trust_transactions and backfills x100;
+// a later CONTRACT step declares them here and drops the whole-dollar
+// Int columns once every database is migrated. Licence state lives in
+// its own table for the same reason.
+//
+// Balances are DERIVED ONLY from TrustLedgerEntry rows (signed sum,
+// spec Rev 1.1 P0-1) minus active TrustReservation rows for
+// availability. No balance column anywhere. Posted entries are
+// immutable (DB trigger in the migration); lifecycle facts
+// (deposited/cleared/reversed-by) are append-only events (P0-2).
+// Beta: trust accounting designed against LSO By-Law 9; high-level
+// validation by Ana (Ontario lawyer), one more review round pending.
+
+model FinancialAccount {
+  id                        String        @id @default(uuid()) @db.Uuid
+  organizationId            String        @db.Uuid
+  organization              Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  kind                      String // trust_mixed | trust_client_specific | general
+  institutionName           String
+  accountDesignation        String // must contain "trust" for trust kinds (service + DB check)
+  accountNumberMasked       String? // last 4 only, e.g. "••4821" — full number never stored
+  currency                  String        @default("CAD")
+  status                    String        @default("active") // active | closed
+  openedAt                  DateTime?
+  closedAt                  DateTime?
+  interestDirection         String        @default("law_foundation") // law_foundation | client (mixed trust => law_foundation)
+  lsoConnectsReportedAt     DateTime?
+  trustAuthorizationFiledAt DateTime?
+  authorizationDocumentId   String?       @db.Uuid
+  legacyTrustAccountId      String?       @unique @db.Uuid
+  legacyTrustAccount        TrustAccount? @relation(fields: [legacyTrustAccountId], references: [id], onDelete: SetNull)
+  legacyAttestedAt          DateTime? // firm attestation of institution/designation for migrated accounts (P0-5)
+  retentionClass            String        @default("TRUST_10Y")
+  createdById               String?       @db.Uuid
+  createdBy                 User?         @relation("FinancialAccountCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt                 DateTime      @default(now())
+  updatedAt                 DateTime      @updatedAt
+
+  entries             TrustLedgerEntry[]
+  withdrawalRequests  TrustWithdrawalRequest[]
+  reservations        TrustReservation[]
+  clientSpecificLinks ClientSpecificTrustAccount[]
+
+  @@index([organizationId, kind, status])
+  @@map("financial_accounts")
+}
+
+model ClientSpecificTrustAccount {
+  id                 String           @id @default(uuid()) @db.Uuid
+  organizationId     String           @db.Uuid
+  financialAccountId String           @db.Uuid
+  financialAccount   FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  clientId           String           @db.Uuid
+  client             Client           @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  matterId           String?          @db.Uuid
+  matter             Matter?          @relation(fields: [matterId], references: [id], onDelete: SetNull)
+  createdAt          DateTime         @default(now())
+
+  @@unique([financialAccountId, clientId])
+  @@index([organizationId])
+  @@map("client_specific_trust_accounts")
+}
+
+model TrustLedgerEntry {
+  id                       String             @id @default(uuid()) @db.Uuid
+  organizationId           String             @db.Uuid
+  organization             Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  financialAccountId       String             @db.Uuid
+  financialAccount         FinancialAccount   @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  // Client + matter are NOT NULL in effect: the migration adds a CHECK
+  // that only accountLevel entries (e.g. mixed-trust interest payable
+  // to the Law Foundation) may leave them null, with a reason.
+  clientId                 String?            @db.Uuid
+  client                   Client?            @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  matterId                 String?            @db.Uuid
+  matter                   Matter?            @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  accountLevel             Boolean            @default(false)
+  accountLevelReason       String?
+  direction                String // receipt | disbursement
+  entryKind                String // receipt | disbursement | transfer_in | transfer_out | interest | reversal | opening_balance
+  amountCents              BigInt // always > 0 (DB check); sign derives from direction/kind/reversalOf
+  method                   String // cheque | eft | cash | wire | e_transfer | card | teranet | bank_draft | internal_transfer | other | legacy_unknown
+  documentNumber           String? // cheque no. / confirmation ref; required for cheque (service)
+  counterpartyName         String // payer (receipt) or payee (disbursement)
+  counterpartyType         String // client | third_party | licensee | firm_general | bank | law_foundation | other
+  purposeCode              String // receipt: retainer | settlement_funds | disbursement_funds | interest | other_receipt; disbursement: client_payment | on_behalf_disbursement | fees | disbursement_reimbursement | transfer_same_client | inadvertent_deposit_correction | law_foundation_interest | unclaimed_remittance | other_with_reason; legacy_unknown
+  purposeDetail            String?
+  invoiceId                String?            @db.Uuid
+  invoice                  Invoice?           @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  paymentId                String?            @db.Uuid
+  payment                  Payment?           @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  receivedAt               DateTime? // receipts: when funds were received
+  valueDate                DateTime           @db.Date
+  reversalOfId             String?            @db.Uuid
+  reversalOf               TrustLedgerEntry?  @relation("TrustEntryReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversals                TrustLedgerEntry[] @relation("TrustEntryReversal")
+  transferGroupId          String?            @db.Uuid
+  legacyTrustTransactionId String?            @unique @db.Uuid
+  legacyTrustTransaction   TrustTransaction?  @relation(fields: [legacyTrustTransactionId], references: [id], onDelete: SetNull)
+  legacyIncomplete         Boolean            @default(false) // pre-package record: fields not captured, never fabricated (P0-5)
+  attestationLegalFunds    Boolean            @default(false) // "funds held in trust in connection with legal services" (#13)
+  idempotencyKey           String?
+  postedById               String?            @db.Uuid
+  postedBy                 User?              @relation("TrustEntryPoster", fields: [postedById], references: [id], onDelete: Restrict)
+  authorizedById           String?            @db.Uuid
+  authorizedBy             User?              @relation("TrustEntryAuthorizer", fields: [authorizedById], references: [id], onDelete: Restrict)
+  retentionClass           String             @default("TRUST_10Y")
+  createdAt                DateTime           @default(now())
+
+  lifecycleEvents TrustEntryLifecycleEvent[]
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, financialAccountId, valueDate])
+  @@index([organizationId, clientId, valueDate])
+  @@index([organizationId, matterId, valueDate])
+  @@map("trust_ledger_entries")
+}
+
+model TrustEntryLifecycleEvent {
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @db.Uuid
+  entryId        String           @db.Uuid
+  entry          TrustLedgerEntry @relation(fields: [entryId], references: [id], onDelete: Restrict)
+  eventType      String // deposited | cleared | confirmation_linked | reversed_by | note
+  at             DateTime         @default(now())
+  actorId        String?          @db.Uuid
+  detail         Json?
+  createdAt      DateTime         @default(now())
+
+  @@index([entryId, eventType])
+  @@index([organizationId])
+  @@map("trust_entry_lifecycle_events")
+}
+
+model TrustWithdrawalRequest {
+  id                 String           @id @default(uuid()) @db.Uuid
+  organizationId     String           @db.Uuid
+  organization       Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  financialAccountId String           @db.Uuid
+  financialAccount   FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  clientId           String           @db.Uuid
+  client             Client           @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  matterId           String           @db.Uuid
+  matter             Matter           @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  amountCents        BigInt
+  method             String           @default("cheque") // Slice 1: cheque only; electronic methods disabled until Slice 3 (P0-7)
+  documentNumber     String?
+  payeeName          String
+  payeeType          String           @default("client")
+  purposeCode        String
+  purposeDetail      String?
+  invoiceId          String?          @db.Uuid
+  invoice            Invoice?         @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  status             String           @default("pending") // pending | approved | rejected | cancelled | expired
+  requestedById      String           @db.Uuid
+  requestedBy        User             @relation("TrustWithdrawalRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  decidedById        String?          @db.Uuid
+  decidedBy          User?            @relation("TrustWithdrawalDecider", fields: [decidedById], references: [id], onDelete: Restrict)
+  decidedAt          DateTime?
+  decisionReason     String?
+  postedEntryId      String?          @db.Uuid
+  legacyRequestId    String?          @unique // audit-event requestId converted by the migration / legacy bridge
+  legacyIncomplete   Boolean          @default(false)
+  idempotencyKey     String?
+  expiresAt          DateTime // reservation expiry: 5 business days (P0-4)
+  retentionClass     String           @default("TRUST_10Y")
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  reservation TrustReservation?
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, status])
+  @@index([matterId, status])
+  @@map("trust_withdrawal_requests")
+}
+
+model TrustReservation {
+  id                  String                  @id @default(uuid()) @db.Uuid
+  organizationId      String                  @db.Uuid
+  organization        Organization            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  financialAccountId  String                  @db.Uuid
+  financialAccount    FinancialAccount        @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  clientId            String                  @db.Uuid
+  client              Client                  @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  matterId            String                  @db.Uuid
+  matter              Matter                  @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  amountCents         BigInt
+  sourceType          String                  @default("withdrawal_request")
+  withdrawalRequestId String?                 @unique @db.Uuid
+  withdrawalRequest   TrustWithdrawalRequest? @relation(fields: [withdrawalRequestId], references: [id], onDelete: Restrict)
+  status              String                  @default("active") // active | consumed | released | expired
+  expiresAt           DateTime
+  releasedReason      String?
+  failureEvidence     String? // bank execution failure evidence (P0-4 release gate)
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
+
+  @@index([organizationId, status])
+  @@index([clientId, status])
+  @@index([matterId, status])
+  @@map("trust_reservations")
+}
+
+model TrustMigrationQuarantine {
+  id                         String           @id @default(uuid()) @db.Uuid
+  organizationId             String           @db.Uuid
+  organization               Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  legacyTrustTransactionId   String           @unique @db.Uuid
+  legacyTrustTransaction     TrustTransaction @relation(fields: [legacyTrustTransactionId], references: [id], onDelete: Restrict)
+  reason                     String // missing_client | missing_matter | missing_client_and_matter | client_matter_mismatch
+  direction                  String
+  amountCents                BigInt
+  status                     String           @default("quarantined") // quarantined | assigned | acknowledged_unallocated
+  assignedClientId           String?          @db.Uuid
+  assignedMatterId           String?          @db.Uuid
+  assignedFinancialAccountId String?          @db.Uuid
+  assignedById               String?          @db.Uuid
+  assignedAt                 DateTime?
+  postedEntryId              String?          @db.Uuid
+  createdAt                  DateTime         @default(now())
+  updatedAt                  DateTime         @updatedAt
+
+  @@index([organizationId, status])
+  @@map("trust_migration_quarantine")
+}
+
+model TrustQuarantineAcknowledgement {
+  id               String       @id @default(uuid()) @db.Uuid
+  organizationId   String       @db.Uuid
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  acknowledgedById String       @db.Uuid // must be a licensee (service-enforced, P0-5 single gate)
+  reason           String
+  quarantinedCount Int
+  quarantinedCents BigInt
+  createdAt        DateTime     @default(now())
+
+  @@index([organizationId])
+  @@map("trust_quarantine_acknowledgements")
+}
+
+model UserLicenseProfile {
+  id             String       @id @default(uuid()) @db.Uuid
+  userId         String       @unique @db.Uuid
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  isLicensee     Boolean      @default(false)
+  licenseeType   String       @default("none") // lawyer | paralegal | none
+  licenceNumber  String?
+  verifiedAt     DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId, isLicensee])
+  @@map("user_license_profiles")
+}
+
+model OrgTrustSettings {
+  id                 String       @id @default(uuid()) @db.Uuid
+  organizationId     String       @unique @db.Uuid
+  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // Trust-local fiscal-year anchor fallback (QA P0-8): Phase 1
+  // retention is retainDays-based with no fiscal anchor evidenced, so
+  // trust retention clocks anchor here until consolidation confirms.
+  fiscalYearEndMonth Int          @default(12)
+  fiscalYearEndDay   Int          @default(31)
+  updatedById        String?      @db.Uuid
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  @@map("org_trust_settings")
 }
