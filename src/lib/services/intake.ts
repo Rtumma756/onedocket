@@ -20,6 +20,8 @@ import { runConflictCheck } from "./clients";
 import { createMatter, addParticipant } from "./matters";
 import { notifyFirmRoles, notifyIntakeReviewers, notifyUser } from "./notifications";
 import { MAX_FILE_BYTES } from "./documents";
+import { BASIC_SCREENING_LABEL, ScanQuarantineError, isDownloadBlockedScanStatus, scanFields, screenUpload } from "./scan";
+import { holdsBlocking } from "./holds";
 
 export const INTAKE_STAGES = [
   "draft", "submitted", "in_review", "accepted", "declined",
@@ -233,12 +235,21 @@ export async function addIntakeDocument(
   if (file.bytes.length === 0) throw new ValidationError("The file is empty.");
   if (file.bytes.length > MAX_FILE_BYTES) throw new ValidationError("That file is over the 10 MB limit.");
   const hash = createHash("sha256").update(file.bytes).digest("hex");
-  return db.intakeDocument.create({
+  // Screen before the firm can open it (Basic screening only — not antivirus).
+  const scan = await screenUpload(file.bytes, { name: file.name, mimeType: file.mimeType });
+  const doc = await db.intakeDocument.create({
     data: {
       intakeRequestId: intake.id, name: file.name.trim(), mimeType: file.mimeType,
       sizeBytes: file.bytes.length, content: file.bytes as unknown as Uint8Array<ArrayBuffer>, hash,
+      ...scanFields(scan),
     },
   });
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId, action: "intake.document_upload",
+    entityType: "IntakeDocument", entityId: doc.id,
+    after: { intakeId: intake.id, name: doc.name, scanStatus: scan.status, scanEngine: scan.engine, scanLabel: BASIC_SCREENING_LABEL, scanFindings: scan.findings },
+  });
+  return doc;
 }
 
 export interface IntakeRow {
@@ -305,7 +316,7 @@ export async function getMyIntake(db: Db, actor: Actor, intakeId: string) {
   const row = await db.intakeRequest.findFirst({
     where: { id: intakeId, userId: actor.userId, organizationId: actor.organizationId },
     include: {
-      documents: { select: { id: true, name: true, sizeBytes: true, mimeType: true, uploadedAt: true } },
+      documents: { select: { id: true, name: true, sizeBytes: true, mimeType: true, uploadedAt: true, scanStatus: true, scanDetail: true } },
       matter: { select: { id: true, reference: true, title: true } },
     },
   });
@@ -334,7 +345,7 @@ export async function getFirmIntake(db: Db, actor: Actor, intakeId: string) {
     include: {
       client: true,
       user: { select: { id: true, name: true, email: true, status: true, emailVerifiedAt: true } },
-      documents: { select: { id: true, name: true, sizeBytes: true, mimeType: true, uploadedAt: true } },
+      documents: { select: { id: true, name: true, sizeBytes: true, mimeType: true, uploadedAt: true, scanStatus: true, scanDetail: true } },
       matter: { select: { id: true, reference: true, title: true } },
     },
   });
@@ -494,18 +505,25 @@ export async function uploadEngagementLetter(
   if (file.bytes.length === 0) throw new ValidationError("The file is empty.");
   if (file.bytes.length > MAX_FILE_BYTES) throw new ValidationError("That file is over the 10 MB limit.");
   const hash = createHash("sha256").update(file.bytes).digest("hex");
+  const scan = await screenUpload(file.bytes, { name: file.name, mimeType: file.mimeType });
   const doc = await db.intakeDocument.create({
     data: {
       intakeRequestId: intake.id, name: file.name.trim(), mimeType: file.mimeType,
       sizeBytes: file.bytes.length, content: file.bytes as unknown as Uint8Array<ArrayBuffer>, hash,
+      ...scanFields(scan),
     },
   });
-  const updated = await db.intakeRequest.update({
-    where: { id: intake.id }, data: { engagementDocumentId: doc.id },
-  });
+  // A quarantined letter is NOT designated — the client must never be
+  // asked to accept a file screening blocked. Any previous clean
+  // designation stands until a Firm Owner releases this one and the
+  // firm re-uploads/re-designates.
+  const updated = scan.status === "clean"
+    ? await db.intakeRequest.update({ where: { id: intake.id }, data: { engagementDocumentId: doc.id } })
+    : intake;
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId, action: "intake.engagement_letter",
-    entityType: "IntakeRequest", entityId: intake.id, after: { documentId: doc.id, name: doc.name },
+    entityType: "IntakeRequest", entityId: intake.id,
+    after: { documentId: doc.id, name: doc.name, designated: scan.status === "clean", scanStatus: scan.status, scanEngine: scan.engine, scanLabel: BASIC_SCREENING_LABEL, scanFindings: scan.findings },
   });
   return { intake: updated, document: doc };
 }
@@ -535,6 +553,9 @@ export async function downloadIntakeDocument(db: Db, actor: Actor, documentId: s
       return null;
     }
   }
+  if (isDownloadBlockedScanStatus(doc.scanStatus)) {
+    throw new ScanQuarantineError(doc.scanStatus, doc.scanDetail);
+  }
   return { intake: doc.intakeRequest, document: doc };
 }
 
@@ -557,6 +578,9 @@ export async function acceptEngagement(db: Db, actor: Actor, intakeId: string, d
   // The letter must be the one the firm designated for this intake.
   if (!doc || intake.engagementDocumentId !== doc.id) {
     throw new ValidationError("That engagement letter does not exist.");
+  }
+  if (isDownloadBlockedScanStatus(doc.scanStatus)) {
+    throw new ValidationError(`That engagement letter is quarantined by upload screening (${BASIC_SCREENING_LABEL}) and cannot be accepted until a Firm Owner releases it.`);
   }
   const updated = await db.intakeRequest.update({
     where: { id: intake.id },
@@ -673,13 +697,14 @@ export async function createMatterFromIntake(db: Db, actor: Actor, intakeId: str
         matterId: matter.id, folder: "Client uploads",
         // The engagement letter keeps its meaning on the matter.
         classification: idoc.id === intake.engagementDocumentId ? "Agreement" : "Disclosure",
-        name: idoc.name, clientVisible: true, uploadedById: intake.userId,
+        name: idoc.name, clientVisible: !isDownloadBlockedScanStatus(idoc.scanStatus), uploadedById: intake.userId,
       },
     });
     const version = await db.documentVersion.create({
       data: {
         documentId: doc.id, version: 1, content: idoc.content,
         sizeBytes: idoc.sizeBytes, mimeType: idoc.mimeType, hash, uploadedById: intake.userId,
+        scanStatus: idoc.scanStatus, scanDetail: idoc.scanDetail, scanProvider: idoc.scanProvider, scannedAt: idoc.scannedAt,
       },
     });
     await db.document.update({ where: { id: doc.id }, data: { currentVersionId: version.id } });
@@ -688,7 +713,19 @@ export async function createMatterFromIntake(db: Db, actor: Actor, intakeId: str
       entityType: "Document", entityId: doc.id, after: { matterId: matter.id, name: idoc.name, intakeId: intake.id },
     });
   }
-  await db.intakeDocument.deleteMany({ where: { intakeRequestId: intake.id } });
+  // Legal hold: if an active hold covers this client/firm, the
+  // original intake documents are KEPT (the move copied them); deleting
+  // originals under a hold is blocked.
+  const blocking = await holdsBlocking(db, actor.organizationId, { clientId: intake.clientId, matterId: matter.id });
+  if (blocking.length === 0) {
+    await db.intakeDocument.deleteMany({ where: { intakeRequestId: intake.id } });
+  } else {
+    await writeAuditEvent(db, {
+      organizationId: actor.organizationId, actorId: actor.userId, action: "intake.documents_kept_under_hold",
+      entityType: "IntakeRequest", entityId: intake.id,
+      after: { hold: blocking[0].name, keptIntakeDocuments: intake.documents.length },
+    });
+  }
   const updated = await db.intakeRequest.update({
     where: { id: intake.id }, data: { status: "matter_created", matterId: matter.id },
   });

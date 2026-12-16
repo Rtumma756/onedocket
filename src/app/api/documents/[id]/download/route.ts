@@ -33,7 +33,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   let result;
   try {
     result = await downloadDocumentVersion(getDb(), actor, id, Number.isFinite(version) ? version : undefined);
-  } catch {
+  } catch (e) {
+    if (e instanceof Error && e.name === "ScanQuarantineError") {
+      return NextResponse.json({ error: e.message }, { status: 403 });
+    }
     return NextResponse.json({ error: "Could not load that document." }, { status: 500 });
   }
   if (!result) return NextResponse.json({ error: "That document does not exist or you cannot see it." }, { status: 404 });

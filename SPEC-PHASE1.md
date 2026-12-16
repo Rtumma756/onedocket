@@ -141,3 +141,55 @@ Independent QA + live-browser UAT on Preview + phone test before any
 production promotion; regression suite green; DB-gated integration tests run
 against a scratch Postgres, never production. A green suite alone is not
 done.
+
+---
+
+## Slice C — implemented (19 backup/export + 5 scanning/legal-hold)
+
+- **Scanning** (`src/lib/services/scan.ts`): magic-byte sniffing vs
+  declared MIME/extension, EICAR signature, PE/ELF/Mach-O/shebang and
+  script-content flags. Status `clean | quarantined | error`, engine
+  `basic-screening`, `simulated=false`, label verbatim
+  **"Basic screening only — not antivirus"** in UI and audit. Optional
+  `SCAN_SERVICE_URL` adapter (POST bytes, timeout, fail-closed
+  quarantine on error). Wired into matter upload, intake document,
+  engagement letter and portal client upload — screened before
+  visible; quarantined versions are download-blocked (403, honest
+  reason), never client-visible/shared, and only a Firm Owner can
+  release/purge from the quarantine queue (audited). Legacy rows stay
+  `legacy_unscanned`, labelled, download allowed.
+- **Legal hold + retention** (`holds.ts`, `/app/admin/holds`): Firm
+  Owner + MFA-gated; scope org/matter/client/document; holds block
+  document/intake purge (the only delete paths) and guard any future
+  matter/client/trust-record deletion; retention policies CRUD +
+  **report-only** sweep (never auto-deletes in Phase 1, labelled);
+  every place/release/policy change/sweep audit-logged.
+- **Firm export** (`export.ts`, `/app/admin/export`,
+  `GET /api/admin/export/:id/download`): Firm Owner + MFA gated;
+  hand-written stored-ZIP (CRC32, no new dependency); manifest with
+  counts, sha256 per file, completeness statement and excluded-secrets
+  list; JSON+CSV per entity incl. trust transactions, invoices/
+  payments and audit paginated beyond the old 10k cap; document bytes
+  as separate entries; secrets excluded by field selection + audit
+  scrub; >~40 MB fails honestly with split-export guidance; package
+  generated at download, job records manifest/size/checksum, 7-day
+  expiry. Export includes legal-hold status per client/matter/document.
+- **Backup/restore proof** (`restore.ts`): logical backup = firm
+  export (`BackupRun kind=export_snapshot`); restore drill imports a
+  verified package into a **new synthetic organisation** (id mapping,
+  manifest sha256 verification, tampered/corrupt refused, never
+  overwrites, restored users cannot sign in), recorded as
+  `BackupRun kind=restore_drill` with counts/duration/verified in
+  audit. **Provider PITR/backup settings are unevidenced from the
+  repo — decision/access needed; no provider backup is claimed.**
+- **By-Law 9 compatibility (Phase 2 trust package, no new trust
+  features now):** retention is per-record-class with `retainDays`
+  an integer and `TrustTransaction` already a supported class, so
+  10-years-plus-current-year classes need no schema change; legal
+  holds cover trust records via matter/client/firm scope
+  (`assertTrustRecordDeletable` guards future paths); the export
+  manifest already carries trust accounts/transactions, retainers,
+  invoices/payments and full audit as hashed first-class entries
+  (`trustProductionPackage`), so an LSO production package and
+  25th-of-month reminder data can be cut from it later without a
+  format change.

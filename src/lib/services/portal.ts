@@ -413,6 +413,7 @@ export async function listPortalAppointments(db: Db, actor: Actor): Promise<Port
 
 import { createHash } from "node:crypto";
 import { MAX_FILE_BYTES, isInternalClassification, resolveClientVisible } from "./documents";
+import { BASIC_SCREENING_LABEL, scanFields, screenUpload } from "./scan";
 import { notifyUser } from "./notifications";
 import { listMyIntakes, clientStageLabel } from "./intake";
 import { listMyRequests, isOverdue } from "./requests";
@@ -479,7 +480,8 @@ export async function uploadClientDocument(
   }
   const name = input.name.trim();
   if (!name) throw new Error("The document needs a name.");
-  const clientVisible = resolveClientVisible(classification, true);
+  const scan = await screenUpload(input.bytes, { name: input.name, mimeType: input.mimeType });
+  const clientVisible = scan.status === "clean" ? resolveClientVisible(classification, true) : false;
   const hash = createHash("sha256").update(input.bytes).digest("hex");
   let documentId = input.documentId;
   let versionNumber = 1;
@@ -503,20 +505,24 @@ export async function uploadClientDocument(
       documentId: documentId as string, version: versionNumber,
       content: input.bytes as unknown as Uint8Array<ArrayBuffer>,
       sizeBytes: input.bytes.length, mimeType: input.mimeType, hash, uploadedById: actor.userId,
+      ...scanFields(scan),
     },
   });
-  await db.document.update({ where: { id: documentId as string }, data: { currentVersionId: version.id } });
+  const docRow = await db.document.findUnique({ where: { id: documentId as string }, select: { currentVersionId: true } });
+  if (scan.status === "clean" || !docRow?.currentVersionId) {
+    await db.document.update({ where: { id: documentId as string }, data: { currentVersionId: version.id } });
+  }
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId, action: "document.client_upload",
     entityType: "Document", entityId: documentId,
-    after: { matterId: access.matter.id, name, version: versionNumber, sizeBytes: input.bytes.length, hash, clientVisible },
+    after: { matterId: access.matter.id, name, version: versionNumber, sizeBytes: input.bytes.length, hash, clientVisible, scanStatus: scan.status, scanEngine: scan.engine, scanLabel: BASIC_SCREENING_LABEL, scanFindings: scan.findings },
   });
   const matterRow = await db.matter.findUnique({ where: { id: access.matter.id }, select: { responsibleLawyerId: true } });
   const lawyerId = matterRow?.responsibleLawyerId ?? null;
   if (lawyerId) {
     await notifyUser(db, {
       userId: lawyerId, actorUserId: actor.userId, matterId: access.matter.id,
-      type: "document.uploaded", title: `${actor.userId === lawyerId ? "A client" : "Your client"} uploaded: ${name}`,
+      type: "document.uploaded", title: scan.status === "clean" ? `${actor.userId === lawyerId ? "A client" : "Your client"} uploaded: ${name}` : `Client upload quarantined by screening: ${name}`,
       actionRef: `document:${documentId}`,
     });
   }

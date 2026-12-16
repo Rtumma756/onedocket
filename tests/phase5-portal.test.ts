@@ -648,7 +648,7 @@ describe.skipIf(!TEST_DB)("phase 5 — client portal self-registration (real Pos
   // ---------- D. Documents ----------
   it("D5/D6/D7/D8: client upload lands in Client uploads; internal class, oversize and other-matter uploads refused", async () => {
     const up = await uploadClientDocument(db!, clientA, {
-      matterId: matterAId, name: "My ID.pdf", bytes: Buffer.from("id-bytes"), mimeType: "application/pdf",
+      matterId: matterAId, name: "My ID.pdf", bytes: Buffer.from("%PDF-1.4 id-bytes"), mimeType: "application/pdf",
     });
     const doc = await db!.document.findUniqueOrThrow({ where: { id: up.documentId } });
     expect(doc.folder).toBe("Client uploads");
@@ -670,7 +670,7 @@ describe.skipIf(!TEST_DB)("phase 5 — client portal self-registration (real Pos
     // Versioning: a second upload of the same document is v2, v1 kept.
     const v2 = await uploadClientDocument(db!, clientA, {
       matterId: matterAId, documentId: up.documentId, name: "My ID.pdf",
-      bytes: Buffer.from("id-bytes-v2"), mimeType: "application/pdf",
+      bytes: Buffer.from("%PDF-1.4 id-bytes-v2"), mimeType: "application/pdf",
     });
     expect(v2.version.version).toBe(2);
     const versions = await db!.documentVersion.findMany({ where: { documentId: up.documentId }, orderBy: { version: "asc" } });

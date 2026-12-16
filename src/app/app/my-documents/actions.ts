@@ -12,12 +12,14 @@ export async function uploadClientDocumentAction(_prev: ActionState, fd: FormDat
     const file = fd.get("file") as File | null;
     if (!file || file.size === 0) throw new ValidationError("Choose a file to upload.");
     const bytes = Buffer.from(await file.arrayBuffer());
-    await uploadClientDocument(db(), actor, {
+    const { version } = await uploadClientDocument(db(), actor, {
       matterId: formStr(fd, "matterId"), name: file.name,
       classification: formStr(fd, "classification") || "Disclosure",
       bytes, mimeType: file.type || "application/octet-stream",
     });
     revalidatePath("/app/my-documents");
-    return { ok: true, message: "Document uploaded — your lawyer can see it now." };
+    return version.scanStatus === "clean"
+      ? { ok: true, message: "Document uploaded — your lawyer can see it now. (Basic screening only — not antivirus.)" }
+      : { ok: true, message: "Document received but quarantined by upload screening (Basic screening only — not antivirus). The Firm Owner must review it before anyone can open it." };
   } catch (e) { return toActionState(e); }
 }

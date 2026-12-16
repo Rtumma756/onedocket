@@ -73,9 +73,11 @@ export async function addIntakeDocumentAction(_prev: ActionState, fd: FormData):
     const file = fd.get("file") as File | null;
     if (!file || file.size === 0) throw new ValidationError("Choose a file to upload.");
     const bytes = Buffer.from(await file.arrayBuffer());
-    await addIntakeDocument(db(), actor, formStr(fd, "intakeId"), { name: file.name, mimeType: file.type || "application/octet-stream", bytes });
+    const doc = await addIntakeDocument(db(), actor, formStr(fd, "intakeId"), { name: file.name, mimeType: file.type || "application/octet-stream", bytes });
     revalidatePath("/app/intake");
-    return { ok: true, message: "Document attached to your request." };
+    return doc.scanStatus === "clean"
+      ? { ok: true, message: "Document attached to your request. (Basic screening only — not antivirus.)" }
+      : { ok: true, message: "Document received but quarantined by upload screening (Basic screening only — not antivirus). The firm cannot open it until the Firm Owner reviews it." };
   } catch (e) { return toActionState(e); }
 }
 
@@ -137,9 +139,11 @@ export async function uploadEngagementLetterAction(_prev: ActionState, fd: FormD
     const file = fd.get("file") as File | null;
     if (!file || file.size === 0) throw new ValidationError("Choose the engagement letter file to upload.");
     const bytes = Buffer.from(await file.arrayBuffer());
-    await uploadEngagementLetter(db(), actor, formStr(fd, "intakeId"), { name: file.name, mimeType: file.type || "application/octet-stream", bytes });
+    const { document: letter } = await uploadEngagementLetter(db(), actor, formStr(fd, "intakeId"), { name: file.name, mimeType: file.type || "application/octet-stream", bytes });
     revalidatePath("/app/intake");
-    return { ok: true, message: "Engagement letter uploaded — the client can now read it and accept." };
+    return letter.scanStatus === "clean"
+      ? { ok: true, message: "Engagement letter uploaded — the client can now read it and accept. (Basic screening only — not antivirus.)" }
+      : { ok: false, error: "Engagement letter quarantined by upload screening (Basic screening only — not antivirus) — it was NOT shared with the client. A Firm Owner can release it under Administration → Legal holds & quarantine, then re-upload." };
   } catch (e) { return toActionState(e); }
 }
 

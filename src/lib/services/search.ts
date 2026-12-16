@@ -144,6 +144,8 @@ export async function globalSearch(
   const textVersions = await db.documentVersion.findMany({
     where: {
       mimeType: { startsWith: "text/" },
+      // Quarantined content is never snippeted (Slice C screening).
+      scanStatus: { in: ["clean", "legacy_unscanned"] },
       document: { matter: visibleMattersWhere(actor) },
     },
     select: { documentId: true, content: true, mimeType: true, version: true },

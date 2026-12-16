@@ -12,6 +12,8 @@ const TABS = [
   { href: "/app/admin/audit", label: "Audit log" },
   { href: "/app/admin/invite", label: "Add a user" },
   { href: "/app/admin/api", label: "API & webhooks" },
+  { href: "/app/admin/holds", label: "Legal holds & quarantine" },
+  { href: "/app/admin/export", label: "Export & backup" },
 ];
 
 export function AdminTabs() {

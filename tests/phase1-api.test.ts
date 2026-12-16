@@ -487,7 +487,8 @@ describe.skipIf(!TEST_DB)("phase1 api — integration (real Postgres)", () => {
       matterId: matter.id, name: "Secret strategy memo", classification: "Privileged strategy",
       bytes: Buffer.from("privileged content"), mimeType: "text/plain",
     });
-    expect(version.scanStatus).toBe("pending");
+    expect(version.scanStatus).toBe("clean"); // Slice C: screened before visible (Basic screening only — not antivirus)
+    expect(version.scanProvider).toBe("basic-screening");
     const docEvent = await db!.outboxEvent.findFirst({
       where: { organizationId: orgA, type: "document.uploaded", entityId: documentId },
     });

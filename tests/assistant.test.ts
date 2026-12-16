@@ -275,14 +275,14 @@ describe.skipIf(!TEST_DB)("assistant service — real Postgres (own test firm)",
     await createManualDocketEntry(db!, owner, { matterId, title: "Client meeting", type: "manual", dueAt: "2027-01-15" });
     const up = await uploadDocument(db!, owner, {
       matterId, name: "Statement of Claim", folder: "Pleadings", classification: "Pleading",
-      bytes: Buffer.from("statement of claim bytes"), mimeType: "application/pdf",
+      bytes: Buffer.from("%PDF-1.4 statement of claim bytes"), mimeType: "application/pdf",
     });
     docId = up.documentId;
     // An internal note document: visible to the owner, invisible to the
     // paralegal participant (Gate G4 — participants never see internal notes).
     await uploadDocument(db!, owner, {
       matterId, name: "Settlement strategy", folder: "Internal", classification: "Privileged strategy",
-      bytes: Buffer.from("privileged"), mimeType: "application/pdf",
+      bytes: Buffer.from("%PDF-1.4 privileged"), mimeType: "application/pdf",
     });
     await db!.matterParticipant.create({
       data: { matterId, userId: paralegal.userId, role: "assigned staff", permissions: ["matters.read", "documents.read", "tasks.write", "docket.write"] },

@@ -34,7 +34,7 @@ async function MyDocumentsContent() {
       {matters.length > 0 && (
         <Card className="mb-6">
           <h2>Upload a document</h2>
-          <p className="mb-3 text-[13px] text-[#5b6577]">Your upload goes to the firm immediately, in folder &ldquo;Client uploads&rdquo;. Uploaded files are stored as-is — the firm sees &ldquo;Uploaded by client — not scanned&rdquo; until a scanning integration exists.</p>
+          <p className="mb-3 text-[13px] text-[#5b6577]">Your upload goes to the firm immediately, in folder &ldquo;Client uploads&rdquo;. Uploads pass basic screening only — not antivirus. A file screening blocks is quarantined for the Firm Owner to review.</p>
           <ActionForm action={uploadClientDocumentAction} submitLabel="Upload" encType="multipart/form-data">
             <Field label="Case" htmlFor="matterId">
               <select id="matterId" name="matterId" className="h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">

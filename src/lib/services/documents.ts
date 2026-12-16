@@ -13,6 +13,9 @@ import { matterAccessFor, requireOrgPermission, ValidationError, visibleMattersW
 import { canSeeDocument, resolveMatterAccess, type MatterAccess } from "../permissions";
 import { notifyUser } from "./notifications";
 import { emitOutboxEvent } from "./api-platform";
+import { BASIC_SCREENING_LABEL, ScanQuarantineError, isDownloadBlockedScanStatus, scanFields, screenUpload } from "./scan";
+
+export { ScanQuarantineError } from "./scan";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per version
 export const DOCUMENT_FOLDERS = ["General", "Pleadings", "Disclosure", "Correspondence", "Evidence", "Internal"] as const;
@@ -66,7 +69,14 @@ export async function uploadDocument(db: Db, actor: Actor, input: UploadInput) {
   const name = input.name.trim();
   if (!name) throw new ValidationError("The document needs a name.", { name: "The document needs a name." });
   const classification = input.classification || null;
-  const clientVisible = resolveClientVisible(classification, input.clientVisible ?? false);
+  // Phase 1 Slice C (5): screen BEFORE the version becomes visible.
+  // Basic screening only — not antivirus (see scan.ts). A quarantined
+  // version is stored for Firm Owner review but is never client-visible
+  // and its download is blocked until released.
+  const scan = await screenUpload(input.bytes, { name: input.name, mimeType: input.mimeType });
+  const clientVisible = scan.status === "clean"
+    ? resolveClientVisible(classification, input.clientVisible ?? false)
+    : false;
   const hash = createHash("sha256").update(input.bytes).digest("hex");
 
   let documentId = input.documentId;
@@ -98,16 +108,20 @@ export async function uploadDocument(db: Db, actor: Actor, input: UploadInput) {
       mimeType: input.mimeType,
       hash,
       uploadedById: actor.userId,
-      // Phase 1 Slice D: new uploads start pending basic screening
-      // (NOT antivirus); pre-existing rows are 'legacy_unscanned'.
-      scanStatus: "pending",
+      // Screened above, before visibility. Pre-existing rows remain
+      // 'legacy_unscanned' (labelled, download allowed).
+      ...scanFields(scan),
     },
   });
-  await db.document.update({ where: { id: documentId as string }, data: { currentVersionId: version.id } });
+  // A quarantined new version does not displace a clean current version.
+  const docRow = await db.document.findUnique({ where: { id: documentId as string }, select: { currentVersionId: true } });
+  if (scan.status === "clean" || !docRow?.currentVersionId) {
+    await db.document.update({ where: { id: documentId as string }, data: { currentVersionId: version.id } });
+  }
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
     action: "document.upload", entityType: "Document", entityId: documentId,
-    after: { matterId: access.matter.id, name, version: versionNumber, sizeBytes: input.bytes.length, hash, clientVisible },
+    after: { matterId: access.matter.id, name, version: versionNumber, sizeBytes: input.bytes.length, hash, clientVisible, scanStatus: scan.status, scanEngine: scan.engine, scanLabel: BASIC_SCREENING_LABEL, scanFindings: scan.findings },
   });
   // Phase 1 Slice A: webhook outbox event. Privilege-safe: ids and
   // version only; the document name is included only for non-internal
@@ -137,6 +151,13 @@ export async function setDocumentClientVisible(db: Db, actor: Actor, documentId:
   if (!doc) throw new ValidationError("That document does not exist in your firm.");
   const access = await matterAccessFor(db, actor, doc.matterId);
   if (!access.canSeeDocuments) throw new ValidationError("You do not have document access on this matter.");
+  // A quarantined current version can never be shared with the client.
+  if (clientVisible && doc.currentVersionId) {
+    const current = await db.documentVersion.findFirst({ where: { id: doc.currentVersionId }, select: { scanStatus: true } });
+    if (current && isDownloadBlockedScanStatus(current.scanStatus)) {
+      throw new ValidationError(`This document is quarantined by upload screening (${BASIC_SCREENING_LABEL}) and cannot be shared until a Firm Owner releases it.`);
+    }
+  }
   // G4: an internal document can never be made client-visible.
   if (clientVisible && isInternalClassification(doc.classification)) {
     throw new ValidationError(`"${doc.classification}" documents are internal by definition and can never be shared with the client.`);
@@ -186,7 +207,7 @@ export async function updateDocumentClassification(db: Db, actor: Actor, documen
  *  role only ever receives clientVisible rows). */
 export async function downloadDocumentVersion(
   db: Db, actor: Actor, documentId: string, version?: number,
-): Promise<{ document: { id: string; name: string }; version: { version: number; content: Buffer; mimeType: string | null; sizeBytes: number | null } } | null> {
+): Promise<{ document: { id: string; name: string }; version: { version: number; content: Buffer; mimeType: string | null; sizeBytes: number | null; scanStatus: string; scanLabel: string } } | null> {
   requireOrgPermission(actor, "documents", "read");
   const doc = await db.document.findFirst({
     where: { id: documentId, matter: { organizationId: actor.organizationId } },
@@ -207,9 +228,16 @@ export async function downloadDocumentVersion(
     ? await db.documentVersion.findFirst({ where: { documentId: doc.id, version } })
     : await db.documentVersion.findFirst({ where: { id: doc.currentVersionId ?? undefined } });
   if (!row || row.content == null) return null;
+  // Quarantined/error/pending versions are download-blocked for
+  // everyone (403 with the honest reason); the Firm Owner reviews and
+  // releases from the quarantine queue. Legacy unscanned rows stay
+  // downloadable, labelled — existing files are not broken.
+  if (isDownloadBlockedScanStatus(row.scanStatus)) {
+    throw new ScanQuarantineError(row.scanStatus, row.scanDetail);
+  }
   return {
     document: { id: doc.id, name: doc.name },
-    version: { version: row.version, content: Buffer.from(row.content), mimeType: row.mimeType, sizeBytes: row.sizeBytes },
+    version: { version: row.version, content: Buffer.from(row.content), mimeType: row.mimeType, sizeBytes: row.sizeBytes, scanStatus: row.scanStatus, scanLabel: BASIC_SCREENING_LABEL },
   };
 }
 

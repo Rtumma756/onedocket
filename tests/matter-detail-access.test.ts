@@ -101,7 +101,7 @@ describe.skipIf(!TEST_DB)("BUG 8 — detail pages enforce matter visibility (rea
     const doc = await uploadDocument(db!, lawyer, {
       matterId: matter.id, name: "Internal Memo.pdf", folder: "General",
       classification: "Internal note", clientVisible: false,
-      bytes: Buffer.from("internal memo contents"), mimeType: "application/pdf",
+      bytes: Buffer.from("%PDF-1.4 internal memo contents"), mimeType: "application/pdf",
     });
     documentId = doc.documentId;
     // "Today" is the org zone's day (America/Toronto), not UTC — matches the

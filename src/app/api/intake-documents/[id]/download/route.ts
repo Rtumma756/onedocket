@@ -26,7 +26,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   let result;
   try {
     result = await downloadIntakeDocument(getDb(), actor, id);
-  } catch {
+  } catch (e) {
+    if (e instanceof Error && e.name === "ScanQuarantineError") {
+      return NextResponse.json({ error: e.message }, { status: 403 });
+    }
     return NextResponse.json({ error: "Could not load that document." }, { status: 500 });
   }
   if (!result || !result.document.content) {

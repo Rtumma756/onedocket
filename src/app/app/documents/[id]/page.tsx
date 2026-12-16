@@ -11,6 +11,7 @@ import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { addEvidenceAction, classifyDocumentAction, setClientVisibleAction } from "../actions";
 import { DOCUMENT_CLASSIFICATIONS, isInternalClassification } from "@/lib/services/documents";
+import { BASIC_SCREENING_LABEL, isDownloadBlockedScanStatus, scanStatusLabel } from "@/lib/services/scan";
 
 export const dynamic = "force-dynamic";
 
@@ -80,14 +81,15 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
                       v{v.version}
                       {v.id === doc.currentVersionId && <span className="ml-2"><Pill tone="green">Current</Pill></span>}
                       <div className="mt-0.5 font-mono text-[12px] font-normal text-[#5b6577]">sha256 {v.hash ? `${v.hash.slice(0, 16)}…` : "—"}</div>
+                      <div className="mt-1 text-[12px] font-normal text-[#5b6577]">{scanStatusLabel(v.scanStatus)}{v.scanDetail ? ` — ${v.scanDetail}` : ""}</div>
                     </td>
                     <td data-label="Size" className="py-3 pr-2">{v.sizeBytes != null ? `${(v.sizeBytes / 1024).toFixed(1)} KB` : "—"}</td>
                     <td data-label="Uploaded" className="py-3 pr-2">{fmtDateLong(v.uploadedAt, tz)}</td>
                     <td data-label="Download" className="py-3">
-                      {v.content != null ? (
-                        <a href={`/api/documents/${doc.id}/download?version=${v.version}`}>Download</a>
+                      {v.content == null ? "No file stored" : isDownloadBlockedScanStatus(v.scanStatus) ? (
+                        <span className="text-[#b42318]">Quarantined — download blocked ({BASIC_SCREENING_LABEL}). Firm Owner: Administration → Legal holds &amp; quarantine.</span>
                       ) : (
-                        "No file stored"
+                        <a href={`/api/documents/${doc.id}/download?version=${v.version}`}>Download</a>
                       )}
                     </td>
                   </tr>

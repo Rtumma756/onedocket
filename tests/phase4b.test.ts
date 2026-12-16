@@ -179,7 +179,7 @@ describe.skipIf(!TEST_DB)("phase 4b — matters, clients, docket, documents, tas
     const client = await createClient(db!, owner, { type: "individual", name: "Vikram Rao" });
     await runConflictCheck(db!, owner, client.id);
     const matter = await createMatter(db!, owner, { clientId: client.id, title: "Rao v. Joshi", responsibleLawyerId: lawyer.userId });
-    const bytes = Buffer.from("SecurCase test document — statement of claim.", "utf8");
+    const bytes = Buffer.from("%PDF-1.4 SecurCase test document — statement of claim.", "utf8");
     const { documentId } = await uploadDocument(db!, owner, {
       matterId: matter.id, name: "Statement of Claim.pdf", folder: "Pleadings",
       classification: "Pleading", clientVisible: true, bytes, mimeType: "application/pdf",
@@ -193,7 +193,7 @@ describe.skipIf(!TEST_DB)("phase 4b — matters, clients, docket, documents, tas
     expect(dl).not.toBeNull();
     expect(Buffer.from(dl!.version.content).toString("utf8")).toBe(bytes.toString("utf8"));
     // A new upload is version 2 — the old version is never overwritten.
-    const bytes2 = Buffer.from("Amended statement of claim.", "utf8");
+    const bytes2 = Buffer.from("%PDF-1.4 Amended statement of claim.", "utf8");
     await uploadDocument(db!, owner, { matterId: matter.id, documentId, name: "Statement of Claim.pdf", bytes: bytes2, mimeType: "application/pdf" });
     expect(await db!.documentVersion.count({ where: { documentId } })).toBe(2);
     // G4: an internal classification can never be client-visible.

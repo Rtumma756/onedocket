@@ -562,9 +562,9 @@ model DocumentVersion {
   // Phase 1 Slice D — basic screening, NOT antivirus. DB default is
   // 'legacy_unscanned' so pre-existing rows are honestly labelled;
   // new uploads are written as 'pending' by the upload path.
-  scanStatus   String    @default("legacy_unscanned") // legacy_unscanned | pending | clean | flagged | error
+  scanStatus   String    @default("legacy_unscanned") // legacy_unscanned | pending | clean | quarantined | error
   scanDetail   String?
-  scanProvider String? // basic_screening | external (SCAN_SERVICE_URL)
+  scanProvider String? // basic-screening | external-scanner (SCAN_SERVICE_URL)
   scannedAt    DateTime?
 
   @@unique([documentId, version])
@@ -1408,7 +1408,7 @@ model BackupRun {
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   requestedById  String?       @db.Uuid
   requestedBy    User?         @relation("BackupRequester", fields: [requestedById], references: [id], onDelete: SetNull)
-  kind           String        @default("export_snapshot") // export_snapshot (free tier — NOT managed PITR)
+  kind           String        @default("export_snapshot") // export_snapshot | restore_drill (free tier — NOT managed PITR)
   status         String        @default("queued") // queued | running | completed | failed
   storageRef     String?
   sizeBytes      Int?
