@@ -46,6 +46,7 @@
 // interprets the law, and every page carries the plain-words note
 // that the firm — not the portal — answers legal questions.
 import { retainerSummary } from "../engines/finance";
+import { trustRowsForMatters } from "./trust-ledger";
 import { writeAuditEvent } from "../audit";
 import {
   matterAccessFor, requireOrgPermission, visibleMattersWhere, type Actor, type Db,
@@ -75,11 +76,12 @@ async function visibleMatterIds(db: Db, actor: Actor): Promise<string[]> {
 
 /** Retainer balance for one matter, derived from the trust ledger. */
 async function matterRetainer(db: Db, matterId: string) {
+  const matter = await db.matter.findUnique({ where: { id: matterId }, select: { organizationId: true } });
   const [retainer, tx] = await Promise.all([
     db.retainer.findFirst({ where: { matterId }, select: { id: true, amount: true, thresholdAlertAt: true } }),
-    db.trustTransaction.findMany({ where: { matterId }, select: { type: true, amount: true } }),
+    matter ? trustRowsForMatters(db, matter.organizationId, [matterId]) : Promise.resolve([]),
   ]);
-  const s = retainerSummary(tx.map((t) => ({ type: t.type, amount: t.amount })));
+  const s = retainerSummary(tx);
   return {
     retainerId: retainer?.id ?? null,
     initialAmount: retainer?.amount ?? null,

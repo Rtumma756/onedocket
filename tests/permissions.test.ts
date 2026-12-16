@@ -99,7 +99,7 @@ describe("permissions — matrix and least privilege", () => {
       expect(perms.length).toBeGreaterThan(0);
       for (const p of perms) {
         expect(PERMISSION_LEVELS).toContain(p.level);
-        expect(["read", "write", "approve"]).toContain(p.action);
+        expect(["read", "write", "approve", "export", "admin"]).toContain(p.action);
       }
     }
     expect(Object.keys(ROLE_PERMISSION_MATRIX).sort()).toEqual([...ROLES].sort());

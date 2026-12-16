@@ -32,6 +32,7 @@ import { writeAuditEvent } from "../audit";
 import { ValidationError, type Actor, type Db } from "../access";
 import { BASIC_SCREENING_LABEL, isDownloadBlockedScanStatus } from "./scan";
 import { holdMatches, parseHoldScope, requireFirmOwner } from "./holds";
+import { ledgerAvailable } from "./trust-ledger";
 
 export const EXPORT_MAX_BYTES = 40 * 1024 * 1024; // ~40 MB free-tier guard
 import { BACKUP_HONESTY_LABEL } from "../screening-labels";
@@ -557,6 +558,26 @@ export async function collectFirmExport(
   }
 
   addJson("trust_accounts.json", trustAccounts, "trustAccounts");
+  // By-Law 9 Slice 1: ledger core export (cents as strings). Guarded
+  // so exports keep working before the migration reaches a database.
+  if (await ledgerAvailable(db)) {
+    const [financialAccounts, ledgerEntries, withdrawalRequests, quarantine] = await Promise.all([
+      db.financialAccount.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: "asc" } }),
+      db.trustLedgerEntry.findMany({ where: { organizationId: orgId }, orderBy: [{ valueDate: "asc" }, { createdAt: "asc" }] }),
+      db.trustWithdrawalRequest.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: "asc" } }),
+      db.trustMigrationQuarantine.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: "asc" } }),
+    ]);
+    addJson("financial_accounts.json", financialAccounts, "financialAccounts");
+    const entryRows = ledgerEntries.map((e) => ({ ...e, amountCents: e.amountCents.toString() }));
+    addJson("trust_ledger_entries.json", entryRows, "trustLedgerEntries");
+    addCsv("trust_ledger_entries.csv", entryRows as unknown as Record<string, unknown>[],
+      ["id", "financialAccountId", "clientId", "matterId", "direction", "entryKind", "amountCents",
+       "method", "documentNumber", "counterpartyName", "purposeCode", "valueDate", "legacyIncomplete"]);
+    addJson("trust_withdrawal_requests.json",
+      withdrawalRequests.map((r) => ({ ...r, amountCents: r.amountCents.toString() })), "trustWithdrawalRequests");
+    addJson("trust_migration_quarantine.json",
+      quarantine.map((q) => ({ ...q, amountCents: q.amountCents.toString() })), "trustMigrationQuarantine");
+  }
   addJson("trust_transactions.json", trustTxs, "trustTransactions");
   addCsv("trust_transactions.csv", trustTxs as unknown as Record<string, unknown>[],
     ["id", "trustAccountId", "matterId", "clientId", "type", "amount", "reference", "at"]);

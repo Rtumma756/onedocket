@@ -25,6 +25,7 @@
 // no schema change.
 import { buildChart, buildLimitation, DEMO_NOTICE } from "../engines/rules";
 import { matterFinance } from "../engines/finance";
+import { trustRowsForMatters } from "./trust-ledger";
 import {
   answerQuestion, generateDraft, readDocuments,
   type AssistantAnswer, type DocumentReading, type DraftTemplate, type GeneratedDraft, type MatterSnapshot,
@@ -107,7 +108,7 @@ export async function loadMatterSnapshot(db: Db, actor: Actor, matterId: string)
     const [timeEntries, invoices, trustTx] = await Promise.all([
       db.timeEntry.findMany({ where: { matterId: matter.id } }),
       db.invoice.findMany({ where: { matterId: matter.id }, include: { items: true } }),
-      db.trustTransaction.findMany({ where: { matterId: matter.id } }),
+      trustRowsForMatters(db, actor.organizationId, [matter.id]),
     ]);
     const fin = matterFinance(
       { id: matter.id, budget: matter.budget, feeArrangement: matter.feeArrangement },
@@ -117,7 +118,7 @@ export async function loadMatterSnapshot(db: Db, actor: Actor, matterId: string)
         billing: e.billing, owner: e.userId ?? undefined,
       })),
       invoices.map((i) => ({ matterId: i.matterId, total: i.items.reduce((a, it) => a + it.amount, 0), status: i.status })),
-      trustTx.map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
+      trustTx,
     );
     financials = {
       billed: fin.billed,

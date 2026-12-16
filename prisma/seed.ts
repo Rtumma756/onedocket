@@ -52,6 +52,25 @@ async function main(): Promise<void> {
     await tx.verificationToken.deleteMany({ where: { user: { organizationId: SEED_ORG.id } } });
     await tx.registrationAttempt.deleteMany({});
     await tx.calendarActivity.deleteMany({ where: { organizationId: SEED_ORG.id } });
+    // By-Law 9 ledger (synthetic demo org only): entries are
+    // append-only, so the wipe sets the purge GUC the trigger checks.
+    // Guarded by to_regclass so seeding an unmigrated database works.
+    const ledgerRows = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT to_regclass('public.trust_ledger_entries') IS NOT NULL AS ok`;
+    const ledgerReady = ledgerRows[0]?.ok === true;
+    if (ledgerReady) {
+      await tx.$executeRaw`SELECT set_config('app.allow_trust_purge', 'on', true)`;
+      await tx.trustEntryLifecycleEvent.deleteMany({ where: { organizationId: SEED_ORG.id } });
+      await tx.trustReservation.deleteMany({ where: { organizationId: SEED_ORG.id } });
+      await tx.trustWithdrawalRequest.deleteMany({ where: { organizationId: SEED_ORG.id } });
+      await tx.trustLedgerEntry.deleteMany({ where: { organizationId: SEED_ORG.id } });
+      await tx.trustMigrationQuarantine.deleteMany({ where: { organizationId: SEED_ORG.id } });
+      await tx.trustQuarantineAcknowledgement.deleteMany({ where: { organizationId: SEED_ORG.id } });
+      await tx.clientSpecificTrustAccount.deleteMany({ where: { organizationId: SEED_ORG.id } });
+      await tx.financialAccount.deleteMany({ where: { organizationId: SEED_ORG.id } });
+      await tx.userLicenseProfile.deleteMany({ where: { organizationId: SEED_ORG.id } });
+      await tx.orgTrustSettings.deleteMany({ where: { organizationId: SEED_ORG.id } });
+    }
     await tx.matter.deleteMany({ where: { organizationId: SEED_ORG.id } });
     await tx.trustTransaction.deleteMany({ where: { trustAccount: { organizationId: SEED_ORG.id } } });
     await tx.trustAccount.deleteMany({ where: { organizationId: SEED_ORG.id } });
@@ -153,6 +172,43 @@ async function main(): Promise<void> {
     const trustAccount = await tx.trustAccount.create({
       data: { organizationId: org.id, name: "Trust", bankRef: "DEMO — no real bank account" },
     });
+    // By-Law 9 Slice 1 registry (synthetic demo values, labelled).
+    let financialAccountId: string | null = null;
+    if (ledgerReady) {
+      const fa = await tx.financialAccount.create({
+        data: {
+          organizationId: org.id, kind: "trust_mixed",
+          institutionName: "Demo Bank — synthetic, no real account",
+          accountDesignation: "Harbour Law Trust Account",
+          accountNumberMasked: "••0001", interestDirection: "law_foundation",
+          legacyTrustAccountId: trustAccount.id, legacyAttestedAt: new Date(),
+        },
+      });
+      financialAccountId = fa.id;
+      await tx.financialAccount.create({
+        data: {
+          organizationId: org.id, kind: "general",
+          institutionName: "Demo Bank — synthetic, no real account",
+          accountDesignation: "Harbour Law General Account",
+          accountNumberMasked: "••0002", interestDirection: "client",
+          retentionClass: "TRUST_6Y",
+        },
+      });
+      await tx.orgTrustSettings.create({
+        data: { organizationId: org.id, fiscalYearEndMonth: 12, fiscalYearEndDay: 31 },
+      });
+      for (const u of seed.users) {
+        const isLicensee = u.role === "Firm Owner" || u.role === "Lawyer";
+        await tx.userLicenseProfile.create({
+          data: {
+            userId: u.id, organizationId: org.id, isLicensee,
+            licenseeType: isLicensee ? "lawyer" : "none",
+            licenceNumber: isLicensee ? `DEMO-${u.initials}-0000` : null,
+            verifiedAt: isLicensee ? new Date() : null,
+          },
+        });
+      }
+    }
 
     // Matters + participants.
     for (const m of seed.matters) {
@@ -313,6 +369,31 @@ async function main(): Promise<void> {
           type: t.type, amount: t.amount, note: t.note, createdById: t.createdById, at: new Date(t.date),
         },
       });
+    }
+
+    // By-Law 9 ledger entries mirroring the seed trust rows (cents).
+    if (ledgerReady && financialAccountId) {
+      const clientName = new Map(seed.clients.map((c) => [c.id, c.name]));
+      let chequeNo = 1000;
+      for (const t of seed.trustTx) {
+        const receipt = t.type === "Received" || t.type === "Replenished";
+        await tx.trustLedgerEntry.create({
+          data: {
+            organizationId: org.id, financialAccountId,
+            clientId: t.clientId, matterId: t.matterId,
+            direction: receipt ? "receipt" : "disbursement",
+            entryKind: receipt ? "receipt" : "disbursement",
+            amountCents: BigInt(t.amount) * 100n,
+            method: "cheque", documentNumber: String(chequeNo++),
+            counterpartyName: receipt ? (clientName.get(t.clientId) ?? "Client") : "Harbour Law General Account",
+            counterpartyType: receipt ? "client" : "firm_general",
+            purposeCode: receipt ? "retainer" : "fees",
+            purposeDetail: t.note, receivedAt: receipt ? new Date(t.date) : null,
+            valueDate: new Date(t.date), legacyTrustTransactionId: t.id,
+            attestationLegalFunds: receipt, postedById: t.createdById,
+          },
+        });
+      }
     }
 
     // Audit the seed load itself.

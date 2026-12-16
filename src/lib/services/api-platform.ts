@@ -47,6 +47,7 @@ export const SCOPE_PERMISSIONS: Record<ApiScope, { resource: string; action: str
   "clients:read": { resource: "clients", action: "read" },
   "documents:read": { resource: "documents", action: "read" },
   "webhooks:manage": { resource: "admin", action: "write" },
+  "trust:read": { resource: "trust", action: "read" },
 };
 
 export const RATE_LIMIT_PER_MINUTE = 120;

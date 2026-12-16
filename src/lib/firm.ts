@@ -24,6 +24,7 @@
 import { getDb, isDatabaseConfigured } from "./db";
 import { firmTotals, type FirmTotals } from "./engines/finance";
 import { visibleMattersWhere, type Actor } from "./access";
+import { trustRowsForMatters } from "./services/trust-ledger";
 
 export interface HomepageProof extends FirmTotals {
   matterCount: number;
@@ -83,7 +84,7 @@ export async function loadFirmProof(organizationId: string, actor?: Actor): Prom
       db.timeEntry.findMany({ where: { matter: { organizationId: org.id }, matterId: { in: [...visibleIds] } } }),
       db.invoice.findMany({ where: { matter: { organizationId: org.id }, matterId: { in: [...visibleIds] } }, include: { items: true } }),
       db.payment.findMany({ where: { invoice: { matter: { organizationId: org.id }, matterId: { in: [...visibleIds] } } } }),
-      db.trustTransaction.findMany({ where: { trustAccount: { organizationId: org.id } } }),
+      trustRowsForMatters(db, org.id, [...visibleIds]),
     ]);
     const totals = firmTotals(
       matters.map((m) => ({ id: m.id, budget: m.budget, feeArrangement: m.feeArrangement })),
@@ -98,7 +99,7 @@ export async function loadFirmProof(organizationId: string, actor?: Actor): Prom
       })),
       invoices.map((i) => ({ matterId: i.matterId, total: i.items.reduce((a, it) => a + it.amount, 0), status: i.status })),
       payments.map((p) => ({ amount: p.amount })),
-      trustTx.filter((t) => t.matterId && visibleIds.has(t.matterId)).map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
+      trustTx,
     );
     return { ...totals, matterCount: matters.length, organizationName: org.name };
   } catch {

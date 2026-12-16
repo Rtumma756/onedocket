@@ -13,6 +13,7 @@ import { buildCaseOutline } from "@/lib/services/outline";
 import { CATEGORY_META, formatDuration } from "@/lib/services/calendar";
 import { fmtDateTimeInZone, utcToWallDate } from "@/lib/timezone";
 import { TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
+import { trustRowsForMatters } from "@/lib/services/trust-ledger";
 import { fmtMoneyWhole } from "@/lib/utils";
 import { Button, Avatar, Callout, Card, EmptyState, Field, Pill, StatCard, Textarea } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
@@ -107,7 +108,7 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
   const [entries, invoices, trustTx] = await Promise.all([
     db.timeEntry.findMany({ where: { matterId: matter.id } }),
     db.invoice.findMany({ where: { matterId: matter.id }, include: { items: true } }),
-    db.trustTransaction.findMany({ where: { matterId: matter.id } }),
+    trustRowsForMatters(db, ctx.user.organizationId, [matter.id]),
   ]);
   const fin = matterFinance(
     { id: matter.id, budget: matter.budget, feeArrangement: matter.feeArrangement },
@@ -117,7 +118,7 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
       billing: e.billing, owner: e.userId ?? undefined,
     })),
     invoices.map((i) => ({ matterId: i.matterId, total: i.items.reduce((a, it) => a + it.amount, 0), status: i.status })),
-    trustTx.map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
+    trustTx,
   );
   const related = await db.matter.findMany({
     // BUG 8: related matters are still matter-scoped — only ones the

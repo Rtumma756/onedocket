@@ -124,6 +124,8 @@ export interface RolePermission {
 const READ = (resource: string, level: PermissionLevel = "organisation"): RolePermission => ({ resource, action: "read", level });
 const WRITE = (resource: string, level: PermissionLevel = "organisation"): RolePermission => ({ resource, action: "write", level });
 const APPROVE = (resource: string, level: PermissionLevel = "organisation"): RolePermission => ({ resource, action: "approve", level });
+const EXPORT = (resource: string, level: PermissionLevel = "organisation"): RolePermission => ({ resource, action: "export", level });
+const ADMIN = (resource: string, level: PermissionLevel = "organisation"): RolePermission => ({ resource, action: "admin", level });
 
 export const ROLE_PERMISSION_MATRIX: Record<RoleName, RolePermission[]> = {
   "Firm Owner": [
@@ -132,7 +134,7 @@ export const ROLE_PERMISSION_MATRIX: Record<RoleName, RolePermission[]> = {
     READ("docket"), WRITE("docket"), APPROVE("docket"),
     READ("time"), WRITE("time"),
     READ("invoices", "financial"), WRITE("invoices", "financial"), APPROVE("invoices", "financial"),
-    READ("trust", "financial"), WRITE("trust", "financial"), APPROVE("trust", "financial"),
+    READ("trust", "financial"), WRITE("trust", "financial"), APPROVE("trust", "financial"), EXPORT("trust", "financial"), ADMIN("trust", "financial"),
     READ("reports"), WRITE("reports"),
     READ("clients"), WRITE("clients"),
     READ("admin"), WRITE("admin"), APPROVE("admin"),
@@ -148,7 +150,7 @@ export const ROLE_PERMISSION_MATRIX: Record<RoleName, RolePermission[]> = {
     READ("docket"), WRITE("docket"), APPROVE("docket"),
     READ("time"), WRITE("time"),
     READ("invoices", "financial"), WRITE("invoices", "financial"), APPROVE("invoices", "financial"),
-    READ("trust", "financial"), APPROVE("trust", "financial"),
+    READ("trust", "financial"), APPROVE("trust", "financial"), EXPORT("trust", "financial"),
     READ("reports"),
     READ("clients"), WRITE("clients"),
     READ("portal"),
@@ -163,7 +165,7 @@ export const ROLE_PERMISSION_MATRIX: Record<RoleName, RolePermission[]> = {
     READ("docket"), WRITE("docket"), APPROVE("docket"),
     READ("time"), WRITE("time"),
     READ("invoices", "financial"), WRITE("invoices", "financial"), APPROVE("invoices", "financial"),
-    READ("trust", "financial"), APPROVE("trust", "financial"),
+    READ("trust", "financial"), APPROVE("trust", "financial"), EXPORT("trust", "financial"),
     READ("reports"),
     READ("clients"), WRITE("clients"),
     READ("portal"),
@@ -194,13 +196,14 @@ export const ROLE_PERMISSION_MATRIX: Record<RoleName, RolePermission[]> = {
   "Accounting Staff": [
     READ("matters", "matter"),
     READ("invoices", "financial"), WRITE("invoices", "financial"),
-    READ("trust", "financial"), WRITE("trust", "financial"),
+    READ("trust", "financial"), WRITE("trust", "financial"), EXPORT("trust", "financial"),
     READ("reports"),
     READ("clients", "matter"),
     READ("intake"),
     READ("payments", "financial"), WRITE("payments", "financial"),
   ],
   "Law Clerk": [
+    READ("trust", "financial"), WRITE("trust", "financial"),
     READ("matters", "matter"),
     READ("documents", "document"),
     READ("docket", "matter"), WRITE("docket", "matter"),
