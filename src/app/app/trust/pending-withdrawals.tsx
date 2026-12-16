@@ -33,6 +33,8 @@ export interface PendingWithdrawalItem {
   requestedById: string;
   requestedByName: string | null;
   requestedAtLabel: string;
+  payeeName?: string;
+  purposeCode?: string;
 }
 
 type DecideAction = (state: ActionState, formData: FormData) => Promise<ActionState>;
@@ -89,7 +91,7 @@ export function PendingWithdrawals({
     <Card className="mb-6">
       <h2>Withdrawals waiting for approval</h2>
       <p className="text-[13px] text-[#5b6577]">
-        Dual control: the person who requested a withdrawal cannot approve it — a second person must.
+        Dual control: the person who requested a withdrawal cannot approve it — a second recorded licensee must. Pending amounts are reserved against the balance.
       </p>
       {banner && (
         <div className="mt-3">
@@ -111,6 +113,8 @@ export function PendingWithdrawals({
                 </div>
                 <div className="text-[13px] text-[#5b6577]">
                   Requested by {p.requestedByName ?? "someone in the firm"} · {p.requestedAtLabel}
+                  {p.payeeName ? ` · Payee: ${p.payeeName}` : ""}
+                  {p.purposeCode ? ` · Purpose: ${p.purposeCode.replace(/_/g, " ")}` : ""}
                   {p.note ? ` · ${p.note}` : ""}
                 </div>
               </div>

@@ -16,6 +16,12 @@ export function apiErrorResponse(e: unknown): NextResponse {
     if (e.status === 429) res.headers.set("Retry-After", "60");
     return res;
   }
+  if ((e as Error)?.name === "PermissionDeniedError") {
+    return NextResponse.json({ error: { code: "forbidden", message: (e as Error).message } }, { status: 403 });
+  }
+  if ((e as Error)?.name === "ValidationError") {
+    return NextResponse.json({ error: { code: "validation", message: (e as Error).message } }, { status: 400 });
+  }
   if ((e as Error)?.name === "DatabaseNotConfiguredError") {
     return NextResponse.json({ error: { code: "db_not_configured", message: "Database not connected." } }, { status: 503 });
   }

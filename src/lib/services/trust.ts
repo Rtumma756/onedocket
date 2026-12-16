@@ -22,7 +22,7 @@ import {
 import { canApproveTrustWithdrawal, PermissionDeniedError } from "../permissions";
 import {
   approveTrustDisbursement, BYLAW9_G1_WORDING, centsToDollars, ensureFinancialAccount,
-  ledgerAvailable, listPendingDisbursements, rejectTrustDisbursement,
+  ledgerAvailable, listPendingDisbursements, rejectTrustDisbursement, requireLicensee,
   requestTrustDisbursement, trustRowsForMatters,
 } from "./trust-ledger";
 
@@ -449,7 +449,7 @@ async function findWithdrawalRequest(db: Db, actor: Actor, requestId: string): P
   return parsed;
 }
 
-export async function approveTrustWithdrawal(db: Db, actor: Actor, requestId: string) {
+export async function approveTrustWithdrawal(db: Db, actor: Actor, requestId: string, opts: { requireLicensee?: boolean } = {}) {
   requireOrgPermission(actor, "trust", "approve");
   if (!canApproveTrustWithdrawal(actor.roles)) {
     throw new PermissionDeniedError("trust.approve", "Approving a trust withdrawal needs a lawyer, the Managing Partner or the Firm Owner.");
@@ -460,7 +460,8 @@ export async function approveTrustWithdrawal(db: Db, actor: Actor, requestId: st
       select: { id: true, matterId: true, amountCents: true, requestedById: true },
     });
     if (dbRequest) {
-      const entry = await approveTrustDisbursement(db, actor, requestId, { legacyCompat: true });
+      if (opts.requireLicensee) await requireLicensee(db, actor, "trust.approve");
+      const entry = await approveTrustDisbursement(db, actor, requestId, { legacyCompat: !opts.requireLicensee });
       await writeAuditEvent(db, {
         organizationId: actor.organizationId, actorId: actor.userId,
         action: "trust.withdrawal.approve", entityType: "TrustTransaction", entityId: requestId,

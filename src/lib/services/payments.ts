@@ -19,6 +19,7 @@ import { writeAuditEvent } from "../audit";
 import { ValidationError, matterAccessFor, type Actor, type Db } from "../access";
 import { recordPayment } from "./billing";
 import { recordTrustReceipt } from "./trust";
+import { ledgerAvailable } from "./trust-ledger";
 import { notifyUser, notifyFirmRoles } from "./notifications";
 import { requireClientActor } from "./portal";
 
@@ -192,7 +193,13 @@ export async function handlePaymentWebhook(
       } else {
         // Retainer payment: a TrustTransaction, never a Payment row.
         // First retainer money is Received; later money is Replenished.
-        const prior = await tx.trustTransaction.count({ where: { matterId: matter.id } });
+        // By-Law 9 Slice 1: prior trust money may live in the ledger
+        // (migrated) or legacy rows (pre-migration) — count both.
+        const priorLegacy = await tx.trustTransaction.count({ where: { matterId: matter.id } });
+        const priorLedger = (await ledgerAvailable(tx))
+          ? await tx.trustLedgerEntry.count({ where: { matterId: matter.id, direction: "receipt" } })
+          : 0;
+        const prior = priorLegacy + priorLedger;
         await recordTrustReceipt(tx, firmActor, {
           matterId: matter.id,
           type: prior === 0 ? "Received" : "Replenished",

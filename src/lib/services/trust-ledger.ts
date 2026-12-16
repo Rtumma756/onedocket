@@ -683,6 +683,8 @@ export interface PostTrustReceiptInput {
   depositedAt?: Date;
   attestationLegalFunds: boolean;
   idempotencyKey?: string;
+  /** Licensee who approved a >5-business-day backdate (QA P1). */
+  backdateApprovedById?: string;
 }
 
 export async function postTrustReceipt(db: Db, actor: Actor, input: PostTrustReceiptInput) {
@@ -728,7 +730,20 @@ export async function postTrustReceipt(db: Db, actor: Actor, input: PostTrustRec
     if (!input.purposeDetail?.trim()) {
       throw new ValidationError("This receipt is backdated more than 5 business days — enter the reason in the purpose detail.");
     }
-    await requireLicensee(db, actor, "trust.receipt.backdate");
+    if (!(await isLicensee(db, actor.userId))) {
+      const approver = input.backdateApprovedById
+        ? await db.user.findFirst({
+            where: { id: input.backdateApprovedById, organizationId: actor.organizationId },
+            select: { id: true },
+          })
+        : null;
+      if (!approver || !(await isLicensee(db, approver.id))) {
+        throw new PermissionDeniedError(
+          "trust.receipt.backdate",
+          "Backdating a receipt more than 5 business days needs a recorded licensee's approval.",
+        );
+      }
+    }
   }
   if (input.idempotencyKey) {
     const existing = await db.trustLedgerEntry.findFirst({

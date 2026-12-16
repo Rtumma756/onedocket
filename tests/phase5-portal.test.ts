@@ -888,10 +888,15 @@ describe.skipIf(!TEST_DB)("phase 5 — client portal self-registration (real Pos
       },
     });
     await handlePaymentWebhook(db!, ORG_ID, { providerRef: ret1.providerRef as string, status: "succeeded", amount: 2500, method: "card" });
-    const tx1 = await db!.trustTransaction.findMany({ where: { matterId: matterBId } });
+    // By-Law 9 Slice 1: retainer money posts to the trust ledger
+    // (cents), flagged legacyIncomplete — the portal API does not
+    // capture payer/method fields, and card receipts stay disabled
+    // until the card workflow slice.
+    const tx1 = await db!.trustLedgerEntry.findMany({ where: { matterId: matterBId } });
     expect(tx1).toHaveLength(1);
-    expect(tx1[0].type).toBe("Received");
-    expect(tx1[0].amount).toBe(2500);
+    expect(tx1[0].direction).toBe("receipt");
+    expect(tx1[0].amountCents).toBe(250000n);
+    expect(tx1[0].legacyIncomplete).toBe(true);
     expect(await db!.payment.count({ where: { invoice: { matterId: matterBId } } })).toBe(1); // the partial P3 payment only
     // Top-up: Replenished.
     const ret2 = await db!.portalPayment.create({
@@ -901,8 +906,9 @@ describe.skipIf(!TEST_DB)("phase 5 — client portal self-registration (real Pos
       },
     });
     await handlePaymentWebhook(db!, ORG_ID, { providerRef: ret2.providerRef as string, status: "succeeded", amount: 1000, method: "card" });
-    const tx2 = await db!.trustTransaction.findMany({ where: { matterId: matterBId }, orderBy: { at: "asc" } });
-    expect(tx2.map((t) => t.type)).toEqual(["Received", "Replenished"]);
+    const tx2 = await db!.trustLedgerEntry.findMany({ where: { matterId: matterBId }, orderBy: { createdAt: "asc" } });
+    expect(tx2.map((t) => t.direction)).toEqual(["receipt", "receipt"]);
+    expect(tx2.map((t) => t.amountCents)).toEqual([250000n, 100000n]);
     void trustAccount;
   });
 
