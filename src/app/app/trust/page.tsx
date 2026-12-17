@@ -9,7 +9,7 @@ import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDateLong, guardPage, orgTimezone, requireOrgPermission } from "@/lib/access";
-import { fmtMoneyWhole } from "@/lib/utils";
+import { fmtMoney } from "@/lib/utils";
 import { PageHeader, Button, Callout, Card, EmptyState, Field, Pill, StatCard } from "@/components/ui/primitives";
 import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
@@ -34,6 +34,17 @@ export const dynamic = "force-dynamic";
 const inputCls = "h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]";
 const purposeLabel = (code: string) => code.replace(/_/g, " ");
 
+// Ledger value dates are wall dates: legacy rows store UTC midnight and
+// date-field entries store UTC noon. Rendering those in the org zone
+// shifts legacy rows a day earlier than the CSV (which prints the UTC
+// date). Date-only encodings render in UTC; true instants (approvals,
+// deposits recorded "now") render in the org zone.
+function fmtTrustDate(d: Date, tz: string): string {
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  const dateOnly = (mins === 0 || mins === 720) && d.getUTCSeconds() === 0;
+  return fmtDateLong(d, dateOnly ? "UTC" : tz);
+}
+
 function JournalTable({ rows, direction, tz }: { rows: JournalRow[]; direction: string; tz: string }) {
   if (rows.length === 0) {
     return <EmptyState title={`No ${direction} entries yet`} body="Entries appear here in chronological order with a running balance." />;
@@ -55,7 +66,7 @@ function JournalTable({ rows, direction, tz }: { rows: JournalRow[]; direction: 
         <tbody>
           {rows.map((r) => (
             <tr key={r.id} className="border-b border-[#d9dee6] last:border-0">
-              <td data-label="Date" className="py-3 pr-2">{fmtDateLong(r.valueDate, tz)}</td>
+              <td data-label="Date" className="py-3 pr-2">{fmtTrustDate(r.valueDate, tz)}</td>
               <td data-label={direction === "receipt" ? "Payer" : "Payee"} className="py-3 pr-2 font-semibold">
                 {r.counterpartyName}
                 <div className="text-[13px] font-normal text-[#5b6577]">{purposeLabel(r.counterpartyType)}</div>
@@ -70,7 +81,7 @@ function JournalTable({ rows, direction, tz }: { rows: JournalRow[]; direction: 
                 {r.documentNumber && <div className="text-[13px] text-[#5b6577]">#{r.documentNumber}</div>}
                 {direction === "receipt" && (
                   <div className="text-[13px] text-[#5b6577]">
-                    {r.depositedAt ? `Deposited ${fmtDateLong(r.depositedAt, tz)}` : r.undepositedOverdue ? "Not deposited — past next banking day" : "Deposit pending"}
+                    {r.depositedAt ? `Deposited ${fmtTrustDate(r.depositedAt, tz)}` : r.undepositedOverdue ? "Not deposited — past next banking day" : "Deposit pending"}
                   </div>
                 )}
               </td>
@@ -125,9 +136,9 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
 
   const stats = (
     <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-      <StatCard figure={fmtMoneyWhole(overview.balance)} caption="Trust balance on your matters — separate, never fees" action={<span><Pill tone="teal">Trust — separate</Pill></span>} />
-      <StatCard figure={fmtMoneyWhole(overview.received)} caption="Trust received on your matters" />
-      <StatCard figure={fmtMoneyWhole(overview.used)} caption="Trust used on your matters" />
+      <StatCard figure={fmtMoney(overview.balance)} caption="Trust balance on your matters — separate, never fees" action={<span><Pill tone="teal">Trust — separate</Pill></span>} />
+      <StatCard figure={fmtMoney(overview.received)} caption="Trust received on your matters" />
+      <StatCard figure={fmtMoney(overview.used)} caption="Trust used on your matters" />
       <StatCard figure={String(pending.length)} caption="Withdrawals waiting for a second approver" action={<Link href="/app/retainer">Retainers →</Link>} />
     </div>
   );
@@ -136,7 +147,7 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
     <PendingWithdrawals
       pending={pending.map((p) => ({
         requestId: p.requestId, matterTitle: p.matterTitle, matterReference: p.matterReference,
-        amount: p.amount, note: p.note, requestedById: p.requestedById,
+        amount: p.amount, amountCents: p.amountCents, note: p.note, requestedById: p.requestedById,
         requestedByName: p.requestedByName, requestedAtLabel: fmtDateLong(p.requestedAt, tz),
         payeeName: p.payeeName, purposeCode: p.purposeCode,
       }))}
@@ -167,13 +178,13 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
                       <Link href={`/app/matters/${m.matterId}`}>{m.title}</Link>
                       <div className="text-[13px] font-normal text-[#5b6577]">{m.clientName} · <span className="font-mono">{m.reference}</span></div>
                     </td>
-                    <td data-label="Received" className="py-3 pr-2">{fmtMoneyWhole(m.received)}</td>
-                    <td data-label="Used" className="py-3 pr-2">{fmtMoneyWhole(m.used)}</td>
-                    <td data-label="Balance" className="py-3 pr-2 font-semibold">{fmtMoneyWhole(m.balance)}</td>
+                    <td data-label="Received" className="py-3 pr-2">{fmtMoney(m.received)}</td>
+                    <td data-label="Used" className="py-3 pr-2">{fmtMoney(m.used)}</td>
+                    <td data-label="Balance" className="py-3 pr-2 font-semibold">{fmtMoney(m.balance)}</td>
                     <td data-label="Retainer alert" className="py-3">
                       {m.thresholdAlertAt == null ? <span className="text-[#5b6577]">No threshold set</span>
-                        : m.belowThreshold ? <Pill tone="amber">Below {fmtMoneyWhole(m.thresholdAlertAt)} — replenish</Pill>
-                        : <span className="text-[#5b6577]">Alert below {fmtMoneyWhole(m.thresholdAlertAt)}</span>}
+                        : m.belowThreshold ? <Pill tone="amber">Below {fmtMoney(m.thresholdAlertAt)} — replenish</Pill>
+                        : <span className="text-[#5b6577]">Alert below {fmtMoney(m.thresholdAlertAt)}</span>}
                     </td>
                   </tr>
                 ))}
@@ -213,7 +224,7 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
               <ActionForm action={requestTrustWithdrawalAction} submitLabel="Request withdrawal">
                 <Field label="Matter" htmlFor="withdraw-matter">
                   <select name="matterId" id="withdraw-matter" required className={inputCls}>
-                    {matters.map((m) => <option key={m.matterId} value={m.matterId}>{m.title} ({m.reference}) — balance {fmtMoneyWhole(m.balance)}</option>)}
+                    {matters.map((m) => <option key={m.matterId} value={m.matterId}>{m.title} ({m.reference}) — balance {fmtMoney(m.balance)}</option>)}
                   </select>
                 </Field>
                 <Field label="Amount ($)" htmlFor="withdraw-amount">
@@ -392,7 +403,7 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
               <Field label="Receipt" htmlFor="dep-entry">
                 <select name="entryId" id="dep-entry" required className={inputCls}>
                   {undeposited.map((r) => (
-                    <option key={r.id} value={r.id}>{fmtDateLong(r.valueDate, tz)} — {r.counterpartyName} — {fmtCents(r.amountCents)}</option>
+                    <option key={r.id} value={r.id}>{fmtTrustDate(r.valueDate, tz)} — {r.counterpartyName} — {fmtCents(r.amountCents)}</option>
                   ))}
                 </select>
               </Field>
@@ -537,7 +548,7 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
               </Field>
               <Field label="Matter" htmlFor="w-matter">
                 <select name="matterId" id="w-matter" required className={inputCls}>
-                  {matters.map((m) => <option key={m.matterId} value={m.matterId}>{m.title} ({m.reference}) — balance {fmtMoneyWhole(m.balance)}</option>)}
+                  {matters.map((m) => <option key={m.matterId} value={m.matterId}>{m.title} ({m.reference}) — balance {fmtMoney(m.balance)}</option>)}
                 </select>
               </Field>
               <Field label="Amount (CAD)" htmlFor="w-amount" hint="Dollars and cents, e.g. 500.25">
@@ -600,7 +611,7 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
                   <Field label="Request" htmlFor="c-request">
                     <select name="requestId" id="c-request" required className={inputCls}>
                       {pending.map((p) => (
-                        <option key={p.requestId} value={p.requestId}>{p.matterTitle} — {fmtMoneyWhole(p.amount)} — {p.payeeName ?? "payee not captured"}</option>
+                        <option key={p.requestId} value={p.requestId}>{p.matterTitle} — {fmtMoney(p.amount)} — {p.payeeName ?? "payee not captured"}</option>
                       ))}
                     </select>
                   </Field>

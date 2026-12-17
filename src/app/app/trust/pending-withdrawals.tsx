@@ -18,7 +18,7 @@
 
 import { useState } from "react";
 import type { ActionState } from "@/lib/action-helpers";
-import { fmtMoneyWhole } from "@/lib/utils";
+import { fmtMoney } from "@/lib/utils";
 import { Button, Callout, Card, Pill } from "@/components/ui/primitives";
 import { approveTrustWithdrawalAction, rejectTrustWithdrawalAction } from "./actions";
 
@@ -29,6 +29,7 @@ export interface PendingWithdrawalItem {
   matterTitle: string;
   matterReference: string;
   amount: number;
+  amountCents?: string | null;
   note: string | null;
   requestedById: string;
   requestedByName: string | null;
@@ -108,7 +109,7 @@ export function PendingWithdrawals({
             <li key={p.requestId} className="flex flex-wrap items-start justify-between gap-3 py-3">
               <div>
                 <div className="font-semibold">
-                  {fmtMoneyWhole(p.amount)} — {p.matterTitle}{" "}
+                  {p.amountCents ? fmtMoney(Number(p.amountCents) / 100) : fmtMoney(p.amount)} — {p.matterTitle}{" "}
                   <span className="font-mono text-[13px] font-normal">({p.matterReference})</span>
                 </div>
                 <div className="text-[13px] text-[#5b6577]">
