@@ -2,7 +2,9 @@
 
 **Date:** 2026-12-17 · **Branch:** `securcase-bylaw9-slice2` (from `securcase-bylaw9-slice1` @ 4efe66f)
 **Status:** Built + builder-tested. Preview only. **Slice 2 migration NOT applied to shared/production DB.**
-Independent QA + user verdict still owed. No production promotion, no shared-DB migration, free only.
+Independent QA verdict Dec 17, 2026 was **NO SHIP** (H1–H3, M1, M2, L1 — see fix round below);
+fix round built + builder-tested, **independent re-QA + user verdict still owed** before any
+migration approval. No production promotion, no shared-DB migration, free only.
 User approved "Approve slice 2" Dec 17, 2026 after Slice 1 independent PASS.
 
 **Honesty / G1:** Trust accounting designed against LSO By-Law 9; high-level validation by Ana (Ontario lawyer), one more review round pending. Beta.
@@ -58,6 +60,70 @@ Any conflict: the current consolidation + G1 lawyer wins over this build.
 | P1 Cash file / gross / cash disbursements | As (b) above. |
 | Expand-contract | New tables only; no new columns on existing tables (side-record `TrustDisbursementMeta` carries trust→general destination + cash-refund link). `slice2Available()` feature-detects `cash_receipts`; on a Slice-1-only DB the trust page shows the Slice 2 migration-pending banner, Slice 1 flows keep working, Slice 2 paths block with a plain label. Verified live on a Slice-1-only scratch DB (28/28 UAT checks). |
 | UI | Premium pattern retained (cards, stat strip, section nav, stacked `od-responsive` tables), exact cents everywhere, Beta/Ana wording verbatim, disabled methods labelled, authorization due-date label per account. Overflow verified headless Chromium 390/768/1440 (scrollWidth ≤ innerWidth). Real Safari/iPhone proof is QA/user — not claimed. |
+
+
+## Fix round — independent QA NO SHIP (Dec 17, 2026, evening)
+
+QA report: `QA-BYL9-SLICE2-INDEPENDENT-2026-12-17.md` (branch @ 64ba1da). All defects fixed
+in the service layer (the control of record), each with a regression test reproducing the QA probe:
+
+- **H1 HIGH trust->general bypass — FIXED.** `assertTrustToGeneralPurpose` enforced at request
+  AND approval (no legacy-flag exemption): payee `firm_general` is allowed ONLY for fees
+  (issued invoice, amount <= outstanding net of payments/posted/pending), disbursement
+  reimbursement, or inadvertent-deposit correction — each requiring the destination general
+  account and creating the linked general receipt in the approval transaction (destination
+  re-validated as an active general account of the firm at approval; a general destination on
+  a non-permitted request blocks approval). `client_payment` / `on_behalf_disbursement` /
+  `other_with_reason` / `unclaimed_remittance` to the firm are hard-blocked in plain words.
+  Mirror: the three permitted purposes to any non-firm payee are blocked. Transfer/receipt
+  equivalents checked: transfers into/out of a general account and trust receipts into a
+  general account are blocked by account-kind resolution; manual general receipts from trust
+  and manual `inadvertent_correction_received` fabrication are blocked. Expand-contract note:
+  on a Slice-1-only database there are no general tables to link to, so the three permitted
+  purposes keep Slice 1 behaviour there; non-permitted purposes to the firm are blocked on
+  every database.
+- **H2 HIGH general->trust firm float — FIXED.** `inadvertent_correction_reversal` trust
+  receipts must name the original inadvertent trust->general correction entry, carry a second
+  licensee approver with a trust-approve role (poster != approver), and stay within the
+  unreversed original; unlinked/over/self-approved/paralegal-approved attempts are blocked
+  in plain words. Cash method blocked for this path.
+- **M1 atomic linked halves + cumulative cap — FIXED.** Whichever door is used (general
+  journal or trust receipt), ONE atomic pair posts in a single transaction: general
+  disbursement (`trustEntryId` = original correction) + trust receipt credit
+  (`reversalOfId` = original correction), paid from the general account that received the
+  linked correction receipt, into the same trust account/client/matter. Cumulative returned
+  across both doors (and any legacy single half) can never exceed the original; advisory
+  lock per original serializes the cap check. Journals show the link both ways (general
+  "Linked trust entry", trust "Linked original entry" + CSV `linked_trust_entry_id`).
+  Neither half can be reversed on its own. General form now has the original-correction and
+  approver selects (previously missing — the UI path could not complete at all).
+- **H3 HIGH/MED cash-cap partial reversal — FIXED.** Cap cumulative and cash-book cumulative
+  count `amountCents - sum(reversals)` per receipt: a $1 partial reversal at the cap blocks
+  $3,900 and opens exactly $1 of headroom. Gross rule documented in the cap label: cash
+  refunds (disbursements) never restore the cap; reversing an erroneous receipt frees only
+  the reversed portion (for G1 confirmation). Cash book/CSV expose `reversed_cents`.
+- **M2 cash-exception approver role — FIXED (stricter reading).** Approver must be a second
+  recorded licensee AND hold a trust-approve role (Lawyer / Managing Partner / Firm Owner);
+  a paralegal licensee without a trust role is blocked. Labelled in the cap label, the form
+  field, and the error message as the stricter reading for G1 confirmation (delivery (f)
+  over (b)). Same approver rule applies to inadvertent-reversal approval (H2).
+- **L1 concurrent idempotency replay — FIXED.** Unique-violation (P2002) on concurrent
+  same-key receipt / account interest / disbursement request / transfer / general entry /
+  referral / Law Foundation request re-fetches and returns the original record; no raw
+  Prisma error, no duplicate. Race-tested for receipt, general, transfer, disbursement.
+
+**Fix-round verification (builder, fresh scratch Postgres, synthetic only):**
+- Slice 1 + Slice 2 suites: **44/44** (20 + 24; 5 new regression tests H1, H2/M1, H3, M2, L1).
+- Full regression: **559 passed, 1 failed / 560** — the failure is the known phase1-passkey
+  login-rate-limit load flake; that file passes **19/19 isolated on a fresh DB**.
+- `tsc --noEmit` clean. Local signed-in UAT spot (seeded scratch, Whitfield + MFA enrol,
+  headless Chromium 390px): trust page renders Beta/Ana wording, cash book, general journals,
+  trust-approve approver label, original-correction + approver selects present, no
+  LSO-compliant/fully-validated claim, scrollWidth = innerWidth = 390. Real Safari/iPhone
+  proof remains QA/user — not claimed.
+- No shared-DB migration or mutation; production untouched. Migration-approval
+  recommendation unchanged until independent re-QA passes: **do not apply the Slice 2
+  migration to the shared DB yet.**
 
 ## Migration (additive — NOT applied to shared DB; separate approval required)
 
@@ -122,9 +188,14 @@ Any conflict: the current consolidation + G1 lawyer wins over this build.
 
 ## Preview deployment (builder-verified Dec 17, 2026)
 
-- **Preview:** https://onedocket-cbj8lk20g-rtumma756.vercel.app
-  (deployment `dpl_8EFCHTe2PdW53qn2LcyQ8Feccdnk`, `target: null`, `alias: []`,
-  readyState READY — never the production alias).
+- **Fix-round Preview (current):** https://onedocket-62ranev59-rtumma756.vercel.app
+  (deployment `dpl_HZk52BvrBCgsQ5hZiVhcqX9jc5nh`, `target: null`, `alias: []` — never the
+  production alias; production untouched). Verified from the VM after READY: homepage 200;
+  signed-out `/app/trust` 307 to sign-in; `/api/v1/trust/accounts` 401 signed out.
+  (First checks during build returned the Vercel instant-preview placeholder; re-checked
+  after READY for the figures above.)
+- Superseded pre-fix Preview: https://onedocket-cbj8lk20g-rtumma756.vercel.app
+  (deployment `dpl_8EFCHTe2PdW53qn2LcyQ8Feccdnk`, `target: null`, `alias: []`).
 - Verified from the VM: homepage 200; signed-out `/app/trust` 307 to sign-in;
   sign-in POST with an invalid probe account returned 401 "Invalid email or
   password" (env/DB attached — not the 503 database-not-connected state; the POST

@@ -16,7 +16,7 @@ import { createClient, runConflictCheck } from "../src/lib/services/clients";
 import { createMatter, addParticipant } from "../src/lib/services/matters";
 import {
   approveLawFoundationDisbursement, approveTrustDisbursement, approveTrustTransfer,
-  cancelTrustTransfer, CASH_CAP_CENTS, CASH_EXCEPTION_LABELS, cashBookToCsv,
+  cancelTrustDisbursement, cancelTrustTransfer, CASH_CAP_CENTS, CASH_EXCEPTION_LABELS, cashBookToCsv,
   createFinancialAccount, createReferralFeeEntry, DISABLED_DISBURSEMENT_METHOD_LABELS,
   feesBookToCsv, generalJournalToCsv, lawFoundationPayableCents, listCashBook,
   listFeesBook, listFinancialAccounts, listGeneralJournal, listJournal,
@@ -79,6 +79,22 @@ const cashReceipt = (over: Partial<Parameters<typeof postTrustReceipt>[2]> = {})
   },
   ...over,
 });
+
+
+/** Fresh isolated client+matter for QA fix-round regression tests. */
+async function freshMatter(label: string, fileNumber: string) {
+  const c = await createClient(db!, owner, {
+    type: "individual", name: `Zqx${randomUUID().replace(/-/g, "").slice(0, 12)}`, email: "fix@test.example",
+  });
+  await runConflictCheck(db!, owner, c.id);
+  const m = await createMatter(db!, owner, {
+    clientId: c.id, title: label, classification: "Civil litigation", fileNumber,
+    responsibleLawyerId: lawyer.userId, stage: "Discovery", budget: 10000, hourlyRate: 300,
+  });
+  await addParticipant(db!, owner, m.id, { userId: accounting.userId, role: "assigned staff", permissions: ["financials.read"] });
+  await addParticipant(db!, owner, m.id, { userId: lawClerk.userId, role: "assigned staff", permissions: ["financials.read"] });
+  return { clientId: c.id, matterId: m.id };
+}
 
 describe("bylaw9 slice2 — pure constants/labels (no database)", () => {
   it("cash cap is $7,500.00 and the four s.6 exceptions are labelled", () => {
@@ -425,20 +441,24 @@ describe.skipIf(!TEST_DB)("bylaw9 slice2 — cash/transfers/general (real Postgr
       financialAccountId: acctGeneral, direction: "disbursement", amountCents: 200_00n, method: "eft",
       counterpartyName: "Trust account", counterpartyType: "trust",
       purposeCode: "inadvertent_correction_reversal", purposeDetail: "Actually client money",
-      trustEntryId: correction.id,
+      trustEntryId: correction.id, approvedById: lawyer.userId,
     })).rejects.toThrow(/recorded licensee/);
-    await postGeneralEntry(db!, owner, {
+    // Atomic pair (H2/M1): general disbursement + trust credit post
+    // together, both linked to the original correction. No separate
+    // trust receipt step exists any more.
+    const reversalGeneral = await postGeneralEntry(db!, owner, {
       financialAccountId: acctGeneral, direction: "disbursement", amountCents: 200_00n, method: "eft",
       counterpartyName: "Trust account", counterpartyType: "trust",
       purposeCode: "inadvertent_correction_reversal", purposeDetail: "Actually client money",
-      trustEntryId: correction.id,
+      trustEntryId: correction.id, approvedById: lawyer.userId,
     });
-    await postTrustReceipt(db!, accounting, chequeReceipt({
-      matterId: matterA3, amountCents: 200_00n, method: "eft", documentNumber: "EFT-CORR",
-      payerName: "Firm general account", payerType: "firm_general",
-      purposeCode: "inadvertent_correction_reversal",
-      purposeDetail: "Return of client money after inadvertent correction",
-    }));
+    expect(reversalGeneral.trustEntryId).toBe(correction.id);
+    const trustCredit = await db!.trustLedgerEntry.findFirstOrThrow({
+      where: { reversalOfId: correction.id, purposeCode: "inadvertent_correction_reversal" },
+    });
+    expect(trustCredit.amountCents).toBe(200_00n);
+    expect(trustCredit.direction).toBe("receipt");
+    expect(trustCredit.matterId).toBe(matterA3);
     const journal = await listGeneralJournal(db!, owner, { direction: "receipt" });
     expect(journal.some((r) => r.trustEntryId === correction.id)).toBe(true);
     expect(generalJournalToCsv(journal, "receipt")).toContain("linked_trust_entry_id");
@@ -690,6 +710,287 @@ describe.skipIf(!TEST_DB)("bylaw9 slice2 — cash/transfers/general (real Postgr
       counterpartyName: "X", counterpartyType: "other", purposeCode: "other_general_receipt",
       purposeDetail: "idor",
     })).rejects.toThrow(/not in your firm/);
+  });
+
+  // ---------- QA NO SHIP fix round (2026-12-17): H1-H3, M1, M2, L1 ----------
+
+  it("H1: trust->general only via fees/reimbursement/inadvertent correction — request AND approval hard-blocked", async () => {
+    const { clientId, matterId } = await freshMatter("H1 Matter", "F-H1");
+    await postTrustReceipt(db!, accounting, chequeReceipt({ matterId, amountCents: 5000_00n }));
+    // QA repro: client_payment (and friends) to firm_general, with or
+    // without a destination, must never reach approval.
+    for (const purposeCode of ["client_payment", "on_behalf_disbursement", "other_with_reason", "unclaimed_remittance"]) {
+      for (const generalAccountId of [undefined, acctGeneral]) {
+        await expect(requestTrustDisbursement(db!, accounting, {
+          financialAccountId: acct1, matterId, amountCents: 777_00n,
+          payeeName: "Firm general account", payeeType: "firm_general", purposeCode,
+          purposeDetail: "QA H1 repro", generalAccountId,
+        })).rejects.toThrow(/only be paid to the firm general account for fees/);
+      }
+    }
+    // Permitted purposes to a third party (no general link) also blocked.
+    for (const purposeCode of ["disbursement_reimbursement", "inadvertent_deposit_correction"]) {
+      await expect(requestTrustDisbursement(db!, accounting, {
+        financialAccountId: acct1, matterId, amountCents: 100_00n,
+        payeeName: "Third Party", payeeType: "third_party", purposeCode,
+        purposeDetail: "QA H1 mirror", generalAccountId: acctGeneral,
+      })).rejects.toThrow(/firm general account/);
+    }
+    // Transfer/receipt equivalents: trust money cannot move into the
+    // general account through the transfer flow or a receipt either.
+    await expect(requestTrustTransfer(db!, accounting, {
+      fromFinancialAccountId: acct1, toFinancialAccountId: acctGeneral,
+      fromMatterId: matterId, toMatterId: matterA1, amountCents: 10_00n, purpose: "to general",
+    })).rejects.toThrow(/general \(operating\) account/);
+    await expect(postTrustReceipt(db!, accounting, chequeReceipt({
+      financialAccountId: acctGeneral, matterId, amountCents: 10_00n,
+    }))).rejects.toThrow(/general \(operating\) account/);
+    // Approval gate: a pending non-permitted firm_general request
+    // (created before the gate / tampered) still cannot post.
+    const tampered = await db!.trustWithdrawalRequest.create({
+      data: {
+        organizationId: ORG_ID, financialAccountId: acct1, clientId, matterId,
+        amountCents: 777_00n, method: "cheque", payeeName: "Firm general account",
+        payeeType: "firm_general", purposeCode: "client_payment", status: "pending",
+        requestedById: accounting.userId, expiresAt: new Date(Date.now() + 86_400_000),
+      },
+    });
+    await expect(approveTrustDisbursement(db!, lawyer, tampered.id))
+      .rejects.toThrow(/only be paid to the firm general account for fees/);
+    expect(await db!.trustLedgerEntry.count({
+      where: { organizationId: ORG_ID, matterId, purposeCode: "client_payment", amountCents: 777_00n },
+    })).toBe(0);
+    await db!.trustWithdrawalRequest.update({ where: { id: tampered.id }, data: { status: "cancelled" } });
+    // Positive: reimbursement to the firm with destination posts with
+    // an exact linked general receipt.
+    const req = await requestTrustDisbursement(db!, accounting, {
+      financialAccountId: acct1, matterId, amountCents: 125_00n,
+      payeeName: "Firm general account", payeeType: "firm_general",
+      purposeCode: "disbursement_reimbursement",
+      purposeDetail: "Court filing fee paid from general, reimbursed from trust",
+      generalAccountId: acctGeneral,
+    });
+    const entry = await approveTrustDisbursement(db!, lawyer, req.id);
+    const linked = await db!.generalLedgerEntry.findFirstOrThrow({ where: { trustEntryId: entry.id } });
+    expect(linked.purposeCode).toBe("disbursement_reimbursement_received");
+    expect(linked.amountCents).toBe(125_00n);
+    expect(linked.financialAccountId).toBe(acctGeneral);
+    // Manual general-side mirrors cannot fabricate the link.
+    await expect(postGeneralEntry(db!, accounting, {
+      financialAccountId: acctGeneral, direction: "receipt", amountCents: 10_00n, method: "eft",
+      counterpartyName: "Trust account", counterpartyType: "trust", purposeCode: "fees_received",
+    })).rejects.toThrow(/firm float/);
+    await expect(postGeneralEntry(db!, accounting, {
+      financialAccountId: acctGeneral, direction: "receipt", amountCents: 10_00n, method: "eft",
+      counterpartyName: "Someone", counterpartyType: "other",
+      purposeCode: "inadvertent_correction_received", purposeDetail: "manual",
+    })).rejects.toThrow(/created automatically/);
+  });
+
+  it("H2/M1: inadvertent reversal is one atomic linked pair, dual-controlled, cumulative-capped across both doors", async () => {
+    const { clientId, matterId } = await freshMatter("H2 Matter", "F-H2");
+    await postTrustReceipt(db!, accounting, chequeReceipt({ matterId, amountCents: 1000_00n }));
+    const corrReq = await requestTrustDisbursement(db!, accounting, {
+      financialAccountId: acct1, matterId, amountCents: 300_00n,
+      payeeName: "Firm general account", payeeType: "firm_general",
+      purposeCode: "inadvertent_deposit_correction",
+      purposeDetail: "Firm money deposited to trust in error",
+      generalAccountId: acctGeneral,
+    });
+    const correction = await approveTrustDisbursement(db!, lawyer, corrReq.id);
+    const receiptAttempt = (over: Record<string, unknown>) => postTrustReceipt(db!, accounting, chequeReceipt({
+      matterId, amountCents: 100_00n, method: "eft", documentNumber: "EFT-H2",
+      payerName: "Firm general account", payerType: "firm_general",
+      purposeCode: "inadvertent_correction_reversal",
+      purposeDetail: "Actually client money",
+      ...over,
+    } as never));
+    // QA repro: unlinked firm->trust receipt, any amount, no licensee.
+    await expect(receiptAttempt({ amountCents: 9999_00n })).rejects.toThrow(/name the original/);
+    await expect(receiptAttempt({ inadvertentReversalOfEntryId: correction.id }))
+      .rejects.toThrow(/second recorded licensee/);
+    await expect(receiptAttempt({
+      inadvertentReversalOfEntryId: correction.id, approvedById: accounting.userId,
+    })).rejects.toThrow(/second recorded licensee/);
+    await expect(receiptAttempt({
+      inadvertentReversalOfEntryId: correction.id, approvedById: paralegal.userId,
+    })).rejects.toThrow(/trust-approve role/);
+    await expect(receiptAttempt({
+      amountCents: 301_00n, inadvertentReversalOfEntryId: correction.id, approvedById: lawyer.userId,
+    })).rejects.toThrow(/unreversed amount of the original correction/);
+    // General door: unlinked and unapproved also blocked.
+    await expect(postGeneralEntry(db!, owner, {
+      financialAccountId: acctGeneral, direction: "disbursement", amountCents: 100_00n, method: "eft",
+      counterpartyName: "Trust account", counterpartyType: "trust",
+      purposeCode: "inadvertent_correction_reversal", purposeDetail: "Actually client money",
+      approvedById: lawyer.userId,
+    })).rejects.toThrow(/name the original/);
+    await expect(postGeneralEntry(db!, owner, {
+      financialAccountId: acctGeneral, direction: "disbursement", amountCents: 100_00n, method: "eft",
+      counterpartyName: "Trust account", counterpartyType: "trust",
+      purposeCode: "inadvertent_correction_reversal", purposeDetail: "Actually client money",
+      trustEntryId: correction.id,
+    })).rejects.toThrow(/second recorded licensee/);
+    // Partial $120 through the receipt door: both halves post, linked.
+    const credit = await receiptAttempt({
+      amountCents: 120_00n, inadvertentReversalOfEntryId: correction.id, approvedById: lawyer.userId,
+    });
+    expect(credit.reversalOfId).toBe(correction.id);
+    expect(credit.authorizedById).toBe(lawyer.userId);
+    const generalHalf = await db!.generalLedgerEntry.findFirstOrThrow({
+      where: { trustEntryId: correction.id, purposeCode: "inadvertent_correction_reversal" },
+    });
+    expect(generalHalf.amountCents).toBe(120_00n);
+    expect(generalHalf.financialAccountId).toBe(acctGeneral);
+    expect((await listClientLedger(db!, owner, clientId)).balanceCents).toBe(820_00n);
+    // Cumulative cap across doors: $200 more would exceed $300.
+    await expect(postGeneralEntry(db!, owner, {
+      financialAccountId: acctGeneral, direction: "disbursement", amountCents: 200_00n, method: "eft",
+      counterpartyName: "Trust account", counterpartyType: "trust",
+      purposeCode: "inadvertent_correction_reversal", purposeDetail: "Rest of it",
+      trustEntryId: correction.id, approvedById: lawyer.userId,
+    })).rejects.toThrow(/unreversed amount of the original correction \(\$180\.00 of \$300\.00/);
+    const rest = await postGeneralEntry(db!, owner, {
+      financialAccountId: acctGeneral, direction: "disbursement", amountCents: 180_00n, method: "eft",
+      counterpartyName: "Trust account", counterpartyType: "trust",
+      purposeCode: "inadvertent_correction_reversal", purposeDetail: "Rest of it",
+      trustEntryId: correction.id, approvedById: lawyer.userId,
+    });
+    expect(rest.trustEntryId).toBe(correction.id);
+    expect((await listClientLedger(db!, owner, clientId)).balanceCents).toBe(1000_00n);
+    // Fully returned: one cent more through either door is blocked.
+    await expect(receiptAttempt({
+      amountCents: 1n, inadvertentReversalOfEntryId: correction.id, approvedById: lawyer.userId,
+    })).rejects.toThrow(/unreversed amount|still open/);
+    await expect(postGeneralEntry(db!, owner, {
+      financialAccountId: acctGeneral, direction: "disbursement", amountCents: 1n, method: "eft",
+      counterpartyName: "Trust account", counterpartyType: "trust",
+      purposeCode: "inadvertent_correction_reversal", purposeDetail: "One cent more",
+      trustEntryId: correction.id, approvedById: lawyer.userId,
+    })).rejects.toThrow(/unreversed amount|still open/);
+    // Journals show the link both ways (M1).
+    const receipts = await listJournal(db!, owner, { direction: "receipt", financialAccountId: acct1 });
+    expect(receipts.find((r) => r.id === credit.id)?.reversalOfId).toBe(correction.id);
+    const generalDisb = await listGeneralJournal(db!, owner, { direction: "disbursement" });
+    expect(generalDisb.find((r) => r.id === rest.id)?.trustEntryId).toBe(correction.id);
+    // Neither half reverses on its own.
+    await expect(reverseTrustEntry(db!, owner, credit.id, "undo half")).rejects.toThrow(/one half/);
+    await expect(reverseGeneralEntry(db!, owner, rest.id, "undo half")).rejects.toThrow(/one half/);
+  });
+
+  it("H3: partial reversal of a cash receipt frees only the reversed amount from the cap", async () => {
+    const { clientId, matterId } = await freshMatter("H3 Matter", "F-H3");
+    await postTrustReceipt(db!, accounting, chequeReceipt({ matterId, amountCents: 10000_00n }));
+    const big = await postTrustReceipt(db!, accounting, cashReceipt({ matterId, amountCents: 4000_00n }));
+    await postTrustReceipt(db!, accounting, cashReceipt({ matterId, amountCents: 3500_00n }));
+    // At the $7,500 cap exactly.
+    await expect(postTrustReceipt(db!, accounting, cashReceipt({ matterId, amountCents: 1n })))
+      .rejects.toThrow(/cash cap/);
+    // Reverse $1.00 of the $4,000 receipt: only $1 of headroom opens.
+    await reverseTrustEntry(db!, lawyer, big.id, "Cash counted $1 short — partial correction", 1_00n);
+    await expect(postTrustReceipt(db!, accounting, cashReceipt({ matterId, amountCents: 3900_00n })))
+      .rejects.toThrow(/cash cap/);
+    await expect(postTrustReceipt(db!, accounting, cashReceipt({ matterId, amountCents: 1_01n })))
+      .rejects.toThrow(/cash cap/);
+    await postTrustReceipt(db!, accounting, cashReceipt({ matterId, amountCents: 1_00n }));
+    await expect(postTrustReceipt(db!, accounting, cashReceipt({ matterId, amountCents: 1n })))
+      .rejects.toThrow(/cash cap/);
+    // Cash book cumulative is net of the reversed portion only.
+    const rows = (await listCashBook(db!, owner)).filter((r) => r.clientId === clientId);
+    expect(rows.map((r) => r.cumulativeFileCents)).toEqual([3999_00n, 7499_00n, 7500_00n]);
+    expect(rows[0].reversedCents).toBe(1_00n);
+    expect(cashBookToCsv(rows)).toContain("reversed_cents");
+  });
+
+  it("M2: cash-exception approver must be a licensee with a trust-approve role", async () => {
+    const { matterId } = await freshMatter("M2 Matter", "F-M2");
+    await postTrustReceipt(db!, accounting, cashReceipt({ matterId, amountCents: 7500_00n }));
+    const exceptionCash = (approvedById: string) => cashReceipt({
+      matterId, amountCents: 100_00n,
+      cash: {
+        payerSignatureAttestation: "Payer", recipientSignatureAttestation: "Recipient",
+        exceptionCode: "fine_penalty_bail", exceptionEvidenceNote: "Cash for bail",
+        exceptionApprovedById: approvedById,
+      },
+    });
+    // Paralegal licensee without a trust role: blocked (QA repro).
+    await expect(postTrustReceipt(db!, accounting, exceptionCash(paralegal.userId)))
+      .rejects.toThrow(/trust-approve role/);
+    // Non-licensee bookkeeper: blocked.
+    await expect(postTrustReceipt(db!, accounting, exceptionCash(accounting.userId)))
+      .rejects.toThrow(/second recorded licensee|trust-approve role/);
+    // Lawyer licensee with trust-approve role: posts.
+    const entry = await postTrustReceipt(db!, accounting, exceptionCash(lawyer.userId));
+    expect(entry.amountCents).toBe(100_00n);
+  });
+
+  it("L1: concurrent idempotency replay returns the original — no raw Prisma error, no duplicate", async () => {
+    const { matterId } = await freshMatter("L1 Matter", "F-L1");
+    await postTrustReceipt(db!, accounting, chequeReceipt({ matterId, amountCents: 1000_00n }));
+    const key = `fix-${RUN}`;
+    const [r1, r2] = await Promise.all([
+      postTrustReceipt(db!, accounting, chequeReceipt({ matterId, amountCents: 10_00n, idempotencyKey: `${key}-receipt` })),
+      postTrustReceipt(db!, accounting, chequeReceipt({ matterId, amountCents: 10_00n, idempotencyKey: `${key}-receipt` })),
+    ]);
+    expect(r2.id).toBe(r1.id);
+    expect(await db!.trustLedgerEntry.count({
+      where: { organizationId: ORG_ID, idempotencyKey: `${key}-receipt` },
+    })).toBe(1);
+    const [g1, g2] = await Promise.all([
+      postGeneralEntry(db!, accounting, {
+        financialAccountId: acctGeneral, direction: "disbursement", amountCents: 5_00n, method: "eft",
+        counterpartyName: "Supplier", counterpartyType: "other",
+        purposeCode: "operating_expense", idempotencyKey: `${key}-general`,
+      }),
+      postGeneralEntry(db!, accounting, {
+        financialAccountId: acctGeneral, direction: "disbursement", amountCents: 5_00n, method: "eft",
+        counterpartyName: "Supplier", counterpartyType: "other",
+        purposeCode: "operating_expense", idempotencyKey: `${key}-general`,
+      }),
+    ]);
+    expect(g2.id).toBe(g1.id);
+    expect(await db!.generalLedgerEntry.count({
+      where: { organizationId: ORG_ID, idempotencyKey: `${key}-general` },
+    })).toBe(1);
+    const [t1, t2] = await Promise.all([
+      requestTrustTransfer(db!, accounting, {
+        fromFinancialAccountId: acct1, toFinancialAccountId: acct1,
+        fromMatterId: matterId, toMatterId: matterA3, amountCents: 10_00n,
+        purpose: "concurrent replay", idempotencyKey: `${key}-transfer`,
+      }),
+      requestTrustTransfer(db!, accounting, {
+        fromFinancialAccountId: acct1, toFinancialAccountId: acct1,
+        fromMatterId: matterId, toMatterId: matterA3, amountCents: 10_00n,
+        purpose: "concurrent replay", idempotencyKey: `${key}-transfer`,
+      }),
+    ]);
+    expect(t2.id).toBe(t1.id);
+    await cancelTrustTransfer(db!, accounting, t1.id);
+    const [d1, d2] = await Promise.all([
+      requestTrustDisbursement(db!, accounting, {
+        financialAccountId: acct1, matterId, amountCents: 10_00n,
+        payeeName: "Client", payeeType: "client", purposeCode: "client_payment",
+        idempotencyKey: `${key}-disbursement`,
+      }),
+      requestTrustDisbursement(db!, accounting, {
+        financialAccountId: acct1, matterId, amountCents: 10_00n,
+        payeeName: "Client", payeeType: "client", purposeCode: "client_payment",
+        idempotencyKey: `${key}-disbursement`,
+      }),
+    ]);
+    expect(d2.id).toBe(d1.id);
+    expect(await db!.trustWithdrawalRequest.count({
+      where: { organizationId: ORG_ID, idempotencyKey: `${key}-disbursement` },
+    })).toBe(1);
+    await cancelTrustDisbursement(db!, accounting, d1.id);
+    // Concurrent cash replay at the cap: the loser returns the
+    // original instead of a cash-cap block or a raw unique error.
+    const [c1, c2] = await Promise.all([
+      postTrustReceipt(db!, accounting, cashReceipt({ matterId, amountCents: 7500_00n, idempotencyKey: `${key}-cash` })),
+      postTrustReceipt(db!, accounting, cashReceipt({ matterId, amountCents: 7500_00n, idempotencyKey: `${key}-cash` })),
+    ]);
+    expect(c2.id).toBe(c1.id);
+    expect(await db!.cashReceipt.count({ where: { ledgerEntryId: c1.id } })).toBe(1);
   });
 
   it("posted Slice 2 records are DB-immutable", async () => {

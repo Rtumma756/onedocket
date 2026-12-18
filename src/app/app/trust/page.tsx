@@ -98,6 +98,7 @@ function JournalTable({ rows, direction, tz }: { rows: JournalRow[]; direction: 
                 {r.purposeDetail && <div className="text-[13px] text-[#5b6577]">{r.purposeDetail}</div>}
                 {r.legacyIncomplete && <Pill tone="amber">Legacy — fields not captured</Pill>}
                 {r.entryKind === "reversal" && <Pill tone="red">Reversal</Pill>}
+                {r.reversalOfId && <Pill tone="info">Linked original entry</Pill>}
               </td>
               <td data-label="Amount" className="py-3 pr-2 font-semibold">{fmtCents(r.amountCents)}</td>
               <td data-label="Running balance" className="py-3">{fmtCents(r.runningBalanceCents)}</td>
@@ -346,15 +347,23 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
       : [[], [], [], [], await listFeesBook(db, actor), [], []];
   const licensees = await db.user.findMany({
     where: { organizationId: actor.organizationId, status: "active", licenseProfile: { isLicensee: true } },
-    select: { id: true, name: true, licenseProfile: { select: { licenseeType: true } } },
+    select: {
+      id: true, name: true, licenseProfile: { select: { licenseeType: true } },
+      userRoles: { select: { role: { select: { name: true } } } },
+    },
     orderBy: { name: "asc" },
   }).catch(() => []);
+  // Approvers must be recorded licensees who also hold a trust-approve
+  // role (Lawyer / Managing Partner / Firm Owner) — M2/H2, G1 confirm.
+  const approverLicensees = licensees.filter((u) =>
+    u.userRoles.some((r) => ["Lawyer", "Managing Partner", "Firm Owner"].includes(r.role.name)));
   const mixedAccounts = trustAccounts.filter((a) => a.kind === "trust_mixed" && a.status === "active");
   const lfPayable = new Map<string, bigint>();
   for (const a of mixedAccounts) {
     lfPayable.set(a.id, await lawFoundationPayableCents(db, actor.organizationId, a.id));
   }
-  const feesExceptionCash = cashBook.filter((r) => r.exceptionCode === "fees_disbursements_expenses" && !r.reversed);
+  const feesExceptionCash = cashBook.filter((r) => r.exceptionCode === "fees_disbursements_expenses" && r.reversedCents < r.amountCents);
+  const inadvertentCorrections = disbursementsJournal.filter((r) => r.purposeCode === "inadvertent_deposit_correction");
   const allJournalRows = [...receiptsJournal, ...disbursementsJournal]
     .sort((x, y) => y.createdAt.getTime() - x.createdAt.getTime()).slice(0, 100);
 
@@ -634,10 +643,10 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
                   <input name="cashExceptionEvidence" id="r-cash-evidence" className={inputCls} />
                   <FormFieldError name="exceptionEvidenceNote" />
                 </Field>
-                <Field label="Exception approved by (second licensee)" htmlFor="r-cash-approver">
+                <Field label="Exception approved by (second licensee with trust-approve role: Lawyer / Managing Partner / Firm Owner — G1 confirm)" htmlFor="r-cash-approver">
                   <select name="cashExceptionApprovedById" id="r-cash-approver" className={inputCls}>
                     <option value="">—</option>
-                    {licensees.map((u) => (
+                    {approverLicensees.map((u) => (
                       <option key={u.id} value={u.id}>{u.name} ({u.licenseProfile?.licenseeType ?? "licensee"})</option>
                     ))}
                   </select>
@@ -708,7 +717,7 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
                 <select name="payeeType" id="w-payee-type" className={inputCls}>
                   <option value="client">Client</option>
                   <option value="third_party">Third party</option>
-                  <option value="firm_general">Firm general account (fees)</option>
+                  <option value="firm_general">Firm general account (fees / reimbursement / inadvertent correction only)</option>
                   <option value="licensee">Licensee</option>
                   <option value="law_foundation">Law Foundation of Ontario</option>
                   <option value="other">Other</option>
@@ -1019,7 +1028,7 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
                         <optgroup label="Receipts">
                           <option value="fees_received">Fees received</option>
                           <option value="disbursement_reimbursement_received">Disbursement reimbursement received</option>
-                          <option value="inadvertent_correction_received">Inadvertent correction received</option>
+                          <option value="inadvertent_correction_received" disabled>Inadvertent correction received — created automatically by the trust correction approval</option>
                           <option value="referral_fee_received">Referral fee received</option>
                           <option value="other_general_receipt">Other general receipt (detail required)</option>
                         </optgroup>
@@ -1036,6 +1045,30 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
                       <input name="purposeDetail" id="g-detail" className={inputCls} />
                       <FormFieldError name="purposeDetail" />
                     </Field>
+                    <Field label="Original inadvertent correction (reversal to trust only)" htmlFor="g-trust-entry">
+                      <select name="trustEntryId" id="g-trust-entry" className={inputCls}>
+                        <option value="">—</option>
+                        {inadvertentCorrections.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {fmtTrustDate(r.valueDate, tz)} — {fmtCents(r.amountCents)} — {r.clientName ?? ""} {r.matterTitle ?? ""}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    <Field label="Reversal approved by (second licensee with trust-approve role, not the poster)" htmlFor="g-approved-by">
+                      <select name="approvedById" id="g-approved-by" className={inputCls}>
+                        <option value="">—</option>
+                        {approverLicensees.map((u) => (
+                          <option key={u.id} value={u.id}>{u.name} ({u.licenseProfile?.licenseeType ?? "licensee"})</option>
+                        ))}
+                      </select>
+                    </Field>
+                    <p className="mb-3 text-[13px] text-[#5b6577]">
+                      Inadvertent-correction reversal to trust: name the original correction and a second
+                      licensee approver. The general disbursement and the trust credit post together,
+                      linked to the original; cumulative reversals can never exceed the original correction.
+                      Firm money otherwise never goes into trust (no firm float).
+                    </p>
                     <Field label="Matter (optional)" htmlFor="g-matter">
                       <select name="matterId" id="g-matter" className={inputCls}>
                         <option value="">—</option>

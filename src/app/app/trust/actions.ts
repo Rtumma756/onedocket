@@ -338,6 +338,7 @@ export async function postGeneralEntryAction(_prev: ActionState, fd: FormData): 
       matterId: formOpt(fd, "matterId"),
       invoiceId: formOpt(fd, "invoiceId"),
       trustEntryId: formOpt(fd, "trustEntryId"),
+      approvedById: formOpt(fd, "approvedById"),
       valueDate: dateField(fd, "valueDate"),
     });
     back();

@@ -34,6 +34,15 @@ import {
   type Actor, type Db,
 } from "../access";
 import { canApproveTrustWithdrawal, hasPermission, PermissionDeniedError } from "../permissions";
+import {
+  assertTrustToGeneralPurpose, isUniqueViolation, postInadvertentCorrectionReversalPair,
+  requireLicenseeApprover,
+} from "./trust-ledger-controls";
+export {
+  assertTrustToGeneralPurpose, isUniqueViolation, postInadvertentCorrectionReversalPair,
+  requireLicenseeApprover,
+} from "./trust-ledger-controls";
+export type { InadvertentReversalPairInput } from "./trust-ledger-controls";
 
 export const BYLAW9_G1_WORDING =
   "Trust accounting designed against LSO By-Law 9; high-level validation by Ana (Ontario lawyer), one more review round pending. Beta.";
@@ -81,7 +90,9 @@ export const DISABLED_METHOD_LABELS = DISABLED_RECEIPT_METHOD_LABELS;
  *  labelled stricter-than-minimum for the G1 review round. */
 export const CASH_CAP_CENTS = 750_000n;
 export const CASH_CAP_LABEL =
-  "Cash cap: $7,500.00 per client file in aggregate across all payers (stricter-than-minimum reading, for G1 confirmation). Cash refunds do not restore the cap.";
+  "Cash cap: $7,500.00 per client file in aggregate across all payers (stricter-than-minimum reading, for G1 confirmation). " +
+  "Cash refunds do not restore the cap; reversing an erroneous cash receipt frees only the reversed amount (gross rule, for G1 confirmation). " +
+  "A s.6 exception needs approval by a second recorded licensee who also holds a trust-approve role (Lawyer, Managing Partner or Firm Owner — stricter reading, for G1 confirmation).";
 export const CASH_EXCEPTION_CODES = [
   "public_body_or_regulated_fi",
   "peace_officer_crown_agent",
@@ -826,6 +837,13 @@ export interface PostTrustReceiptInput {
   idempotencyKey?: string;
   /** Licensee who approved a >5-business-day backdate (QA P1). */
   backdateApprovedById?: string;
+  /** H2/M1: inadvertent_correction_reversal only — the original
+   *  trust->general correction entry this receipt reverses, and the
+   *  second licensee (trust-approve role, != poster) who approved
+   *  returning firm money to trust. Both required; the general
+   *  disbursement half posts atomically with this receipt. */
+  inadvertentReversalOfEntryId?: string;
+  approvedById?: string;
   /** Required when method=cash (#6/#11): duplicate cash receipt
    *  evidence. A cash receipt cannot post without it. */
   cash?: {
@@ -867,6 +885,29 @@ export async function postTrustReceipt(db: Db, actor: Actor, input: PostTrustRec
   if (input.purposeCode === "inadvertent_correction_reversal" && input.payerType !== "firm_general") {
     throw new ValidationError("An inadvertent-correction reversal comes from the firm general account — choose payer type firm general.");
   }
+  // H2 hard block: the general->trust exception is linked, capped and
+  // dual-controlled — never an unlinked firm-float receipt.
+  const inadvertentReversal = input.purposeCode === "inadvertent_correction_reversal";
+  if (inadvertentReversal) {
+    await requireSlice2(db);
+    if (input.method === "cash") {
+      throw new ValidationError("An inadvertent-correction reversal is paid by cheque or EFT from the general account, not in cash.");
+    }
+    if (!input.inadvertentReversalOfEntryId) {
+      throw new ValidationError(
+        "Blocked: name the original inadvertent-deposit correction this receipt reverses. " +
+        "Firm money cannot go into trust unlinked — that would be firm float. " +
+        "Use the general journal's inadvertent-correction reversal (licensee, linked original) or name the original correction entry here.",
+        { inadvertentReversalOfEntryId: "Original correction entry is required." },
+      );
+    }
+    await requireLicenseeApprover(
+      db, actor, input.approvedById, "trust.inadvertent_reversal.approve",
+      "Returning firm money to trust",
+    );
+  } else if (input.inadvertentReversalOfEntryId || input.approvedById) {
+    throw new ValidationError("A linked original correction and approver only apply to an inadvertent-correction reversal receipt.");
+  }
   if (input.purposeCode === "interest" && input.payerType !== "bank") {
     throw new ValidationError("Interest is paid by the bank — choose payer type bank. Mixed-trust interest is recorded as a Law Foundation payable, not on a client ledger.");
   }
@@ -892,15 +933,12 @@ export async function postTrustReceipt(db: Db, actor: Actor, input: PostTrustRec
       throw new ValidationError("A cash exception needs an evidence note.", { exceptionEvidenceNote: "Evidence note is required for a cash exception." });
     }
     if (cash.exceptionCode) {
-      if (!cash.exceptionApprovedById || cash.exceptionApprovedById === actor.userId) {
-        throw new ValidationError("A cash exception needs a second recorded licensee's approval — the person recording the cash cannot approve their own exception.");
-      }
-      const approver = await db.user.findFirst({
-        where: { id: cash.exceptionApprovedById, organizationId: actor.organizationId }, select: { id: true },
-      });
-      if (!approver || !(await isLicensee(db, approver.id))) {
-        throw new PermissionDeniedError("trust.cash.exception", "A cash exception needs approval by a recorded licensee in your firm.");
-      }
+      // M2: approver must be a second recorded licensee who also
+      // holds a trust-approve role (Lawyer/MP/Owner) — a paralegal
+      // licensee without a trust role cannot approve (G1 confirm).
+      await requireLicenseeApprover(
+        db, actor, cash.exceptionApprovedById, "trust.cash.exception", "A cash exception",
+      );
     }
   } else if (input.cash) {
     throw new ValidationError("Cash receipt evidence only applies to a cash receipt.");
@@ -950,6 +988,22 @@ export async function postTrustReceipt(db: Db, actor: Actor, input: PostTrustRec
     return await inTx(db, async (tx) => {
       const account = await resolveTrustAccount(tx, actor, input.financialAccountId);
       assertClientSpecific(account, access.matter.clientId);
+      if (inadvertentReversal) {
+        // Atomic pair: trust credit + linked general disbursement,
+        // cumulative-capped against the original correction (H2/M1).
+        const pair = await postInadvertentCorrectionReversalPair(tx, actor, {
+          originalEntryId: input.inadvertentReversalOfEntryId!,
+          amountCents: input.amountCents,
+          purposeDetail: input.purposeDetail!.trim(),
+          method: input.method, documentNumber: input.documentNumber?.trim() || undefined,
+          trustAccountId: account.id, matterId: access.matter.id,
+          postedById: actor.userId, authorizedById: input.approvedById!,
+          trustIdempotencyKey: input.idempotencyKey,
+          generalIdempotencyKey: input.idempotencyKey ? `${input.idempotencyKey}:general-half` : undefined,
+          valueDate: receivedAt,
+        });
+        return pair.trustEntry;
+      }
       if (input.purposeCode === "interest" && account.kind !== "trust_client_specific") {
         throw new ValidationError("Client interest belongs on the client ledger of a client-specific trust account. Mixed-trust interest is a Law Foundation payable — record it with the interest form, not as a client receipt.");
       }
@@ -977,20 +1031,31 @@ export async function postTrustReceipt(db: Db, actor: Actor, input: PostTrustRec
           ? [`cashfile:${access.matter.clientId}:${cashFileNumber ?? access.matter.id}`]
           : [],
       });
+      // L1: concurrent same-key replay that waited on the locks
+      // returns the original — before the cash-cap check can block it.
+      if (input.idempotencyKey) {
+        const existing = await tx.trustLedgerEntry.findFirst({
+          where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+        });
+        if (existing) return existing;
+      }
       if (input.method === "cash") {
         const prior = await tx.cashReceipt.findMany({
           where: { organizationId: actor.organizationId, matterId: { in: cashGroupMatterIds } },
           select: {
             amountCents: true,
-            ledgerEntry: { select: { reversals: { select: { id: true } } } },
+            ledgerEntry: { select: { reversals: { select: { amountCents: true } } } },
           },
         });
-        // Gross cash counted: refunds (disbursements) never restore
-        // the cap. A reversed receipt was an error correction, so it
-        // does not count.
-        const cumulative = prior
-          .filter((r) => r.ledgerEntry.reversals.length === 0)
-          .reduce((sum, r) => sum + r.amountCents, 0n);
+        // Gross cash counted (H3): refunds (disbursements) never
+        // restore the cap. Reversing an erroneous receipt frees ONLY
+        // the reversed portion — a $1 partial reversal of a $4,000
+        // receipt leaves $3,999 counted, it does not reopen $4,000.
+        const cumulative = prior.reduce((sum, r) => {
+          const reversed = r.ledgerEntry.reversals.reduce((s, rev) => s + rev.amountCents, 0n);
+          const counted = r.amountCents - reversed;
+          return sum + (counted > 0n ? counted : 0n);
+        }, 0n);
         if (cumulative + input.amountCents > CASH_CAP_CENTS && !input.cash?.exceptionCode) {
           throw new TrustBlockError(
             `Blocked: cash on this client file would reach ${fmtCents(cumulative + input.amountCents)}, over the $7,500.00 cash cap ` +
@@ -1050,6 +1115,13 @@ export async function postTrustReceipt(db: Db, actor: Actor, input: PostTrustRec
       return entry;
     });
   } catch (e) {
+    // L1 concurrent replay: return the original entry, no duplicate.
+    if (input.idempotencyKey && isUniqueViolation(e)) {
+      const existing = await db.trustLedgerEntry.findFirst({
+        where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+      });
+      if (existing) return existing;
+    }
     await auditBlock(db, actor, "trust.receipt", e);
     throw e;
   }
@@ -1099,12 +1171,19 @@ export async function postAccountInterest(
     });
     if (existing) return existing;
   }
-  return inTx(db, async (tx) => {
+  try {
+    return await inTx(db, async (tx) => {
     const account = await resolveTrustAccount(tx, actor, input.financialAccountId);
     if (account.kind !== "trust_mixed") {
       throw new ValidationError("Account-level interest is for mixed trust (Law Foundation direction). Client-specific interest is recorded on the client's ledger.");
     }
     await lockScopes(tx, actor.organizationId, { accountId: account.id });
+    if (input.idempotencyKey) {
+      const existing = await tx.trustLedgerEntry.findFirst({
+        where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+      });
+      if (existing) return existing;
+    }
     const entry = await tx.trustLedgerEntry.create({
       data: {
         organizationId: actor.organizationId, financialAccountId: account.id,
@@ -1124,7 +1203,16 @@ export async function postAccountInterest(
       after: { accountId: account.id, amountCents: input.amountCents.toString(), payableTo: "law_foundation" },
     });
     return entry;
-  });
+    });
+  } catch (e) {
+    if (input.idempotencyKey && isUniqueViolation(e)) {
+      const existing = await db.trustLedgerEntry.findFirst({
+        where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+      });
+      if (existing) return existing;
+    }
+    throw e;
+  }
 }
 
 // ---------- disbursements: request -> reservation -> approve (#2, #9) ----------
@@ -1232,10 +1320,15 @@ export async function requestTrustDisbursement(db: Db, actor: Actor, input: Requ
   if (input.purposeCode === "law_foundation_interest") {
     throw new ValidationError("Mixed-trust interest payable to the Law Foundation is paid through the interest section (account-level, dual control), not a client withdrawal.");
   }
-  if (input.purposeCode === "fees" && input.payeeType !== "firm_general" && !input.legacyIncomplete) {
-    throw new ValidationError("Fees taken from trust go to the firm general account — choose payee type firm general.");
-  }
-  const trustToGeneral = !input.legacyIncomplete && TRUST_TO_GENERAL_PURPOSES.has(input.purposeCode) && input.payeeType === "firm_general";
+  // H1: firm_general payee only for the three permitted purposes, and
+  // those purposes only to firm_general — no legacy-flag exemption.
+  assertTrustToGeneralPurpose(input.purposeCode, input.payeeType);
+  const trustToGeneral = TRUST_TO_GENERAL_PURPOSES.has(input.purposeCode) && input.payeeType === "firm_general";
+  // Destination + linked general receipt are mandatory wherever the
+  // Slice 2 general journals exist. On a Slice-1-only database there
+  // are no general tables to link to, so the three permitted purposes
+  // keep Slice 1 behaviour (expand-contract); non-permitted purposes
+  // to the firm are blocked everywhere by the H1 gate above.
   if (trustToGeneral && (await slice2Available(db)) && !input.generalAccountId) {
     throw new ValidationError(
       "Trust to general needs the destination general account, so the linked general receipt can be recorded. Register a general account first if none exists.",
@@ -1261,6 +1354,12 @@ export async function requestTrustDisbursement(db: Db, actor: Actor, input: Requ
       await lockScopes(tx, actor.organizationId, {
         accountId: account.id, clientId: access.matter.clientId, matterId: access.matter.id,
       });
+      if (input.idempotencyKey) {
+        const existing = await tx.trustWithdrawalRequest.findFirst({
+          where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+        });
+        if (existing) return existing;
+      }
       if (input.purposeCode === "fees") {
         await assertInvoiceForFees(tx, actor, {
           invoiceId: input.invoiceId, amountCents: input.amountCents,
@@ -1349,6 +1448,12 @@ export async function requestTrustDisbursement(db: Db, actor: Actor, input: Requ
       return request;
     });
   } catch (e) {
+    if (input.idempotencyKey && isUniqueViolation(e)) {
+      const existing = await db.trustWithdrawalRequest.findFirst({
+        where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+      });
+      if (existing) return existing;
+    }
     await auditBlock(db, actor, "trust.disbursement.request", e);
     throw e;
   }
@@ -1385,6 +1490,11 @@ export async function approveTrustDisbursement(
       if (request.requestedById === actor.userId) {
         throw new ValidationError("You requested this withdrawal — a second person must approve it. Dual control means the requester cannot approve their own withdrawal.");
       }
+      // H1 re-checked at approval: a pending request created before
+      // the gate (or tampered with) still cannot pay the firm for a
+      // non-permitted purpose, and permitted purposes still need the
+      // firm general account as payee.
+      assertTrustToGeneralPurpose(request.purposeCode, request.payeeType);
       await matterAccessFor(tx, actor, request.matterId);
       await lockScopes(tx, actor.organizationId, {
         accountId: request.financialAccountId, clientId: request.clientId, matterId: request.matterId,
@@ -1401,6 +1511,43 @@ export async function approveTrustDisbursement(
           clientId: request.clientId, matterId: request.matterId,
           excludeRequestId: request.id,
         });
+      }
+      // H1 destination re-check before anything posts: a general
+      // destination on a non-trust-to-general request, or a missing /
+      // wrong-kind destination on a trust-to-general request, blocks
+      // approval plainly (Slice 2 databases; expand-contract note at
+      // request time covers Slice-1-only databases).
+      const trustToGeneral = TRUST_TO_GENERAL_PURPOSES.has(request.purposeCode) && request.payeeType === "firm_general";
+      let generalAccountId: string | null = null;
+      if (await slice2Available(tx)) {
+        const meta = await tx.trustDisbursementMeta.findUnique({
+          where: { withdrawalRequestId: request.id },
+        });
+        if (meta?.generalAccountId && !trustToGeneral) {
+          throw new ValidationError("Blocked: this request names a general-account destination but is not a permitted trust-to-general purpose (fees, disbursement reimbursement, inadvertent correction to the firm). Cancel and re-request it correctly.");
+        }
+        if (trustToGeneral) {
+          generalAccountId = meta?.generalAccountId ?? null;
+          if (!generalAccountId) {
+            // Requested before Slice 2: use the firm's only general
+            // account when there is exactly one; otherwise the
+            // destination is ambiguous and must be re-requested.
+            const generals = await tx.financialAccount.findMany({
+              where: { organizationId: actor.organizationId, kind: "general", status: "active" },
+              select: { id: true },
+            });
+            if (generals.length === 1) generalAccountId = generals[0].id;
+          }
+          if (!generalAccountId) {
+            throw new ValidationError("This trust-to-general withdrawal has no destination general account recorded — cancel and re-request it naming the general account, so the linked general receipt can be recorded.");
+          }
+          const destination = await tx.financialAccount.findFirst({
+            where: { id: generalAccountId, organizationId: actor.organizationId },
+          });
+          if (!destination || destination.kind !== "general" || destination.status !== "active") {
+            throw new ValidationError("Blocked: the recorded destination is not an active general account in your firm — cancel and re-request naming the firm general account.");
+          }
+        }
       }
       const entry = await tx.trustLedgerEntry.create({
         data: {
@@ -1420,24 +1567,7 @@ export async function approveTrustDisbursement(
       // Approver is already a second recorded licensee (dual
       // control), which is also the licensee approval the cash
       // refund path requires.
-      if ((await slice2Available(tx)) && TRUST_TO_GENERAL_PURPOSES.has(request.purposeCode) && request.payeeType === "firm_general") {
-        const meta = await tx.trustDisbursementMeta.findUnique({
-          where: { withdrawalRequestId: request.id },
-        });
-        let generalAccountId = meta?.generalAccountId ?? null;
-        if (!generalAccountId) {
-          // Requested before Slice 2: use the firm's only general
-          // account when there is exactly one; otherwise the
-          // destination is ambiguous and must be re-requested.
-          const generals = await tx.financialAccount.findMany({
-            where: { organizationId: actor.organizationId, kind: "general", status: "active" },
-            select: { id: true },
-          });
-          if (generals.length === 1) generalAccountId = generals[0].id;
-        }
-        if (!generalAccountId) {
-          throw new ValidationError("This trust-to-general withdrawal has no destination general account recorded — cancel and re-request it naming the general account.");
-        }
+      if (trustToGeneral && generalAccountId) {
         const generalPurpose = request.purposeCode === "fees" ? "fees_received"
           : request.purposeCode === "disbursement_reimbursement" ? "disbursement_reimbursement_received"
           : "inadvertent_correction_received";
@@ -1600,6 +1730,9 @@ export async function reverseTrustEntry(
       if (original.entryKind === "reversal") throw new ValidationError("A reversal cannot itself be reversed — post a new entry instead.");
       if (original.entryKind === "transfer_in" || original.entryKind === "transfer_out") {
         throw new ValidationError("A transfer leg cannot be reversed on its own — request a transfer back with the reason as its purpose, so both ledgers stay paired.");
+      }
+      if (original.purposeCode === "inadvertent_correction_reversal" && original.direction === "receipt") {
+        throw new ValidationError("That trust credit is one half of an inadvertent-correction reversal — it cannot be reversed on its own, or trust and general would disagree. If it was posted in error, move the money back with a new inadvertent-deposit correction disbursement to the firm (dual licensee approval).");
       }
       const alreadyReversed = original.reversals.reduce((sum, r) => sum + r.amountCents, 0n);
       const unreversed = original.amountCents - alreadyReversed;

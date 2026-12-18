@@ -12,9 +12,10 @@ import {
   DISABLED_DISBURSEMENT_METHOD_LABELS, GENERAL_DISBURSEMENT_PURPOSES,
   GENERAL_RECEIPT_PURPOSES, LEDGER_MIGRATION_PENDING_LABEL, TrustBlockError,
   accountBalances, addBusinessDays, assertAvailable, assertClientSpecific, auditBlock,
-  derivedBalanceCents, expireStaleReservations, fmtCents, inTx, ledgerAvailable,
-  lockScopes, postAccountInterest, postTrustReceipt, requireFirmTrustRead,
-  requireLicensee, requireSlice2, resolveTrustAccount, signedCents, slice2Available
+  derivedBalanceCents, expireStaleReservations, fmtCents, inTx, isUniqueViolation,
+  ledgerAvailable, lockScopes, postAccountInterest, postInadvertentCorrectionReversalPair,
+  postTrustReceipt, requireFirmTrustRead, requireLicensee, requireLicenseeApprover,
+  requireSlice2, resolveTrustAccount, signedCents, slice2Available
 } from "./trust-ledger";
 import { csvCell, isFirmWide, visibleMatterIdSet } from "./trust-ledger-journals";
 
@@ -38,8 +39,9 @@ export interface CashBookRow {
   duplicateIssuedAt: Date;
   exceptionCode: string | null;
   exceptionEvidenceNote: string | null;
-  cumulativeFileCents: bigint; // gross cash on this client file up to this row
+  cumulativeFileCents: bigint; // gross cash counted on this client file up to this row (net of reversed portions only)
   reversed: boolean;
+  reversedCents: bigint; // portion of this receipt reversed (error correction)
 }
 
 export async function listCashBook(db: Db, actor: Actor): Promise<CashBookRow[]> {
@@ -51,7 +53,7 @@ export async function listCashBook(db: Db, actor: Actor): Promise<CashBookRow[]>
     include: {
       client: { select: { name: true } },
       matter: { select: { title: true, reference: true } },
-      ledgerEntry: { select: { reversals: { select: { id: true } } } },
+      ledgerEntry: { select: { reversals: { select: { amountCents: true } } } },
     },
     orderBy: [{ date: "asc" }, { createdAt: "asc" }],
   });
@@ -59,8 +61,12 @@ export async function listCashBook(db: Db, actor: Actor): Promise<CashBookRow[]>
   const cumulative = new Map<string, bigint>();
   return scoped.map((r) => {
     const key = `${r.clientId}:${r.fileNumber ?? r.matterId}`;
-    const reversed = r.ledgerEntry.reversals.length > 0;
-    const next = (cumulative.get(key) ?? 0n) + (reversed ? 0n : r.amountCents);
+    // H3: only the reversed portion stops counting toward the cap;
+    // a partial reversal does not free the whole receipt.
+    const reversedCents = r.ledgerEntry.reversals.reduce((sum, rev) => sum + rev.amountCents, 0n);
+    const reversed = reversedCents > 0n;
+    const counted = r.amountCents - reversedCents;
+    const next = (cumulative.get(key) ?? 0n) + (counted > 0n ? counted : 0n);
     cumulative.set(key, next);
     return {
       id: r.id, ledgerEntryId: r.ledgerEntryId, date: r.date,
@@ -73,7 +79,7 @@ export async function listCashBook(db: Db, actor: Actor): Promise<CashBookRow[]>
       recipientSignatureAttestation: r.recipientSignatureAttestation,
       duplicateIssuedAt: r.duplicateIssuedAt,
       exceptionCode: r.exceptionCode, exceptionEvidenceNote: r.exceptionEvidenceNote,
-      cumulativeFileCents: next, reversed,
+      cumulativeFileCents: next, reversed, reversedCents,
     };
   });
 }
@@ -82,7 +88,7 @@ export function cashBookToCsv(rows: CashBookRow[]): string {
   const header = [
     "date", "payer", "amount_cents", "amount_cad", "client", "matter", "matter_reference",
     "file_number", "payer_signature", "payer_signature_unobtainable", "recipient_signature",
-    "duplicate_issued_at", "exception_code", "exception_evidence", "cumulative_file_cents", "reversed",
+    "duplicate_issued_at", "exception_code", "exception_evidence", "cumulative_file_cents", "reversed", "reversed_cents",
   ];
   const lines = rows.map((r) => [
     r.date.toISOString().slice(0, 10), r.payerName, r.amountCents.toString(),
@@ -90,7 +96,7 @@ export function cashBookToCsv(rows: CashBookRow[]): string {
     r.fileNumber, r.payerSignature, r.payerSignatureUnobtainable ? "yes" : "no",
     r.recipientSignatureAttestation, r.duplicateIssuedAt.toISOString(),
     r.exceptionCode, r.exceptionEvidenceNote, r.cumulativeFileCents.toString(),
-    r.reversed ? "yes" : "no",
+    r.reversed ? "yes" : "no", r.reversedCents.toString(),
   ].map(csvCell).join(","));
   return [header.join(","), ...lines].join("\n") + "\n";
 }
@@ -140,6 +146,12 @@ export async function requestTrustTransfer(db: Db, actor: Actor, input: RequestT
         clientIds: [fromAccess.matter.clientId, toAccess.matter.clientId],
         matterIds: [fromAccess.matter.id, toAccess.matter.id],
       });
+      if (input.idempotencyKey) {
+        const existing = await tx.trustTransfer.findFirst({
+          where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+        });
+        if (existing) return existing;
+      }
       await assertAvailable(tx, actor.organizationId, {
         accountId: fromAccount.id, clientId: fromAccess.matter.clientId,
         matterId: fromAccess.matter.id, amountCents: input.amountCents,
@@ -176,6 +188,12 @@ export async function requestTrustTransfer(db: Db, actor: Actor, input: RequestT
       return transfer;
     });
   } catch (e) {
+    if (input.idempotencyKey && isUniqueViolation(e)) {
+      const existing = await db.trustTransfer.findFirst({
+        where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+      });
+      if (existing) return existing;
+    }
     await auditBlock(db, actor, "trust.transfer.request", e);
     throw e;
   }
@@ -418,6 +436,10 @@ export interface PostGeneralEntryInput {
   matterId?: string;
   invoiceId?: string;
   trustEntryId?: string;
+  /** H2/M1: inadvertent_correction_reversal only — second licensee
+   *  with a trust-approve role, != poster, who approved returning
+   *  firm money to trust. The trust credit half posts atomically. */
+  approvedById?: string;
   valueDate?: Date;
   idempotencyKey?: string;
 }
@@ -453,14 +475,32 @@ export async function postGeneralEntry(db: Db, actor: Actor, input: PostGeneralE
   if (toTrust && input.purposeCode !== "inadvertent_correction_reversal") {
     throw new ValidationError("General money does not go into trust as firm float. The only general-to-trust path is reversing an inadvertent correction.");
   }
-  if (input.purposeCode === "inadvertent_correction_reversal") {
+  if (input.purposeCode === "inadvertent_correction_received") {
+    // Created automatically by approving a trust inadvertent
+    // correction — a manual one would fabricate the linked receipt.
+    throw new ValidationError("An inadvertent-correction receipt is created automatically when the trust correction is approved — it cannot be recorded manually. Record the trust disbursement (inadvertent deposit correction to the firm) instead.");
+  }
+  const inadvertentReversal = input.purposeCode === "inadvertent_correction_reversal";
+  if (inadvertentReversal) {
     if (input.direction !== "disbursement" || !toTrust) {
       throw new ValidationError("An inadvertent-correction reversal is a general disbursement to the trust account.");
     }
     if (!input.trustEntryId) {
-      throw new ValidationError("Name the original inadvertent trust disbursement this reverses.");
+      throw new ValidationError("Blocked: name the original inadvertent trust disbursement this reverses. Firm money cannot go into trust unlinked — that would be firm float.");
+    }
+    if (input.method === "cash" || input.method === "other") {
+      throw new ValidationError("An inadvertent-correction reversal is paid by cheque or EFT to the trust account, not in cash.");
+    }
+    if (input.invoiceId) {
+      throw new ValidationError("An inadvertent-correction reversal does not pay an invoice.");
     }
     await requireLicensee(db, actor, "general.inadvertent_reversal");
+    await requireLicenseeApprover(
+      db, actor, input.approvedById, "general.inadvertent_reversal.approve",
+      "Returning firm money to trust",
+    );
+  } else if (input.approvedById) {
+    throw new ValidationError("An approver only applies to an inadvertent-correction reversal.");
   }
   let clientId: string | null = null;
   if (input.matterId) {
@@ -473,7 +513,8 @@ export async function postGeneralEntry(db: Db, actor: Actor, input: PostGeneralE
     });
     if (existing) return existing;
   }
-  return inTx(db, async (tx) => {
+  try {
+    return await inTx(db, async (tx) => {
     const account = await tx.financialAccount.findFirst({
       where: { id: input.financialAccountId, organizationId: actor.organizationId },
     });
@@ -482,16 +523,21 @@ export async function postGeneralEntry(db: Db, actor: Actor, input: PostGeneralE
       throw new ValidationError("That is a trust account — general entries go in the general (operating) account. Trust money moves through the trust journals.");
     }
     if (account.status !== "active") throw new ValidationError("That general account is closed.");
-    if (input.purposeCode === "inadvertent_correction_reversal" && input.trustEntryId) {
-      const original = await tx.trustLedgerEntry.findFirst({
-        where: { id: input.trustEntryId, organizationId: actor.organizationId },
+    if (inadvertentReversal) {
+      // Atomic pair (H2/M1): general disbursement + trust credit,
+      // linked to the original correction, cumulative-capped.
+      const pair = await postInadvertentCorrectionReversalPair(tx, actor, {
+        originalEntryId: input.trustEntryId!,
+        amountCents: input.amountCents,
+        purposeDetail: input.purposeDetail!.trim(),
+        method: input.method, documentNumber: input.documentNumber?.trim() || undefined,
+        generalAccountId: account.id, matterId: input.matterId,
+        postedById: actor.userId, authorizedById: input.approvedById!,
+        generalIdempotencyKey: input.idempotencyKey,
+        trustIdempotencyKey: input.idempotencyKey ? `${input.idempotencyKey}:trust-half` : undefined,
+        valueDate: input.valueDate,
       });
-      if (!original || original.direction !== "disbursement" || original.purposeCode !== "inadvertent_deposit_correction") {
-        throw new ValidationError("That entry is not an inadvertent-deposit correction disbursement in your firm.");
-      }
-      if (input.amountCents > original.amountCents) {
-        throw new ValidationError(`Blocked: ${fmtCents(input.amountCents)} is more than the original correction (${fmtCents(original.amountCents)}).`);
-      }
+      return pair.generalEntry;
     }
     if (input.invoiceId) {
       const invoice = await tx.invoice.findFirst({
@@ -527,7 +573,16 @@ export async function postGeneralEntry(db: Db, actor: Actor, input: PostGeneralE
       },
     });
     return entry;
-  });
+    });
+  } catch (e) {
+    if (input.idempotencyKey && isUniqueViolation(e)) {
+      const existing = await db.generalLedgerEntry.findFirst({
+        where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+      });
+      if (existing) return existing;
+    }
+    throw e;
+  }
 }
 
 export async function reverseGeneralEntry(
@@ -547,6 +602,9 @@ export async function reverseGeneralEntry(
     });
     if (!original) throw new ValidationError("That general entry is not in your firm.");
     if (original.entryKind === "reversal") throw new ValidationError("A reversal cannot itself be reversed — post a new entry instead.");
+    if (original.purposeCode === "inadvertent_correction_reversal") {
+      throw new ValidationError("That general disbursement is one half of an inadvertent-correction reversal — it cannot be reversed on its own, or trust and general would disagree. If it was posted in error, move the money back with a new inadvertent-deposit correction disbursement from trust to the firm (dual licensee approval).");
+    }
     const unreversed = original.amountCents - original.reversals.reduce((s, r) => s + r.amountCents, 0n);
     if (unreversed <= 0n) throw new ValidationError("That entry has already been reversed.");
     const reversalAmount = amountCents ?? unreversed;
@@ -758,7 +816,9 @@ export async function createReferralFeeEntry(db: Db, actor: Actor, input: Create
     });
     if (existing) return existing;
   }
-  const entry = await db.referralFeeEntry.create({
+  let entry;
+  try {
+    entry = await db.referralFeeEntry.create({
     data: {
       organizationId: actor.organizationId, date: input.date ?? new Date(),
       direction: input.direction,
@@ -769,7 +829,16 @@ export async function createReferralFeeEntry(db: Db, actor: Actor, input: Create
       disclosureEvidenceNote: input.disclosureEvidenceNote.trim(),
       idempotencyKey: input.idempotencyKey ?? null, createdById: actor.userId,
     },
-  });
+    });
+  } catch (e) {
+    if (input.idempotencyKey && isUniqueViolation(e)) {
+      const existing = await db.referralFeeEntry.findFirst({
+        where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+      });
+      if (existing) return existing;
+    }
+    throw e;
+  }
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
     action: "trust.referral_fee.recorded", entityType: "ReferralFeeEntry", entityId: entry.id,
@@ -897,6 +966,12 @@ export async function requestLawFoundationDisbursement(
         throw new ValidationError("Law Foundation interest payable arises on mixed trust accounts only. Client-specific interest belongs to the client.");
       }
       await lockScopes(tx, actor.organizationId, { accountId: account.id });
+      if (input.idempotencyKey) {
+        const existing = await tx.trustAccountLevelRequest.findFirst({
+          where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+        });
+        if (existing) return existing;
+      }
       const payable = await lawFoundationPayableCents(tx, actor.organizationId, account.id);
       const pending = await tx.trustAccountLevelRequest.findMany({
         where: { organizationId: actor.organizationId, financialAccountId: account.id, status: "pending" },
@@ -931,6 +1006,12 @@ export async function requestLawFoundationDisbursement(
       return request;
     });
   } catch (e) {
+    if (input.idempotencyKey && isUniqueViolation(e)) {
+      const existing = await db.trustAccountLevelRequest.findFirst({
+        where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
+      });
+      if (existing) return existing;
+    }
     await auditBlock(db, actor, "trust.law_foundation.request", e);
     throw e;
   }
