@@ -120,6 +120,23 @@ Any conflict: the current consolidation + G1 lawyer wins over this build.
   licence profiles must be recorded on the shared DB before approvals can run there
   (Slice 1 QA caveat — setup step, form exists on the trust page).
 
+## Preview deployment (builder-verified Dec 17, 2026)
+
+- **Preview:** https://onedocket-cbj8lk20g-rtumma756.vercel.app
+  (deployment `dpl_8EFCHTe2PdW53qn2LcyQ8Feccdnk`, `target: null`, `alias: []`,
+  readyState READY — never the production alias).
+- Verified from the VM: homepage 200; signed-out `/app/trust` 307 to sign-in;
+  sign-in POST with an invalid probe account returned 401 "Invalid email or
+  password" (env/DB attached — not the 503 database-not-connected state; the POST
+  did not hang this time); `/api/v1/trust/accounts` 401 signed out.
+- Signed-in Whitfield verification on Preview was **not** done by the builder: no
+  TOTP secret file exists in the Slice 1 qa-evidence folder, and the shared DB has
+  no Slice 2 tables or recorded licensee profiles yet, so the signed-in trust page
+  there would show the Slice 2 migration-pending banner over Slice 1 journals
+  (expand-contract state proven locally 28/28). No mutating flow was run against
+  the shared DB. Independent QA should sign in on Preview and confirm the banner +
+  $13,900.00 derived balance; full Slice 2 flows need the migration approval below.
+
 ## Preview test packet (after Slice 2 migration approval + apply; until then only the banner/Slice 1 checks apply)
 
 Preview link + login are in the parent handoff message. In real Safari (not in-app webview):
