@@ -184,8 +184,10 @@ describe.skipIf(!TEST_DB)("bylaw9 slice1 — ledger core (real Postgres)", () =>
   it("receipt posts in cents with journal fields; attestation/method/payer hard blocks fire", async () => {
     await expect(postTrustReceipt(db!, accounting, receipt({ attestationLegalFunds: false })))
       .rejects.toThrow(/held in trust in connection with legal services/);
+    // Slice 2: cash is enabled, but cannot post without the
+    // duplicate cash receipt evidence (signatures).
     await expect(postTrustReceipt(db!, accounting, receipt({ method: "cash" })))
-      .rejects.toThrow(/Cash — disabled until Slice 2/);
+      .rejects.toThrow(/duplicate cash receipt/);
     await expect(postTrustReceipt(db!, accounting, receipt({ method: "card" })))
       .rejects.toThrow(/Card — disabled/);
     await expect(postTrustReceipt(db!, accounting, receipt({ method: "e_transfer" })))
@@ -303,7 +305,7 @@ describe.skipIf(!TEST_DB)("bylaw9 slice1 — ledger core (real Postgres)", () =>
     });
     await expect(requestTrustDisbursement(db!, accounting, {
       financialAccountId: acct1, matterId: matterA1, amountCents: 100_00n,
-      payeeName: "Firm", payeeType: "firm_general", purposeCode: "fees", invoiceId: draft.id,
+      payeeName: "Firm", payeeType: "firm_general", purposeCode: "fees", invoiceId: draft.id, generalAccountId: acctGeneral,
     })).rejects.toThrow(/still a draft/);
     const issued = await db!.invoice.create({
       data: { matterId: matterA1, clientId: clientA, number: `INV-${RUN}-1`, status: "Sent",
@@ -311,7 +313,7 @@ describe.skipIf(!TEST_DB)("bylaw9 slice1 — ledger core (real Postgres)", () =>
     });
     await expect(requestTrustDisbursement(db!, accounting, {
       financialAccountId: acct1, matterId: matterA1, amountCents: 301_00n,
-      payeeName: "Firm", payeeType: "firm_general", purposeCode: "fees", invoiceId: issued.id,
+      payeeName: "Firm", payeeType: "firm_general", purposeCode: "fees", invoiceId: issued.id, generalAccountId: acctGeneral,
     })).rejects.toThrow(/more than the invoice outstanding/);
     await expect(requestTrustDisbursement(db!, accounting, {
       financialAccountId: acct1, matterId: matterA1, amountCents: 10_00n,
@@ -320,6 +322,7 @@ describe.skipIf(!TEST_DB)("bylaw9 slice1 — ledger core (real Postgres)", () =>
     const req = await requestTrustDisbursement(db!, accounting, {
       financialAccountId: acct1, matterId: matterA1, amountCents: 300_00n,
       payeeName: "Firm", payeeType: "firm_general", purposeCode: "fees", invoiceId: issued.id,
+      generalAccountId: acctGeneral,
     });
     const entry = await approveTrustDisbursement(db!, lawyer, req.id);
     expect(entry.invoiceId).toBe(issued.id);

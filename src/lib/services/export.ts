@@ -32,7 +32,7 @@ import { writeAuditEvent } from "../audit";
 import { ValidationError, type Actor, type Db } from "../access";
 import { BASIC_SCREENING_LABEL, isDownloadBlockedScanStatus } from "./scan";
 import { holdMatches, parseHoldScope, requireFirmOwner } from "./holds";
-import { ledgerAvailable } from "./trust-ledger";
+import { ledgerAvailable, slice2Available } from "./trust-ledger";
 
 export const EXPORT_MAX_BYTES = 40 * 1024 * 1024; // ~40 MB free-tier guard
 import { BACKUP_HONESTY_LABEL } from "../screening-labels";
@@ -577,6 +577,23 @@ export async function collectFirmExport(
       withdrawalRequests.map((r) => ({ ...r, amountCents: r.amountCents.toString() })), "trustWithdrawalRequests");
     addJson("trust_migration_quarantine.json",
       quarantine.map((q) => ({ ...q, amountCents: q.amountCents.toString() })), "trustMigrationQuarantine");
+    // Slice 2 books, guarded the same way.
+    if (await slice2Available(db)) {
+      const [cashReceipts, transfers, generalEntries, referralFees] = await Promise.all([
+        db.cashReceipt.findMany({ where: { organizationId: orgId }, orderBy: [{ date: "asc" }, { createdAt: "asc" }] }),
+        db.trustTransfer.findMany({ where: { organizationId: orgId }, orderBy: { createdAt: "asc" } }),
+        db.generalLedgerEntry.findMany({ where: { organizationId: orgId }, orderBy: [{ valueDate: "asc" }, { createdAt: "asc" }] }),
+        db.referralFeeEntry.findMany({ where: { organizationId: orgId }, orderBy: [{ date: "asc" }, { createdAt: "asc" }] }),
+      ]);
+      addJson("cash_receipts.json",
+        cashReceipts.map((r) => ({ ...r, amountCents: r.amountCents.toString() })), "cashReceipts");
+      addJson("trust_transfers.json",
+        transfers.map((r) => ({ ...r, amountCents: r.amountCents.toString() })), "trustTransfers");
+      addJson("general_ledger_entries.json",
+        generalEntries.map((r) => ({ ...r, amountCents: r.amountCents.toString() })), "generalLedgerEntries");
+      addJson("referral_fee_entries.json",
+        referralFees.map((r) => ({ ...r, amountCents: r.amountCents.toString() })), "referralFeeEntries");
+    }
   }
   addJson("trust_transactions.json", trustTxs, "trustTransactions");
   addCsv("trust_transactions.csv", trustTxs as unknown as Record<string, unknown>[],
