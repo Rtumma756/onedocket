@@ -1,13 +1,16 @@
-// GET /app/trust/export?type=receipts|disbursements|client&clientId=
+// GET /app/trust/export?type=receipts|disbursements|client|cash|
+// transfers|general-receipts|general-disbursements|fees|referral
 // Session-authenticated CSV production for journals/client ledger
-// (Slice 1: CSV + print stylesheet; PDF package is Slice 4).
+// (CSV + print stylesheet; PDF package is Slice 4).
 // Firm-only: trust.export permission, never external clients.
 import { requireSignedInOrNull } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { PermissionDeniedError } from "@/lib/permissions";
 import { ValidationError } from "@/lib/access";
 import {
-  clientLedgerToCsv, journalToCsv, listClientLedger, listJournal, requireTrustExport,
+  cashBookToCsv, clientLedgerToCsv, feesBookToCsv, generalJournalToCsv, journalToCsv,
+  listCashBook, listClientLedger, listFeesBook, listGeneralJournal, listJournal,
+  listReferralFees, listTransfers, referralFeesToCsv, requireTrustExport, transfersToCsv,
 } from "@/lib/services/trust-ledger";
 
 export const dynamic = "force-dynamic";
@@ -35,6 +38,22 @@ export async function GET(req: Request) {
       const rows = await listJournal(db, actor, { direction });
       csv = journalToCsv(rows, direction);
       filename = `trust-${type}-journal.csv`;
+    } else if (type === "cash") {
+      csv = cashBookToCsv(await listCashBook(db, actor));
+      filename = "cash-book.csv";
+    } else if (type === "transfers") {
+      csv = transfersToCsv(await listTransfers(db, actor));
+      filename = "trust-transfer-journal.csv";
+    } else if (type === "general-receipts" || type === "general-disbursements") {
+      const direction = type === "general-receipts" ? "receipt" : "disbursement";
+      csv = generalJournalToCsv(await listGeneralJournal(db, actor, { direction }), direction);
+      filename = `${type}-journal.csv`;
+    } else if (type === "fees") {
+      csv = feesBookToCsv(await listFeesBook(db, actor));
+      filename = "fees-book.csv";
+    } else if (type === "referral") {
+      csv = referralFeesToCsv(await listReferralFees(db, actor));
+      filename = "referral-fee-journal.csv";
     } else {
       return new Response("Unknown export type.", { status: 400 });
     }

@@ -1,4 +1,4 @@
-// SecurCase Trust — server actions (By-Law 9 Slice 1).
+// SecurCase Trust — server actions (By-Law 9 Slices 1-2).
 "use server";
 
 import { revalidatePath } from "next/cache";
@@ -8,10 +8,14 @@ import {
   approveTrustWithdrawal, recordTrustReceipt, rejectTrustWithdrawal, requestTrustWithdrawal,
 } from "@/lib/services/trust";
 import {
-  acknowledgeQuarantine, assignQuarantine, attestLegacyAccount, cancelTrustDisbursement,
-  closeFinancialAccount, createFinancialAccount, ledgerAvailable, markReceiptDeposited,
-  parseCentsInput, postTrustReceipt, requestTrustDisbursement, setLicenseProfile,
-  setOrgTrustSettings,
+  acknowledgeQuarantine, approveLawFoundationDisbursement, approveTrustTransfer,
+  assignQuarantine, attestLegacyAccount, cancelTrustDisbursement, cancelTrustTransfer,
+  closeFinancialAccount, createFinancialAccount, createReferralFeeEntry,
+  decideLawFoundationDisbursement, ledgerAvailable, markReceiptDeposited,
+  parseCentsInput, postAccountInterest, postClientSpecificInterest, postGeneralEntry,
+  postTrustReceipt, rejectTrustTransfer, requestLawFoundationDisbursement,
+  requestTrustDisbursement, requestTrustTransfer, reverseGeneralEntry, reverseTrustEntry,
+  setLicenseProfile, setOrgTrustSettings,
 } from "@/lib/services/trust-ledger";
 
 function back() {
@@ -53,6 +57,14 @@ export async function postTrustReceiptAction(_prev: ActionState, fd: FormData): 
       receivedAt: dateField(fd, "receivedAt"),
       depositedAt: dateField(fd, "depositedAt"),
       attestationLegalFunds: fd.get("attestation") === "on",
+      cash: formStr(fd, "method") === "cash" ? {
+        payerSignatureAttestation: formOpt(fd, "payerSignature"),
+        payerSignatureUnobtainableReason: formOpt(fd, "payerSignatureUnobtainableReason"),
+        recipientSignatureAttestation: formStr(fd, "recipientSignature"),
+        exceptionCode: formOpt(fd, "cashExceptionCode"),
+        exceptionEvidenceNote: formOpt(fd, "cashExceptionEvidence"),
+        exceptionApprovedById: formOpt(fd, "cashExceptionApprovedById"),
+      } : undefined,
     });
     back();
     return { ok: true, message: "Trust receipt posted to the ledger — journal and client ledger updated." };
@@ -75,6 +87,8 @@ export async function requestTrustDisbursementAction(_prev: ActionState, fd: For
       purposeCode: formStr(fd, "purposeCode"),
       purposeDetail: formOpt(fd, "purposeDetail"),
       invoiceId: formOpt(fd, "invoiceId"),
+      generalAccountId: formOpt(fd, "generalAccountId"),
+      cashRefundOfEntryId: formOpt(fd, "cashRefundOfEntryId"),
     });
     back();
     return { ok: true, message: "Withdrawal requested and reserved — a second licensee must approve it before money moves." };
@@ -261,4 +275,179 @@ export async function rejectTrustWithdrawalAction(_prev: ActionState, fd: FormDa
   } catch (e) {
     return toActionState(e);
   }
+}
+
+// ---------- Slice 2 actions ----------
+
+export async function requestTrustTransferAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await requestTrustTransfer(db(), actor, {
+      fromFinancialAccountId: formStr(fd, "fromFinancialAccountId"),
+      toFinancialAccountId: formStr(fd, "toFinancialAccountId"),
+      fromMatterId: formStr(fd, "fromMatterId"),
+      toMatterId: formStr(fd, "toMatterId"),
+      amountCents: centsField(fd),
+      purpose: formStr(fd, "purpose"),
+    });
+    back();
+    return { ok: true, message: "Transfer requested and reserved — a second licensee must approve it." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function approveTrustTransferAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await approveTrustTransfer(db(), actor, formStr(fd, "transferId"));
+    back();
+    return { ok: true, message: "Transfer approved — paired transfer-out and transfer-in entries posted." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function rejectTrustTransferAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await rejectTrustTransfer(db(), actor, formStr(fd, "transferId"), formOpt(fd, "reason"));
+    back();
+    return { ok: true, message: "Transfer declined — reservation released, no money moved." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function cancelTrustTransferAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await cancelTrustTransfer(db(), actor, formStr(fd, "transferId"), formOpt(fd, "reason"));
+    back();
+    return { ok: true, message: "Transfer cancelled — reservation released." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function postGeneralEntryAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await postGeneralEntry(db(), actor, {
+      financialAccountId: formStr(fd, "financialAccountId"),
+      direction: formStr(fd, "direction") as "receipt" | "disbursement",
+      amountCents: centsField(fd),
+      method: formStr(fd, "method"),
+      documentNumber: formOpt(fd, "documentNumber"),
+      counterpartyName: formStr(fd, "counterpartyName"),
+      counterpartyType: formStr(fd, "counterpartyType"),
+      purposeCode: formStr(fd, "purposeCode"),
+      purposeDetail: formOpt(fd, "purposeDetail"),
+      matterId: formOpt(fd, "matterId"),
+      invoiceId: formOpt(fd, "invoiceId"),
+      trustEntryId: formOpt(fd, "trustEntryId"),
+      valueDate: dateField(fd, "valueDate"),
+    });
+    back();
+    return { ok: true, message: "General entry posted to the general journal." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function reverseGeneralEntryAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    const amountRaw = formOpt(fd, "amount");
+    await reverseGeneralEntry(
+      db(), actor, formStr(fd, "entryId"), formStr(fd, "reason"),
+      amountRaw ? centsField(fd) : undefined,
+    );
+    back();
+    return { ok: true, message: "General entry reversed — original and reversal both show in the journal." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function reverseTrustEntryAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    const amountRaw = formOpt(fd, "amount");
+    await reverseTrustEntry(
+      db(), actor, formStr(fd, "entryId"), formStr(fd, "reason"),
+      amountRaw ? centsField(fd) : undefined,
+    );
+    back();
+    return { ok: true, message: "Trust entry reversed — original and reversal both show in the journals; balances are derived." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function createReferralFeeAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await createReferralFeeEntry(db(), actor, {
+      date: dateField(fd, "date"),
+      direction: formStr(fd, "direction") as "paid" | "received",
+      fromLicenseeName: formStr(fd, "fromLicenseeName"),
+      toLicenseeName: formStr(fd, "toLicenseeName"),
+      matterId: formStr(fd, "matterId"),
+      amountCents: centsField(fd),
+      disclosureEvidenceNote: formStr(fd, "disclosureEvidenceNote"),
+    });
+    back();
+    return { ok: true, message: "Referral fee recorded in the referral fee journal." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function postAccountInterestAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await postAccountInterest(db(), actor, {
+      financialAccountId: formStr(fd, "financialAccountId"),
+      amountCents: centsField(fd),
+      valueDate: dateField(fd, "valueDate"),
+      documentNumber: formOpt(fd, "documentNumber"),
+    });
+    back();
+    return { ok: true, message: "Mixed-trust interest recorded as payable to the Law Foundation of Ontario." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function postClientSpecificInterestAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await postClientSpecificInterest(db(), actor, {
+      financialAccountId: formStr(fd, "financialAccountId"),
+      matterId: formStr(fd, "matterId"),
+      amountCents: centsField(fd),
+      bankName: formStr(fd, "bankName"),
+      valueDate: dateField(fd, "valueDate"),
+      documentNumber: formOpt(fd, "documentNumber"),
+    });
+    back();
+    return { ok: true, message: "Client-specific interest credited to the client ledger." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function requestLawFoundationAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await requestLawFoundationDisbursement(db(), actor, {
+      financialAccountId: formStr(fd, "financialAccountId"),
+      amountCents: centsField(fd),
+      method: formStr(fd, "method") || "cheque",
+      documentNumber: formOpt(fd, "documentNumber"),
+      purposeDetail: formOpt(fd, "purposeDetail"),
+    });
+    back();
+    return { ok: true, message: "Law Foundation interest payment requested — a second licensee must approve it." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function approveLawFoundationAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    await approveLawFoundationDisbursement(db(), actor, formStr(fd, "requestId"));
+    back();
+    return { ok: true, message: "Law Foundation interest payment approved and posted — payable cleared by that amount." };
+  } catch (e) { return toActionState(e); }
+}
+
+export async function decideLawFoundationAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await getActor();
+    const status = formStr(fd, "status") as "rejected" | "cancelled";
+    await decideLawFoundationDisbursement(db(), actor, formStr(fd, "requestId"), status, formOpt(fd, "reason"));
+    back();
+    return { ok: true, message: status === "rejected" ? "Interest payment declined." : "Interest payment request cancelled." };
+  } catch (e) { return toActionState(e); }
 }
