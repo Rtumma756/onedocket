@@ -3,8 +3,11 @@
 **Date:** 2026-12-17 · **Branch:** `securcase-bylaw9-slice2` (from `securcase-bylaw9-slice1` @ 4efe66f)
 **Status:** Built + builder-tested. Preview only. **Slice 2 migration NOT applied to shared/production DB.**
 Independent QA verdict Dec 17, 2026 was **NO SHIP** (H1–H3, M1, M2, L1 — see fix round below);
-fix round built + builder-tested, **independent re-QA + user verdict still owed** before any
-migration approval. No production promotion, no shared-DB migration, free only.
+fix round built + builder-tested; independent re-QA @ `56d7b18` verdict **CONDITIONAL —
+SHIP Preview; migration approval conditional on R1** (H1–H3/M1/M2/L1 all re-verified fixed,
+111/111 probes). R1 fix built + builder-tested (below); **spot re-QA of the R1 guard + user
+verdict still owed** before any migration approval. No production promotion, no shared-DB
+migration, free only.
 User approved "Approve slice 2" Dec 17, 2026 after Slice 1 independent PASS.
 
 **Honesty / G1:** Trust accounting designed against LSO By-Law 9; high-level validation by Ana (Ontario lawyer), one more review round pending. Beta.
@@ -125,6 +128,31 @@ in the service layer (the control of record), each with a regression test reprod
   recommendation unchanged until independent re-QA passes: **do not apply the Slice 2
   migration to the shared DB yet.**
 
+## R1 fix — re-QA conditional item (Dec 17, 2026, late evening)
+
+Re-QA @ `56d7b18`: **R1 LOW/MEDIUM** — a manual general receipt relabelled counterparty
+`client` with a real `trustEntryId` posted a duplicate linked `fees_received` receipt
+(UI-reachable via the general form's original-correction select); a bogus id surfaced a raw
+Prisma FK 500. Fixed in `postGeneralEntry` (the service control of record):
+
+- `trustEntryId` is rejected on every manual general entry except
+  `inadvertent_correction_reversal` (mirror of the existing `approvedById` guard), with a
+  plain-words message: the linked general receipt is created automatically on approval.
+- Existence/org validated first, org-scoped: bogus, malformed (non-UUID) and cross-firm ids
+  all get the same plain `ValidationError` ("That trust entry is not in your firm") — on the
+  inadvertent door too, before the atomic pair runs. No raw Prisma error reaches the user.
+- Defence in depth: the manual create stores `trustEntryId: null`; only the automatic
+  approval receipt and the inadvertent pair carry a trust link.
+- Regression test `R1: manual general entry cannot fabricate a trust link…`: approved fees
+  take ($200, one automatic linked receipt) → manual duplicate with the real id blocked and
+  count stays 1; other-purpose manual link blocked; bogus UUID + malformed id blocked plain;
+  cross-org trust entry blocked plain (manual and inadvertent doors); legitimate inadvertent
+  reversal still posts the atomic linked pair ($50 general disbursement + $50 trust credit).
+- **Verification (builder, fresh scratch Postgres, synthetic only):** Slice 1 + Slice 2
+  suites **45/45** (20 + 25), `tsc --noEmit` clean. No shared-DB migration or mutation;
+  production untouched. Spot re-QA of this guard is the remaining condition before the
+  migration-approval ask (plan below unchanged).
+
 ## Migration (additive — NOT applied to shared DB; separate approval required)
 
 `prisma/migrations/20261217190000_bylaw9_slice2_cash_transfers_general/migration.sql`
@@ -188,12 +216,15 @@ in the service layer (the control of record), each with a regression test reprod
 
 ## Preview deployment (builder-verified Dec 17, 2026)
 
-- **Fix-round Preview (current):** https://onedocket-62ranev59-rtumma756.vercel.app
-  (deployment `dpl_HZk52BvrBCgsQ5hZiVhcqX9jc5nh`, `target: null`, `alias: []` — never the
+- **R1-fix Preview (current):** https://onedocket-hqj5pvdh9-rtumma756.vercel.app
+  (deployment `dpl_H9jWhpNSYLv2i6PxpNu3CaQWan6F`, `target: null`, `alias: []` — never the
   production alias; production untouched). Verified from the VM after READY: homepage 200;
   signed-out `/app/trust` 307 to sign-in; `/api/v1/trust/accounts` 401 signed out.
   (First checks during build returned the Vercel instant-preview placeholder; re-checked
-  after READY for the figures above.)
+  after READY for the figures above. One upload attempt died on a privsep transport reset;
+  the retry deployed cleanly — uploads are idempotent by sha.)
+- Superseded fix-round Preview: https://onedocket-62ranev59-rtumma756.vercel.app
+  (deployment `dpl_HZk52BvrBCgsQ5hZiVhcqX9jc5nh`, `target: null`, `alias: []`).
 - Superseded pre-fix Preview: https://onedocket-cbj8lk20g-rtumma756.vercel.app
   (deployment `dpl_8EFCHTe2PdW53qn2LcyQ8Feccdnk`, `target: null`, `alias: []`).
 - Verified from the VM: homepage 200; signed-out `/app/trust` 307 to sign-in;

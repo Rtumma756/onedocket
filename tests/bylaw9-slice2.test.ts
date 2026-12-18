@@ -993,6 +993,96 @@ describe.skipIf(!TEST_DB)("bylaw9 slice2 — cash/transfers/general (real Postgr
     expect(await db!.cashReceipt.count({ where: { ledgerEntryId: c1.id } })).toBe(1);
   });
 
+  it("R1: manual general entry cannot fabricate a trust link (real, bogus, cross-org); inadvertent reversal still works", async () => {
+    const { matterId } = await freshMatter("R1 Matter", "F-R1");
+    await postTrustReceipt(db!, accounting, chequeReceipt({ matterId, amountCents: 1000_00n }));
+    // Approved fees take creates the ONE automatic linked receipt.
+    const invoice = await db!.invoice.create({
+      data: {
+        matterId, clientId: (await db!.matter.findUniqueOrThrow({ where: { id: matterId } })).clientId,
+        number: `INV-${RUN}-R1`, status: "Sent", issuedAt: new Date("2026-12-01"),
+        items: { create: [{ description: "fees", amount: 200 }] },
+      },
+    });
+    const feeReq = await requestTrustDisbursement(db!, accounting, {
+      financialAccountId: acct1, matterId, amountCents: 200_00n,
+      payeeName: "Firm", payeeType: "firm_general", purposeCode: "fees",
+      invoiceId: invoice.id, generalAccountId: acctGeneral,
+    });
+    const feeEntry = await approveTrustDisbursement(db!, lawyer, feeReq.id);
+    expect(await db!.generalLedgerEntry.count({ where: { trustEntryId: feeEntry.id } })).toBe(1);
+    // QA repro: manual duplicate fees_received relabelled counterparty
+    // "client" carrying the real trust entry id.
+    await expect(postGeneralEntry(db!, accounting, {
+      financialAccountId: acctGeneral, direction: "receipt", amountCents: 200_00n, method: "eft",
+      counterpartyName: "Client", counterpartyType: "client", purposeCode: "fees_received",
+      trustEntryId: feeEntry.id,
+    })).rejects.toThrow(/manual general entry cannot be linked to a trust entry/);
+    expect(await db!.generalLedgerEntry.count({ where: { trustEntryId: feeEntry.id } })).toBe(1);
+    // Any other manual purpose/direction with a link is also blocked.
+    await expect(postGeneralEntry(db!, accounting, {
+      financialAccountId: acctGeneral, direction: "disbursement", amountCents: 5_00n, method: "eft",
+      counterpartyName: "Supplier", counterpartyType: "other", purposeCode: "operating_expense",
+      trustEntryId: feeEntry.id,
+    })).rejects.toThrow(/only applies to an inadvertent-correction reversal/);
+    // Bogus id (well-formed and malformed): plain validation, never
+    // a raw Prisma FK/UUID error.
+    for (const trustEntryId of [randomUUID(), "not-a-uuid"]) {
+      await expect(postGeneralEntry(db!, accounting, {
+        financialAccountId: acctGeneral, direction: "receipt", amountCents: 200_00n, method: "eft",
+        counterpartyName: "Client", counterpartyType: "client", purposeCode: "fees_received",
+        trustEntryId,
+      })).rejects.toThrow(/That trust entry is not in your firm/);
+    }
+    // Cross-org id: a real trust entry, but in another firm.
+    const otherTrust = await createFinancialAccount(db!, otherOwner, {
+      kind: "trust_mixed", institutionName: "Other Bank", accountDesignation: "Other Firm Trust Account",
+    });
+    const otherEntry = await db!.trustLedgerEntry.create({
+      data: {
+        organizationId: OTHER_ORG_ID, financialAccountId: otherTrust.id,
+        accountLevel: true, accountLevelReason: "R1 cross-org probe (synthetic)",
+        direction: "receipt", entryKind: "receipt", amountCents: 100_00n, method: "eft",
+        counterpartyName: "Other Client", counterpartyType: "client", purposeCode: "retainer",
+        valueDate: new Date(), attestationLegalFunds: true, postedById: otherOwner.userId,
+      },
+    });
+    await expect(postGeneralEntry(db!, accounting, {
+      financialAccountId: acctGeneral, direction: "receipt", amountCents: 200_00n, method: "eft",
+      counterpartyName: "Client", counterpartyType: "client", purposeCode: "fees_received",
+      trustEntryId: otherEntry.id,
+    })).rejects.toThrow(/That trust entry is not in your firm/);
+    // Bogus/cross-org ids on the inadvertent door: same plain message.
+    for (const trustEntryId of [randomUUID(), otherEntry.id]) {
+      await expect(postGeneralEntry(db!, owner, {
+        financialAccountId: acctGeneral, direction: "disbursement", amountCents: 10_00n, method: "eft",
+        counterpartyName: "Trust account", counterpartyType: "trust",
+        purposeCode: "inadvertent_correction_reversal", purposeDetail: "Actually client money",
+        trustEntryId, approvedById: lawyer.userId,
+      })).rejects.toThrow(/That trust entry is not in your firm/);
+    }
+    // The legitimate inadvertent path still posts the atomic pair.
+    const corrReq = await requestTrustDisbursement(db!, accounting, {
+      financialAccountId: acct1, matterId, amountCents: 50_00n,
+      payeeName: "Firm general account", payeeType: "firm_general",
+      purposeCode: "inadvertent_deposit_correction",
+      purposeDetail: "Firm money deposited to trust in error",
+      generalAccountId: acctGeneral,
+    });
+    const correction = await approveTrustDisbursement(db!, lawyer, corrReq.id);
+    const reversal = await postGeneralEntry(db!, owner, {
+      financialAccountId: acctGeneral, direction: "disbursement", amountCents: 50_00n, method: "eft",
+      counterpartyName: "Trust account", counterpartyType: "trust",
+      purposeCode: "inadvertent_correction_reversal", purposeDetail: "Actually client money",
+      trustEntryId: correction.id, approvedById: lawyer.userId,
+    });
+    expect(reversal.trustEntryId).toBe(correction.id);
+    const trustCredit = await db!.trustLedgerEntry.findFirstOrThrow({
+      where: { reversalOfId: correction.id, purposeCode: "inadvertent_correction_reversal" },
+    });
+    expect(trustCredit.amountCents).toBe(50_00n);
+  });
+
   it("posted Slice 2 records are DB-immutable", async () => {
     const cash = await db!.cashReceipt.findFirstOrThrow({ where: { organizationId: ORG_ID } });
     await expect(db!.$executeRaw`UPDATE cash_receipts SET "amountCents" = 1 WHERE id = ${cash.id}::uuid`)

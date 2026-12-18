@@ -435,6 +435,11 @@ export interface PostGeneralEntryInput {
   purposeDetail?: string;
   matterId?: string;
   invoiceId?: string;
+  /** R1: inadvertent_correction_reversal only — the original
+   *  inadvertent trust disbursement. Rejected on every other manual
+   *  general entry: linked general receipts are created automatically
+   *  when a trust-to-general disbursement is approved, so a manual
+   *  link would fabricate (or duplicate) that receipt. */
   trustEntryId?: string;
   /** H2/M1: inadvertent_correction_reversal only — second licensee
    *  with a trust-approve role, != poster, who approved returning
@@ -480,6 +485,11 @@ export async function postGeneralEntry(db: Db, actor: Actor, input: PostGeneralE
     // correction — a manual one would fabricate the linked receipt.
     throw new ValidationError("An inadvertent-correction receipt is created automatically when the trust correction is approved — it cannot be recorded manually. Record the trust disbursement (inadvertent deposit correction to the firm) instead.");
   }
+  // R1: a malformed id is bogus, plainly — never let it reach a
+  // UUID column query as a raw Prisma error.
+  if (input.trustEntryId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.trustEntryId)) {
+    throw new ValidationError("That trust entry is not in your firm.", { trustEntryId: "That trust entry is not in your firm." });
+  }
   const inadvertentReversal = input.purposeCode === "inadvertent_correction_reversal";
   if (inadvertentReversal) {
     if (input.direction !== "disbursement" || !toTrust) {
@@ -487,6 +497,16 @@ export async function postGeneralEntry(db: Db, actor: Actor, input: PostGeneralE
     }
     if (!input.trustEntryId) {
       throw new ValidationError("Blocked: name the original inadvertent trust disbursement this reverses. Firm money cannot go into trust unlinked — that would be firm float.");
+    }
+    // R1: existence/org validated up front in plain words — a bogus
+    // or cross-firm id must never reach the FK as a raw Prisma error.
+    // (The pair function re-validates purpose/counterparty/caps.)
+    const original = await db.trustLedgerEntry.findFirst({
+      where: { id: input.trustEntryId, organizationId: actor.organizationId },
+      select: { id: true },
+    });
+    if (!original) {
+      throw new ValidationError("That trust entry is not in your firm.", { trustEntryId: "Choose the original inadvertent correction in your firm." });
     }
     if (input.method === "cash" || input.method === "other") {
       throw new ValidationError("An inadvertent-correction reversal is paid by cheque or EFT to the trust account, not in cash.");
@@ -499,8 +519,29 @@ export async function postGeneralEntry(db: Db, actor: Actor, input: PostGeneralE
       db, actor, input.approvedById, "general.inadvertent_reversal.approve",
       "Returning firm money to trust",
     );
-  } else if (input.approvedById) {
-    throw new ValidationError("An approver only applies to an inadvertent-correction reversal.");
+  } else {
+    if (input.approvedById) {
+      throw new ValidationError("An approver only applies to an inadvertent-correction reversal.");
+    }
+    if (input.trustEntryId) {
+      // R1 (re-QA): a manual general entry relabelled counterparty
+      // "client" with a real trustEntryId fabricated a duplicate
+      // linked fees_received receipt; a bogus id surfaced a raw
+      // Prisma FK 500. Mirror the approvedById guard: the link is
+      // inadvertent-reversal-only. Existence/org is checked first so
+      // bogus and cross-firm ids get the same plain message.
+      const linked = await db.trustLedgerEntry.findFirst({
+        where: { id: input.trustEntryId, organizationId: actor.organizationId },
+        select: { id: true },
+      });
+      if (!linked) {
+        throw new ValidationError("That trust entry is not in your firm.", { trustEntryId: "That trust entry is not in your firm." });
+      }
+      throw new ValidationError(
+        "Blocked: a manual general entry cannot be linked to a trust entry. The linked general receipt is created automatically when a trust-to-general disbursement (fees, disbursement reimbursement or inadvertent correction) is approved — recording one manually would duplicate it. A trust entry link only applies to an inadvertent-correction reversal.",
+        { trustEntryId: "A linked trust entry only applies to an inadvertent-correction reversal." },
+      );
+    }
   }
   let clientId: string | null = null;
   if (input.matterId) {
@@ -559,7 +600,10 @@ export async function postGeneralEntry(db: Db, actor: Actor, input: PostGeneralE
         counterpartyName: input.counterpartyName.trim(), counterpartyType: input.counterpartyType,
         purposeCode: input.purposeCode, purposeDetail: input.purposeDetail?.trim() || null,
         clientId, matterId: input.matterId ?? null, invoiceId: input.invoiceId ?? null,
-        trustEntryId: input.trustEntryId ?? null,
+        // R1: manual entries are never trust-linked (guard above);
+        // only the automatic approval receipt and the inadvertent
+        // pair carry trustEntryId.
+        trustEntryId: null,
         valueDate: input.valueDate ?? new Date(),
         idempotencyKey: input.idempotencyKey ?? null, postedById: actor.userId,
       },
