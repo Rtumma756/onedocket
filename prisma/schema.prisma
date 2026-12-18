@@ -71,6 +71,11 @@ model Organization {
   trustQuarantineAcknowledgements TrustQuarantineAcknowledgement[]
   userLicenseProfiles  UserLicenseProfile[]
   orgTrustSettings     OrgTrustSettings?
+  cashReceipts         CashReceipt[]
+  trustTransfers       TrustTransfer[]
+  generalLedgerEntries GeneralLedgerEntry[]
+  referralFeeEntries   ReferralFeeEntry[]
+  trustAccountLevelRequests TrustAccountLevelRequest[]
 
   @@map("organizations")
 }
@@ -249,8 +254,15 @@ model Client {
   trustWithdrawalRequests TrustWithdrawalRequest[]
   trustReservations TrustReservation[]
 
+  cashReceipts CashReceipt[]
+  generalLedgerEntries GeneralLedgerEntry[]
+  referralFeeEntries ReferralFeeEntry[]
+  transfersFrom TrustTransfer[] @relation("TransferFromClient")
+  transfersTo TrustTransfer[] @relation("TransferToClient")
+
   @@index([organizationId])
   @@map("clients")
+
 }
 
 model Contact {
@@ -326,7 +338,14 @@ model Matter {
   trustReservations    TrustReservation[]
   clientSpecificTrustAccounts ClientSpecificTrustAccount[]
 
+  cashReceipts CashReceipt[]
+  generalLedgerEntries GeneralLedgerEntry[]
+  referralFeeEntries ReferralFeeEntry[]
+  transfersFrom TrustTransfer[] @relation("TransferFromMatter")
+  transfersTo TrustTransfer[] @relation("TransferToMatter")
+
   @@unique([organizationId, reference])
+
   @@index([organizationId])
   @@index([clientId])
   @@index([status])
@@ -852,6 +871,7 @@ model Invoice {
   portalPayments PortalPayment[]
   trustLedgerEntries TrustLedgerEntry[]
   trustWithdrawalRequests TrustWithdrawalRequest[]
+  generalLedgerEntries GeneralLedgerEntry[]
   // NOTE: no stored total. Total is derived from InvoiceItems.
 
   @@unique([matterId, number])
@@ -1583,6 +1603,10 @@ model FinancialAccount {
   withdrawalRequests  TrustWithdrawalRequest[]
   reservations        TrustReservation[]
   clientSpecificLinks ClientSpecificTrustAccount[]
+  generalLedgerEntries GeneralLedgerEntry[]
+  transfersFrom TrustTransfer[] @relation("TransferFromAccount")
+  transfersTo TrustTransfer[] @relation("TransferToAccount")
+  accountLevelRequests TrustAccountLevelRequest[]
 
   @@index([organizationId, kind, status])
   @@map("financial_accounts")
@@ -1651,6 +1675,9 @@ model TrustLedgerEntry {
   createdAt                DateTime           @default(now())
 
   lifecycleEvents TrustEntryLifecycleEvent[]
+  cashReceipt CashReceipt?
+  generalLedgerEntries GeneralLedgerEntry[]
+  disbursementMetaCashRefund TrustDisbursementMeta[] @relation("CashRefundOfEntry")
 
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, financialAccountId, valueDate])
@@ -1711,6 +1738,7 @@ model TrustWithdrawalRequest {
   updatedAt          DateTime         @updatedAt
 
   reservation TrustReservation?
+  disbursementMeta TrustDisbursementMeta?
 
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, status])
@@ -1732,6 +1760,7 @@ model TrustReservation {
   sourceType          String                  @default("withdrawal_request")
   withdrawalRequestId String?                 @unique @db.Uuid
   withdrawalRequest   TrustWithdrawalRequest? @relation(fields: [withdrawalRequestId], references: [id], onDelete: Restrict)
+  trustTransfer TrustTransfer?
   status              String                  @default("active") // active | consumed | released | expired
   expiresAt           DateTime
   releasedReason      String?
@@ -1813,4 +1842,201 @@ model OrgTrustSettings {
   updatedAt          DateTime     @updatedAt
 
   @@map("org_trust_settings")
+}
+
+// ---------- By-Law 9 Slice 2 (2026-12-17, Preview only) ----------
+// Hard blocks + cash book + transfers + general/fees + referral
+// journal (#4-6,#10,#11,#14). Additive new tables ONLY: no new
+// scalar columns on existing tables, so code feature-detects these
+// tables (slice2Available) and Slice 1 keeps working on a database
+// where the Slice 2 migration has not been applied. Balances stay
+// derived; posted financial rows are append-only (DB triggers).
+// Beta: trust accounting designed against LSO By-Law 9; high-level
+// validation by Ana (Ontario lawyer), one more review round pending.
+
+model CashReceipt {
+  id                             String           @id @default(uuid()) @db.Uuid
+  organizationId                 String           @db.Uuid
+  organization                   Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  ledgerEntryId                  String           @unique @db.Uuid
+  ledgerEntry                    TrustLedgerEntry @relation(fields: [ledgerEntryId], references: [id], onDelete: Restrict)
+  date                           DateTime         @db.Date
+  payerName                      String
+  amountCents                    BigInt // > 0 (DB check)
+  clientId                       String           @db.Uuid
+  client                         Client           @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  matterId                       String           @db.Uuid
+  matter                         Matter           @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  fileNumber                     String? // snapshot of matter.fileNumber; cap group = client + fileNumber
+  // Typed signature attestations stored as evidence (not a qualified
+  // e-signature). Recipient signature always required (s.19);
+  // payer signature required unless unobtainable despite reasonable
+  // efforts, attested with a reason (s.19(2)).
+  payerSignatureAttestation      String?
+  payerSignatureUnobtainableReason String?
+  recipientSignatureAttestation  String
+  recipientUserId                String           @db.Uuid
+  duplicateIssuedAt              DateTime // duplicate receipt issued to payer (s.19)
+  exceptionCode                  String? // public_body_or_regulated_fi | peace_officer_crown_agent | fine_penalty_bail | fees_disbursements_expenses (s.6)
+  exceptionEvidenceNote          String?
+  exceptionApprovedById          String?          @db.Uuid
+  retentionClass                 String           @default("TRUST_6Y")
+  createdAt                      DateTime         @default(now())
+
+  @@index([organizationId, clientId, fileNumber])
+  @@index([organizationId, matterId])
+  @@map("cash_receipts")
+}
+
+model TrustTransfer {
+  id                  String            @id @default(uuid()) @db.Uuid
+  organizationId      String            @db.Uuid
+  organization        Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  fromFinancialAccountId String         @db.Uuid
+  fromFinancialAccount FinancialAccount @relation("TransferFromAccount", fields: [fromFinancialAccountId], references: [id], onDelete: Restrict)
+  toFinancialAccountId   String         @db.Uuid
+  toFinancialAccount     FinancialAccount @relation("TransferToAccount", fields: [toFinancialAccountId], references: [id], onDelete: Restrict)
+  fromClientId        String            @db.Uuid
+  fromClient          Client            @relation("TransferFromClient", fields: [fromClientId], references: [id], onDelete: Restrict)
+  fromMatterId        String            @db.Uuid
+  fromMatter          Matter            @relation("TransferFromMatter", fields: [fromMatterId], references: [id], onDelete: Restrict)
+  toClientId          String            @db.Uuid
+  toClient            Client            @relation("TransferToClient", fields: [toClientId], references: [id], onDelete: Restrict)
+  toMatterId          String            @db.Uuid
+  toMatter            Matter            @relation("TransferToMatter", fields: [toMatterId], references: [id], onDelete: Restrict)
+  amountCents         BigInt
+  purpose             String // required, every transfer journal row (#4)
+  status              String            @default("pending") // pending | approved | rejected | cancelled | expired
+  requestedById       String            @db.Uuid
+  approvedById        String?           @db.Uuid
+  decidedById         String?           @db.Uuid
+  decidedAt           DateTime?
+  decisionReason      String?
+  transferGroupId     String            @unique @db.Uuid // shared by paired transfer_out/in entries
+  outEntryId          String?           @db.Uuid
+  inEntryId           String?           @db.Uuid
+  reservationId       String?           @unique @db.Uuid
+  reservation         TrustReservation? @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  idempotencyKey      String?
+  expiresAt           DateTime
+  retentionClass      String            @default("TRUST_6Y")
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, status])
+  @@map("trust_transfers")
+}
+
+model GeneralLedgerEntry {
+  id                 String              @id @default(uuid()) @db.Uuid
+  organizationId     String              @db.Uuid
+  organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  financialAccountId String              @db.Uuid // kind=general only (service-enforced)
+  financialAccount   FinancialAccount    @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  direction          String // receipt | disbursement
+  entryKind          String              @default("receipt") // receipt | disbursement | reversal
+  amountCents        BigInt
+  method             String // cheque | eft | cash | other (card disabled; card fees are general-only entries)
+  documentNumber     String?
+  counterpartyName   String
+  counterpartyType   String // client | third_party | licensee | firm_general | bank | law_foundation | trust | other
+  purposeCode        String
+  purposeDetail      String?
+  clientId           String?             @db.Uuid
+  client             Client?             @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  matterId           String?             @db.Uuid
+  matter             Matter?             @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  invoiceId          String?             @db.Uuid
+  invoice            Invoice?            @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  trustEntryId       String?             @db.Uuid // linked trust disbursement (trust -> general) or correction original
+  trustEntry         TrustLedgerEntry?   @relation(fields: [trustEntryId], references: [id], onDelete: Restrict)
+  reversalOfId       String?             @db.Uuid
+  reversalOf         GeneralLedgerEntry? @relation("GeneralEntryReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversals          GeneralLedgerEntry[] @relation("GeneralEntryReversal")
+  valueDate          DateTime            @db.Date
+  idempotencyKey     String?
+  postedById         String?             @db.Uuid
+  authorizedById     String?             @db.Uuid
+  retentionClass     String              @default("TRUST_6Y")
+  createdAt          DateTime            @default(now())
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, financialAccountId, valueDate])
+  @@index([organizationId, direction, valueDate])
+  @@map("general_ledger_entries")
+}
+
+model ReferralFeeEntry {
+  id                     String       @id @default(uuid()) @db.Uuid
+  organizationId         String       @db.Uuid
+  organization           Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  date                   DateTime     @db.Date
+  direction              String // paid | received
+  fromLicenseeName       String
+  toLicenseeName         String
+  clientId               String       @db.Uuid
+  client                 Client       @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  matterId               String       @db.Uuid
+  matter                 Matter       @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  amountCents            BigInt
+  disclosureEvidenceNote String // client disclosure evidence (s.19.1 journal)
+  idempotencyKey         String?
+  createdById            String       @db.Uuid
+  retentionClass         String       @default("TRUST_6Y")
+  createdAt              DateTime     @default(now())
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, date])
+  @@map("referral_fee_entries")
+}
+
+// Slice 2 side-record for a trust withdrawal request: keeps new
+// columns off the Slice 1 table (expand-contract). Carries the
+// trust -> general destination and the cash fees-exception refund
+// linkage, both decided at request time and re-checked at approval.
+model TrustDisbursementMeta {
+  id                    String                 @id @default(uuid()) @db.Uuid
+  organizationId        String                 @db.Uuid
+  withdrawalRequestId   String                 @unique @db.Uuid
+  withdrawalRequest     TrustWithdrawalRequest @relation(fields: [withdrawalRequestId], references: [id], onDelete: Restrict)
+  generalAccountId      String?                @db.Uuid // trust -> general destination (fees/reimbursement/correction)
+  cashRefundOfEntryId   String?                @db.Uuid // original cash receipt entry (fees-exception cash refund only)
+  cashRefundOfEntry     TrustLedgerEntry?      @relation("CashRefundOfEntry", fields: [cashRefundOfEntryId], references: [id], onDelete: Restrict)
+  createdAt             DateTime               @default(now())
+
+  @@index([organizationId])
+  @@map("trust_disbursement_meta")
+}
+
+// Account-level disbursement request (mixed-trust interest payable
+// to the Law Foundation of Ontario). Dual control like a client
+// disbursement; no client/matter exists for this money.
+model TrustAccountLevelRequest {
+  id                 String           @id @default(uuid()) @db.Uuid
+  organizationId     String           @db.Uuid
+  organization       Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  financialAccountId String           @db.Uuid
+  financialAccount   FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  kind               String           @default("law_foundation_interest")
+  amountCents        BigInt
+  method             String           @default("cheque")
+  documentNumber     String?
+  payeeName          String           @default("Law Foundation of Ontario")
+  purposeDetail      String?
+  status             String           @default("pending") // pending | approved | rejected | cancelled | expired
+  requestedById      String           @db.Uuid
+  decidedById        String?          @db.Uuid
+  decidedAt          DateTime?
+  decisionReason     String?
+  postedEntryId      String?          @db.Uuid
+  idempotencyKey     String?
+  expiresAt          DateTime
+  retentionClass     String           @default("TRUST_10Y")
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, status])
+  @@map("trust_account_level_requests")
 }

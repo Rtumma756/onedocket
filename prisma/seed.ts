@@ -60,6 +60,20 @@ async function main(): Promise<void> {
     const ledgerReady = ledgerRows[0]?.ok === true;
     if (ledgerReady) {
       await tx.$executeRaw`SELECT set_config('app.allow_trust_purge', 'on', true)`;
+      // Slice 2 books (guarded: absent until that migration applies).
+      const slice2Rows = await tx.$queryRaw<{ ok: boolean }[]>`
+        SELECT to_regclass('public.cash_receipts') IS NOT NULL AS ok`;
+      if (slice2Rows[0]?.ok === true) {
+        await tx.trustDisbursementMeta.deleteMany({ where: { organizationId: SEED_ORG.id } });
+        await tx.cashReceipt.deleteMany({ where: { organizationId: SEED_ORG.id } });
+        await tx.referralFeeEntry.deleteMany({ where: { organizationId: SEED_ORG.id } });
+        await tx.generalLedgerEntry.deleteMany({
+          where: { organizationId: SEED_ORG.id, reversalOfId: { not: null } },
+        });
+        await tx.generalLedgerEntry.deleteMany({ where: { organizationId: SEED_ORG.id } });
+        await tx.trustTransfer.deleteMany({ where: { organizationId: SEED_ORG.id } });
+        await tx.trustAccountLevelRequest.deleteMany({ where: { organizationId: SEED_ORG.id } });
+      }
       await tx.trustEntryLifecycleEvent.deleteMany({ where: { organizationId: SEED_ORG.id } });
       await tx.trustReservation.deleteMany({ where: { organizationId: SEED_ORG.id } });
       await tx.trustWithdrawalRequest.deleteMany({ where: { organizationId: SEED_ORG.id } });
