@@ -13,6 +13,7 @@ import {PageHeader,  Button, Card, EmptyState, Pill, StatCard } from "@/componen
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { visibleMattersWhere } from "@/lib/access";
+import { trustRowsForMatters } from "@/lib/services/trust-ledger";
 import { reconcileTimeForMatter } from "@/lib/services/billing";
 import { utcToWallDate } from "@/lib/timezone";
 import { deleteTimeEntryAction, reviewTimeEntryAction } from "./actions";
@@ -49,7 +50,7 @@ async function TimeBillingPageContent({ searchParams }: { searchParams: Promise<
     // though this page only ever shows visible matters. Scope them the
     // same way; totals.trust is not rendered here, so nothing visible
     // changes — the query simply stops pulling other matters' rows.
-    db.trustTransaction.findMany({ where: { matter: where } }),
+    trustRowsForMatters(db, ctx.user.organizationId, matters.map((m) => m.id)),
     db.expenseEntry.findMany({
       where: { matter: where, ...(matterFilter ? { matterId: matterFilter } : {}) },
       include: { matter: { select: { reference: true } } },
@@ -65,7 +66,7 @@ async function TimeBillingPageContent({ searchParams }: { searchParams: Promise<
     })),
     invoices.map((i) => ({ matterId: i.matterId, total: i.items.reduce((a, it) => a + it.amount, 0), status: i.status })),
     payments.map((p) => ({ amount: p.amount })),
-    trustTx.map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
+    trustTx,
   );
   // WIP uses the engine's unbilled definition (isUnbilledWork) — the same
   // set the invoice generator lists — so WIP, Home and matter detail agree.

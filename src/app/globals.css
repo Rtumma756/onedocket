@@ -250,3 +250,14 @@
     animation: none;
   }
 }
+
+/* By-Law 9 Slice 1: print journals/client ledger cleanly.
+   CSV export + print stylesheet now; PDF package is Slice 4. */
+@media print {
+  nav, aside, header, footer, button, form { display: none !important; }
+  .trust-print table { font-size: 11px; }
+  .trust-print table.od-responsive thead { display: table-header-group; }
+  .trust-print table.od-responsive tr { display: table-row; border: 0; margin: 0; padding: 0; }
+  .trust-print table.od-responsive td { display: table-cell; }
+  .trust-print table.od-responsive td::before { content: none; }
+}

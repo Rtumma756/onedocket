@@ -40,8 +40,9 @@ function listFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     const rel = path.relative(ROOT, full);
+    if (EXCLUDE_DIRS.has(entry.name) || entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
-      if (!EXCLUDE_DIRS.has(entry.name)) listFiles(full, out);
+      listFiles(full, out);
     } else if (!EXCLUDE_FILES.has(rel) && !EXCLUDE_FILES.has(entry.name)) {
       out.push(rel);
     }

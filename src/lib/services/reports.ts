@@ -11,6 +11,7 @@ import {
   type FirmTotals,
 } from "../engines/finance";
 import { requireOrgPermission, visibleMattersWhere, type Actor, type Db } from "../access";
+import { trustRowsForMatters } from "./trust-ledger";
 
 export interface ArAgeingBucket {
   label: string;
@@ -77,7 +78,7 @@ export async function loadReports(db: Db, actor: Actor): Promise<ReportsData> {
       orderBy: { createdAt: "desc" },
     }),
     db.payment.findMany({ where: { invoice: { matterId: { in: visibleIds } } } }),
-    db.trustTransaction.findMany({ where: { matterId: { in: visibleIds } } }),
+    trustRowsForMatters(db, actor.organizationId, visibleIds),
     db.user.findMany({ where: { organizationId: actor.organizationId }, select: { id: true, name: true } }),
   ]);
   const userById = new Map(users.map((u) => [u.id, u.name]));
@@ -102,7 +103,7 @@ export async function loadReports(db: Db, actor: Actor): Promise<ReportsData> {
     entryLikes,
     invoiceLikes,
     payments.map((p) => ({ amount: p.amount })),
-    trustTx.map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
+    trustTx,
   );
 
   // Time by category — the same summarizeFinance the matter page uses.
@@ -157,7 +158,7 @@ export async function loadReports(db: Db, actor: Actor): Promise<ReportsData> {
       { id: m.id, budget: m.budget, feeArrangement: m.feeArrangement },
       entryLikes,
       invoiceLikes,
-      trustTx.map((t) => ({ matterId: t.matterId ?? "", type: t.type, amount: t.amount })),
+      trustTx,
     );
     return {
       matterId: m.id,

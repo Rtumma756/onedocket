@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { writeAuditEvent } from "../audit";
 import { ValidationError, type Actor, type Db } from "../access";
 import { requireFirmOwner } from "./holds";
+import { ledgerAvailable } from "./trust-ledger";
 import {
   BACKUP_HONESTY_LABEL, collectFirmExport, sha256Hex, verifyExportPackage,
 } from "./export";
@@ -291,6 +292,76 @@ export async function restoreDrillFromPackage(
         },
       });
       trustTxMap.set(reqStr(t.id, "trust tx id"), created.id);
+    }
+    // By-Law 9 Slice 1: mirror restored legacy rows into the ledger
+    // (flagged legacyIncomplete) so restored balances derive in cents.
+    // Exported ledger entries, when present, are the richer record;
+    // mirroring legacy rows keeps older packages restorable too.
+    if (await ledgerAvailable(db)) {
+      const exportedEntries = parseRows(files, "trust_ledger_entries.json");
+      const financialByLegacy = new Map<string, string>();
+      for (const [legacyId, newId] of trustAccountMap) {
+        const fa = await db.financialAccount.create({
+          data: {
+            organizationId: org.id, kind: "trust_mixed",
+            institutionName: "Legacy — institution not captured (attestation required)",
+            accountDesignation: "Trust (restored — attestation required)",
+            interestDirection: "law_foundation", legacyTrustAccountId: newId,
+          },
+        });
+        financialByLegacy.set(legacyId, fa.id);
+      }
+      if (exportedEntries.length) {
+        for (const e of exportedEntries) {
+          const matterId = mapMatter(e.matterId);
+          const clientId = str(e.clientId) ? clientMap.get(str(e.clientId)!) ?? null : null;
+          const accountLevel = e.accountLevel === true;
+          if (!accountLevel && (!matterId || !clientId)) continue;
+          const faId = [...financialByLegacy.values()][0];
+          if (!faId) continue;
+          await db.trustLedgerEntry.create({
+            data: {
+              organizationId: org.id, financialAccountId: faId,
+              clientId, matterId, accountLevel,
+              accountLevelReason: str(e.accountLevelReason),
+              direction: reqStr(e.direction, "ledger direction"),
+              entryKind: reqStr(e.entryKind, "ledger kind"),
+              amountCents: BigInt(str(e.amountCents) ?? "0"),
+              method: str(e.method) ?? "legacy_unknown",
+              documentNumber: str(e.documentNumber),
+              counterpartyName: str(e.counterpartyName) ?? "Legacy — not captured",
+              counterpartyType: str(e.counterpartyType) ?? "other",
+              purposeCode: str(e.purposeCode) ?? "legacy_unknown",
+              purposeDetail: str(e.purposeDetail),
+              receivedAt: date(e.receivedAt), valueDate: date(e.valueDate) ?? startedAt,
+              legacyIncomplete: e.legacyIncomplete === true,
+              attestationLegalFunds: e.attestationLegalFunds === true,
+              postedById: mapUser(e.postedById),
+            },
+          });
+        }
+      } else {
+        for (const t of trustTxs) {
+          const matterId = mapMatter(t.matterId);
+          const clientId = str(t.clientId) ? clientMap.get(str(t.clientId)!) ?? null : null;
+          const faId = financialByLegacy.get(reqStr(t.trustAccountId, "trust tx account"));
+          if (!matterId || !clientId || !faId) continue;
+          const receipt = t.type === "Received" || t.type === "Replenished";
+          await db.trustLedgerEntry.create({
+            data: {
+              organizationId: org.id, financialAccountId: faId, clientId, matterId,
+              direction: receipt ? "receipt" : "disbursement",
+              entryKind: receipt ? "receipt" : "disbursement",
+              amountCents: BigInt(Math.round(num(t.amount) ?? 0)) * 100n,
+              method: "legacy_unknown", counterpartyName: "Legacy — not captured",
+              counterpartyType: "other", purposeCode: "legacy_unknown",
+              purposeDetail: str(t.note), receivedAt: receipt ? date(t.at) : null,
+              valueDate: date(t.at) ?? startedAt, legacyIncomplete: true,
+              postedById: mapUser(t.createdById),
+            },
+          });
+        }
+      }
     }
     for (const r of retainers) {
       const matterId = mapMatter(r.matterId);

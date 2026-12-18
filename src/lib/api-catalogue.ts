@@ -6,6 +6,7 @@ export const API_SCOPES = [
   "clients:read",
   "documents:read",
   "webhooks:manage",
+  "trust:read",
 ] as const;
 export type ApiScope = (typeof API_SCOPES)[number];
 

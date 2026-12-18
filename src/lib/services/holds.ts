@@ -11,6 +11,7 @@ import { ValidationError, type Actor, type Db } from "../access";
 import { PermissionDeniedError } from "../permissions";
 
 import { RETENTION_ENTITY_TYPES, RETENTION_REPORT_ONLY_LABEL } from "../screening-labels";
+import { getOrgTrustSettings, ledgerAvailable, retentionDueDate } from "./trust-ledger";
 export { RETENTION_ENTITY_TYPES, RETENTION_REPORT_ONLY_LABEL } from "../screening-labels";
 
 export function requireFirmOwner(actor: Actor, what = "do that"): void {
@@ -405,6 +406,33 @@ export async function retentionSweep(db: Db, actor: Actor, now = new Date()): Pr
       for (const c of comms.slice(0, SWEEP_CAP)) {
         const held = holds.find((h) => holdMatches(h, { matterId: c.matterId, clientId: c.matter.clientId }));
         push({ entityType: "Communication", entityId: c.id, label: `${c.channel} communication`, ageDays: ageDays(c.createdAt), policyName: policy.name, policyAction: policy.action, heldBy: held?.name ?? null });
+      }
+    } else if (policy.entityType === "TrustLedgerEntry") {
+      // By-Law 9: fiscal-year anchored retention (trust-local anchor
+      // fallback). A ledger entry is a disposition candidate only
+      // after its retention due date; holds block as usual. The
+      // ledger itself is append-only — this report never deletes.
+      if (await ledgerAvailable(db)) {
+        const settings = await getOrgTrustSettings(db, actor.organizationId);
+        const entries = await db.trustLedgerEntry.findMany({
+          where: { organizationId: actor.organizationId },
+          select: { id: true, direction: true, amountCents: true, matterId: true, clientId: true, valueDate: true, retentionClass: true },
+          take: SWEEP_CAP + 1, orderBy: { valueDate: "asc" },
+        });
+        if (entries.length > SWEEP_CAP) truncated = true;
+        for (const e of entries.slice(0, SWEEP_CAP)) {
+          const due = retentionDueDate(e.valueDate, e.retentionClass, {
+            month: settings.fiscalYearEndMonth, day: settings.fiscalYearEndDay,
+          });
+          if (due > now) continue;
+          const held = holds.find((h) => holdMatches(h, { matterId: e.matterId, clientId: e.clientId }));
+          push({
+            entityType: "TrustLedgerEntry", entityId: e.id,
+            label: `${e.direction} ${e.amountCents.toString()} cents trust ledger entry (retention due ${due.toISOString().slice(0, 10)})`,
+            ageDays: ageDays(e.valueDate), policyName: policy.name,
+            policyAction: policy.action, heldBy: held?.name ?? null,
+          });
+        }
       }
     } else if (policy.entityType === "TrustTransaction") {
       const txs = await db.trustTransaction.findMany({
