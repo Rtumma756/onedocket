@@ -72,11 +72,11 @@ export default async function AppShell({ children }: { children: React.ReactNode
   const nav = (isClient ? CLIENT_NAV : FIRM_NAV).filter((item) => hasPermission(user.roles, item.resource, item.action));
 
   return (
-    <div className="flex min-h-screen bg-[#f6f7f9]">
+    <div className="sc-ambient flex min-h-screen">
       {/* Left nav — desktop (≥840px). Collapsible via the menu button in the top bar. */}
       <nav
         aria-label={isClient ? "Client navigation" : "Firm navigation"}
-        className="hidden w-[232px] shrink-0 flex-col gap-0.5 border-r border-[#d9dee6] bg-white px-3 py-4 min-[840px]:flex"
+        className="sc-glass sticky top-0 hidden h-screen w-[240px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-[#d9dee6]/70 px-3 py-4 min-[840px]:flex"
       >
         <div className="flex items-center gap-2 px-2 pb-3.5">
           <SecurCaseLogo href="/app" />
@@ -92,7 +92,7 @@ export default async function AppShell({ children }: { children: React.ReactNode
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top bar */}
-        <header className="flex items-center gap-3 border-b border-[#d9dee6] bg-white px-4 py-3 sm:px-6">
+        <header className="sc-glass sticky top-0 z-40 flex items-center gap-3 border-b border-[#d9dee6]/70 px-4 py-3 shadow-[0_8px_30px_-20px_rgba(27,42,74,0.35)] sm:px-6">
           <span className="min-[840px]:hidden">
             <SecurCaseLogo href="/app" />
           </span>
@@ -129,14 +129,14 @@ export default async function AppShell({ children }: { children: React.ReactNode
         </header>
 
         <main className="fade-in min-w-0 flex-1 px-4 py-6 pb-24 sm:px-6 min-[840px]:pb-6">
-          <div className="mx-auto w-full max-w-[1200px]">{children}</div>
+          <div className="mx-auto w-full max-w-[1280px]">{children}</div>
         </main>
       </div>
 
       {/* Bottom nav — mobile (<840px): frequent areas only. */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-40 flex justify-around border-t border-[#d9dee6] bg-white px-1 py-1.5 pb-[calc(6px+env(safe-area-inset-bottom))] min-[840px]:hidden"
+        className="sc-glass fixed inset-x-0 bottom-0 z-40 flex justify-around border-t border-[#d9dee6]/70 px-1 py-1.5 pb-[calc(6px+env(safe-area-inset-bottom))] shadow-[0_-10px_30px_-18px_rgba(27,42,74,0.35)] min-[840px]:hidden"
       >
         <AppNav items={nav} orientation="bottom" />
       </nav>

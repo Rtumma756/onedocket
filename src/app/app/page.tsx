@@ -13,6 +13,24 @@ import { fmtMoneyWhole, plural } from "@/lib/utils";
 import { TRUST_VALIDATION_NOTE } from "@/lib/services/trust";
 import {PageHeader,  Button, Callout, Card, EmptyState, Pill, StatCard } from "@/components/ui/primitives";
 
+// KPI icon tiles (QA D2): one consistent inline-SVG set — same 24px
+// viewBox, stroke width and round caps as the landing trust-bar icons —
+// instead of unicode glyphs, which render inconsistently per platform.
+// Decorative only (aria-hidden via the StatCard tile); figures unchanged.
+function KpiIcon({ d }: { d: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d={d} />
+    </svg>
+  );
+}
+const KPI_ICONS = {
+  matters: "M4 8a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8Z",
+  workValue: "M12 3v18M16.2 6.4c-.9-1-2.4-1.6-4.2-1.6-2.3 0-4.2 1.2-4.2 3 0 4.2 8.4 2.4 8.4 6.2 0 1.8-1.9 3-4.2 3-1.9 0-3.5-.7-4.4-1.9",
+  trust: "M12 4v15M7 21h10M12 7H5m7 0h7M5 7 2.8 13a3.4 3.4 0 0 0 4.4 0L5 7Zm14 0-2.2 6a3.4 3.4 0 0 0 4.4 0L19 7Z",
+  utilisation: "M4 20V4m0 16h16M7 15l4-4 3 3 5-6m-4 0h4v4",
+};
+
 export const dynamic = "force-dynamic";
 
 export default async function AppHome() {
@@ -82,16 +100,19 @@ export default async function AppHome() {
         <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
             figure={String(proof.matterCount)}
+            icon={<KpiIcon d={KPI_ICONS.matters} />}
             caption="Open matters you can see"
             action={<Link href="/app/matters">See matters →</Link>}
           />
           <StatCard
             figure={fmtMoneyWhole(proof.totalWorkValue)}
+            icon={<KpiIcon d={KPI_ICONS.workValue} />}
             caption={`Total work value on your matters · billed ${fmtMoneyWhole(proof.billed)} + unbilled ${fmtMoneyWhole(proof.unbilled)}`}
             action={<Link href="/app/time-billing">Time & billing →</Link>}
           />
           <StatCard
             figure={fmtMoneyWhole(proof.trust.balance)}
+            icon={<KpiIcon d={KPI_ICONS.trust} />}
             caption="Trust balance on your matters — separate, never fees"
             // Finding #5: do not link a user to a page they would be
             // denied on — the Trust link is gated on trust.read.
@@ -99,6 +120,7 @@ export default async function AppHome() {
           />
           <StatCard
             figure={`${proof.utilization}%`}
+            icon={<KpiIcon d={KPI_ICONS.utilisation} />}
             caption="Billable utilisation on your matters"
             // Finding #5: same gate for Reports (reports.read).
             action={hasPermission(user.roles, "reports", "read") ? <Link href="/app/reports">Reports →</Link> : undefined}

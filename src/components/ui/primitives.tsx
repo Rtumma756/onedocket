@@ -21,7 +21,7 @@ export function Button({
   return (
     <button
       className={cn(
-        "inline-flex h-10 min-h-[44px] items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold transition-colors",
+        "inline-flex h-10 min-h-[44px] items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold shadow-[0_6px_18px_-8px_rgba(29,78,216,0.55)] transition-[background-color,transform,box-shadow] duration-200 hover:-translate-y-px motion-reduce:transform-none motion-reduce:transition-none",
         "disabled:cursor-not-allowed disabled:opacity-50",
         "max-[599px]:min-h-[48px]",
         variant === "primary" && "bg-[#1d4ed8] text-white hover:bg-[#1e40af]",
@@ -39,8 +39,8 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
   return (
     <input
       className={cn(
-        "h-10 w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px] text-[#1a2233]",
-        "placeholder:text-[#8a94a6] focus:border-[#1d4ed8] focus:outline-none",
+        "h-10 w-full rounded-[12px] border border-[#d9dee6] bg-white px-3 text-[15px] text-[#1a2233] shadow-[inset_0_1px_2px_rgba(16,24,40,0.04)] transition-[border-color,box-shadow] duration-200",
+        "placeholder:text-[#8a94a6] focus:border-[#1d4ed8] focus:outline-none focus:ring-4 focus:ring-[#1d4ed8]/15",
         "disabled:bg-[#f2f4f7] disabled:text-[#8a94a6]",
         className,
       )}
@@ -53,8 +53,8 @@ export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTex
   return (
     <textarea
       className={cn(
-        "w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 py-2 text-[15px] text-[#1a2233]",
-        "placeholder:text-[#8a94a6] focus:border-[#1d4ed8] focus:outline-none",
+        "w-full rounded-[12px] border border-[#d9dee6] bg-white px-3 py-2 text-[15px] text-[#1a2233] shadow-[inset_0_1px_2px_rgba(16,24,40,0.04)] transition-[border-color,box-shadow] duration-200",
+        "placeholder:text-[#8a94a6] focus:border-[#1d4ed8] focus:outline-none focus:ring-4 focus:ring-[#1d4ed8]/15",
         className,
       )}
       {...props}
@@ -93,7 +93,7 @@ export function Field({
 
 export function Card({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <div className={cn("rounded-[12px] border border-[#d9dee6] bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,.06),0_1px_3px_rgba(16,24,40,.08)] sm:p-6", className)}>
+    <div className={cn("sc-soft rounded-[20px] border border-[#d9dee6]/80 bg-white p-4 sm:p-6", className)}>
       {children}
     </div>
   );
@@ -103,14 +103,25 @@ export function StatCard({
   figure,
   caption,
   action,
+  icon,
 }: {
   figure: string;
   caption: string;
   action?: ReactNode;
+  // Optional decorative icon in a soft tint tile (Premium Batch 1).
+  // Callers pass a consistent inline SVG (QA D2) — not unicode glyphs,
+  // whose rendering varies by platform/font.
+  // Presentation only — figure/caption/action are unchanged.
+  icon?: ReactNode;
 }) {
   return (
     <Card>
-      <div className="text-[28px] font-bold leading-[1.1] text-[#1a2233]">{figure}</div>
+      {icon && (
+        <span aria-hidden="true" className="mb-3 flex h-10 w-10 items-center justify-center rounded-[12px] bg-[#eef4ff] text-[#1d4ed8]">
+          {icon}
+        </span>
+      )}
+      <div className="text-[30px] font-bold leading-[1.1] tracking-tight text-[#1a2233]">{figure}</div>
       <div className="mt-1 text-[13px] text-[#5b6577]">{caption}</div>
       {action && <div className="mt-2 text-[15px]">{action}</div>}
     </Card>
@@ -138,7 +149,7 @@ export function Pill({ tone, children }: { tone: PillTone; children: ReactNode }
 }
 
 export function EmptyState({ title, body, action }: { title: string; body: string; action?: ReactNode }) {  return (
-    <div className="rounded-[8px] border border-dashed border-[#d9dee6] bg-white px-6 py-8 text-center">
+    <div className="sc-soft rounded-[20px] border border-dashed border-[#c3cad6] bg-white/80 px-6 py-10 text-center">
       <h3 className="text-[15px] font-semibold">{title}</h3>
       <p className="mx-auto mt-1 max-w-md text-[13px] text-[#5b6577]">{body}</p>
       {action && <div className="mt-4">{action}</div>}
@@ -156,7 +167,7 @@ export function Callout({
   return (
     <div
       className={cn(
-        "rounded-[8px] border px-4 py-3 text-[15px]",
+        "sc-soft rounded-[16px] border px-4 py-3.5 text-[15px]",
         tone === "info" && "border-[#d9dee6] bg-[#eef1f6] text-[#1a2233]",
         tone === "amber" && "border-[#f0dfae] bg-[#fdf3d7] text-[#8a5a00]",
         tone === "green" && "border-[#a7d8b5] bg-[#e6f4ec] text-[#177245]",
@@ -188,7 +199,7 @@ export function PageHeader({
         {eyebrow && (
           <p className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#1d4ed8]">{eyebrow}</p>
         )}
-        <h1 className="mt-1">{title}</h1>
+        <h1 className="mt-1 text-[26px] tracking-tight sm:text-[30px]">{title}</h1>
         {subtitle && <p className="mt-1 max-w-[640px] text-[15px] text-[#5b6577]">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-3">{actions}</div>}

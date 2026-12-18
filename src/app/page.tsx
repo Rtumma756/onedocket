@@ -103,7 +103,7 @@ const MOCK_MATTERS = [
 function DashboardMockup() {
   return (
     <>
-      <div className="overflow-hidden rounded-t-[16px] border border-[#1b2a4a] bg-[#1b2a4a] p-2 pb-0 shadow-[0_16px_40px_rgba(16,24,40,0.18)]">
+      <div className="overflow-hidden rounded-t-[16px] border border-[#1b2a4a] bg-[#1b2a4a] p-2 pb-0 shadow-[0_30px_70px_-24px_rgba(27,42,74,0.45)]">
         <div className="flex overflow-hidden rounded-t-[10px] bg-[#f6f7f9] text-left">
           <div className="hidden w-[150px] shrink-0 flex-col gap-0.5 bg-white p-3 sm:flex">
             <div className="mb-2 flex items-center gap-1.5 px-1">
@@ -171,7 +171,7 @@ export default async function Homepage() {
   const proof = await loadHomepageProof();
   return (
     <div className="min-h-screen bg-white">
-      <header className="sticky top-0 z-40 flex items-center gap-6 border-b border-[#d9dee6] bg-white/95 px-4 py-3 sm:px-6">
+      <header className="sc-glass sticky top-0 z-40 flex items-center gap-6 border-b border-[#d9dee6]/70 px-4 py-3 shadow-[0_8px_30px_-18px_rgba(27,42,74,0.35)] sm:px-6">
         <SecurCaseLogo />
         <nav className="ml-2 hidden items-center gap-[22px] lg:flex" aria-label="Product">
           <NavDropdown
@@ -214,12 +214,12 @@ export default async function Homepage() {
 
       <main>
         {/* Hero */}
-        <section className="sc-hero-bg overflow-hidden px-4 pb-10 pt-10 sm:px-6 lg:pt-14">
-          <div className="mx-auto max-w-[1200px]">
+        <section className="sc-hero-bg overflow-hidden px-4 pb-12 pt-12 sm:px-6 lg:pb-16 lg:pt-20">
+          <div className="mx-auto max-w-[1320px]">
             <div className="grid items-start gap-10 lg:grid-cols-[minmax(0,460px)_minmax(0,1fr)]">
               <div className="pt-2">
                 <Pill tone="info">Legal Operations Platform</Pill>
-                <h1 className="mt-4 text-[40px] font-bold leading-[1.08] text-[#1b2a4a] sm:text-[52px]">
+                <h1 className="mt-4 text-[42px] font-bold leading-[1.05] tracking-tight text-[#1b2a4a] sm:text-[58px] lg:text-[64px]">
                   Legal Matters
                   <br />
                   Made{" "}
@@ -266,7 +266,7 @@ export default async function Homepage() {
                   {FEATURE_CARDS.map((f, i) => (
                     <div
                       key={f.label}
-                      className={`sc-float flex flex-col items-center gap-1 rounded-[16px] border border-[#d9dee6] bg-white px-3 py-3 text-center shadow-[0_8px_24px_rgba(16,24,40,0.12)] xl:min-w-0 xl:flex-1 ${["lg:mt-0", "lg:mt-5", "lg:mt-1.5", "lg:mt-6", "lg:mt-3", "lg:mt-7"][i]} ${i % 2 ? "sc-float-slow" : ""}`}
+                      className={`sc-float flex flex-col items-center gap-1 rounded-[18px] border border-[#d9dee6]/80 bg-white/90 px-3 py-3 text-center shadow-[0_14px_34px_-14px_rgba(27,42,74,0.30)] xl:min-w-0 xl:flex-1 ${["lg:mt-0", "lg:mt-5", "lg:mt-1.5", "lg:mt-6", "lg:mt-3", "lg:mt-7"][i]} ${i % 2 ? "sc-float-slow" : ""}`}
                     >
                       <FeatureIcon d={f.icon} />
                       <span className="text-[13px] font-semibold leading-tight text-[#1a2233]">
@@ -310,6 +310,15 @@ export default async function Homepage() {
                   </div>
                 </div>
               ))}
+            </div>
+            {/* Trust strip — restates the honesty labels already on this
+                page (footer / security section); no new claims. */}
+            <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-[16px] border border-[#d9dee6]/80 bg-white/75 px-4 py-3 text-[13px] text-[#5b6577] shadow-[0_10px_30px_-16px_rgba(27,42,74,0.28)]">
+              <span className="inline-flex items-center gap-2"><Pill tone="amber">Beta</Pill></span>
+              <span>Trust handling: high-level validation by Ana, Ontario lawyer</span>
+              <span>One more review round pending</span>
+              <span>Demo figures are illustrative examples, not live firm data</span>
+              <span>Deadline rules are DEMO — not lawyer-verified</span>
             </div>
           </div>
         </section>
@@ -387,6 +396,7 @@ export default async function Homepage() {
           </p>
           <div className="mt-7 grid gap-4 md:grid-cols-3">
             <Card>
+              <span className="mb-3 flex h-11 w-11 items-center justify-center rounded-[14px] bg-[#eef4ff]"><FeatureIcon d="M16 11a3.5 3.5 0 1 0-3.5-3.5A3.5 3.5 0 0 0 16 11Zm-7 9v-1.5a4.5 4.5 0 0 1 9 0V20Z" /></span>
               <h3>For clients</h3>
               <p className="text-[#5b6577]">
                 Case progress in plain language, documents, messages, appointments and billing — without ever seeing
@@ -394,6 +404,7 @@ export default async function Homepage() {
               </p>
             </Card>
             <Card>
+              <span className="mb-3 flex h-11 w-11 items-center justify-center rounded-[14px] bg-[#eef4ff]"><FeatureIcon d="M4 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" /></span>
               <h3>For lawyers</h3>
               <p className="text-[#5b6577]">
                 Matters, docketing, documents, time and billing in one flow. Every deadline shows its rule, version and
@@ -401,6 +412,7 @@ export default async function Homepage() {
               </p>
             </Card>
             <Card>
+              <span className="mb-3 flex h-11 w-11 items-center justify-center rounded-[14px] bg-[#eef4ff]"><FeatureIcon d="M5 20V10M12 20V4M19 20v-7" /></span>
               <h3>For the firm</h3>
               <p className="text-[#5b6577]">
                 Revenue, utilisation, WIP, trust and workload — calculated from real records, with drill-down to the

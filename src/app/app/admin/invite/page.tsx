@@ -4,19 +4,20 @@
 //     (/auth/register?firm=<slug>) — the existing self-registration
 //     path. People who already registered show below as pending until
 //     the firm accepts them on the Intake page.
-//   - Staff accounts cannot be invited by email yet: no email provider
-//     is connected (see src/lib/services/mail.ts — sendMail is a
-//     no-op without one), so there is no invite email to send. That
-//     is a named follow-up (staff invite with a set-password link),
-//     not a button that pretends to send one.
+//   - Staff are invited with a set-your-own-password link
+//     (src/lib/services/staff-invites.ts, Dec 14, 2026). No email
+//     provider is connected (src/lib/services/mail.ts), so the link
+//     is shown on screen for the owner to share — never claimed as
+//     emailed.
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { guardPage, fmtDateLong } from "@/lib/access";
-import { PageHeader, Button, Card, Callout, EmptyState, Pill } from "@/components/ui/primitives";
+import { PageHeader, Button, Card, EmptyState, Pill } from "@/components/ui/primitives";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
-import { getFirmProfile, listPendingUsers } from "@/lib/services/admin";
-import { mailProviderConnected } from "@/lib/services/mail";
+import { getFirmProfile, listPendingUsers, listRoles } from "@/lib/services/admin";
+import { listStaffInvites } from "@/lib/services/staff-invites";
+import { StaffInvitePanel } from "./staff-invite-panel";
 import { AdminTabs } from "../AdminTabs";
 
 export const dynamic = "force-dynamic";
@@ -26,17 +27,18 @@ async function InviteContent() {
   if (!isDatabaseConfigured()) return <DbNotConnected />;
   const actor = { userId: ctx.user.id, organizationId: ctx.user.organizationId, roles: ctx.user.roles };
   const db = getDb();
-  const [firm, pending, mailConnected] = await Promise.all([
+  const [firm, pending, roles, invites] = await Promise.all([
     getFirmProfile(db, actor),
     listPendingUsers(db, actor),
-    mailProviderConnected(db, actor.organizationId),
+    listRoles(db, actor),
+    listStaffInvites(db, actor),
   ]);
 
   return (
     <div>
       <PageHeader
         title="Administration"
-        subtitle={<>Bring people into the firm. Clients register themselves through the firm's link; staff invites by email are not available yet — see below.</>}
+        subtitle={<>Bring people into the firm. Clients register themselves through the firm's link; staff join through an invite link you share.</>}
       />
       <AdminTabs />
       <Card className="mb-6">
@@ -81,17 +83,18 @@ async function InviteContent() {
         </div>
       </Card>
       <Card>
-        <h2>Add staff</h2>
-        <div className="mt-3">
-          <Callout tone="amber">
-            Staff invites by email are not set up yet. {mailConnected
-              ? "Email sending is configured (deadline reminders and retries are processed once a day, not in real time), but the staff-invite flow itself is not available in this build yet."
-              : "No email provider is configured (a Resend API key and verified sender are needed), so SecurCase cannot send an invite email — nothing is faked as sent."}{" "}
-            There is also no way to create a staff account inside the app today — the Staff &amp; roles tab manages roles for people who already have accounts. The emailed staff invite (invite link + set-your-own-password) is a named follow-up, not something this screen pretends to do.
-          </Callout>
-        </div>
-        <p className="mt-3 text-[13px] text-[#5b6577]">
-          Roles are assigned on the Staff &amp; roles tab. A person with no role sees nothing until a role is assigned.
+        <StaffInvitePanel
+          roles={roles}
+          invites={invites.map((inv) => ({
+            userId: inv.userId, name: inv.name, email: inv.email, roles: inv.roles,
+            expired: inv.expired,
+            expiresLabel: inv.expiresAt
+              ? (inv.expired ? `link expired ${fmtDateLong(inv.expiresAt)}` : `link expires ${fmtDateLong(inv.expiresAt)}`)
+              : "no live link — create a new one",
+          }))}
+        />
+        <p className="mt-4 text-[13px] text-[#5b6577]">
+          Roles can also be changed later on the Staff &amp; roles tab. A person with no role sees nothing until a role is assigned.
         </p>
         <div className="mt-4">
           <Link href="/app/admin"><Button variant="secondary">← Staff &amp; roles</Button></Link>

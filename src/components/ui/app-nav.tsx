@@ -5,6 +5,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 
 export interface AppNavItem {
@@ -18,6 +19,13 @@ export interface AppNavItem {
 
 export function AppNav({ items, orientation }: { items: AppNavItem[]; orientation: "side" | "bottom" }) {
   const pathname = usePathname();
+  // Premium Batch 1: keep the active item visible — on phone/tablet the
+  // nav can be scrolled away from the current section. Presentation
+  // only; hrefs, labels and permission filtering are unchanged.
+  const activeRef = useRef<HTMLAnchorElement | null>(null);
+  useEffect(() => {
+    activeRef.current?.scrollIntoView({ block: "nearest", inline: "center", behavior: "auto" });
+  }, [pathname]);
   if (orientation === "bottom") {
     return (
       <>
@@ -26,6 +34,7 @@ export function AppNav({ items, orientation }: { items: AppNavItem[]; orientatio
           return (
             <Link
               key={item.href}
+              ref={active ? activeRef : undefined}
               href={item.href}
               aria-current={active ? "page" : undefined}
               // flex-1 + min-w-0: the five items share the row exactly, so
@@ -54,11 +63,12 @@ export function AppNav({ items, orientation }: { items: AppNavItem[]; orientatio
         return (
           <Link
             key={item.href}
+            ref={active ? activeRef : undefined}
             href={item.href}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "flex items-center gap-2.5 rounded-full px-3 py-2 text-sm hover:no-underline",
-              active ? "bg-[#1d4ed8] font-semibold text-white" : "text-[#1a2233] hover:bg-[#f2f4f7]",
+              "flex items-center gap-2.5 rounded-full px-3 py-2 text-sm transition-colors duration-200 hover:no-underline",
+              active ? "bg-[#1d4ed8] font-semibold text-white shadow-[0_8px_20px_-8px_rgba(29,78,216,0.65)]" : "text-[#1a2233] hover:bg-white/80",
             )}
           >
             <span className="w-[18px] text-center">{item.icon}</span>

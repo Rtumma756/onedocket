@@ -122,16 +122,21 @@
 }
 
 .fade-in {
-  animation: od-fade-in 0.25s ease-out;
+  animation: od-fade-in 0.32s ease-out;
 }
 
 @keyframes od-fade-in {
   from {
     opacity: 0;
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
+    transform: translateY(0);
   }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fade-in { animation: none; }
 }
 
 /* Responsive tables: stack into labelled cards below 600px (phone). */
@@ -168,15 +173,58 @@
   }
 }
 
-/* SecurCase hero — light blue/white gradient background (reference),
-   floating feature cards, and the swoosh underline under "Simple.".
-   Motion is subtle and disabled for prefers-reduced-motion (above). */
+/* SecurCase hero — cinematic ambient wash (Premium Batch 1, Dec 14
+   2026; HomeOS premium references adapted to SecurCase navy/blue).
+   Layered radial washes over a light gradient; floating feature cards
+   and the swoosh underline under "Simple." Motion is subtle and
+   disabled for prefers-reduced-motion (above). */
 .sc-hero-bg {
   background:
-    radial-gradient(720px 360px at 85% -10%, rgba(37, 99, 235, 0.14), transparent 60%),
-    radial-gradient(560px 320px at 0% 20%, rgba(29, 78, 216, 0.08), transparent 60%),
-    linear-gradient(180deg, #eef4ff 0%, #ffffff 55%, #f6f7f9 100%);
+    radial-gradient(980px 520px at 88% -12%, rgba(37, 99, 235, 0.20), transparent 62%),
+    radial-gradient(760px 460px at -6% 18%, rgba(29, 78, 216, 0.12), transparent 60%),
+    radial-gradient(620px 380px at 55% 115%, rgba(14, 116, 144, 0.10), transparent 62%),
+    linear-gradient(180deg, #e8f0fe 0%, #ffffff 52%, #f2f6fc 100%);
 }
+
+/* Calm ambient wash behind the signed-in shell / dashboard. */
+.sc-ambient {
+  background:
+    radial-gradient(900px 420px at 92% -8%, rgba(37, 99, 235, 0.10), transparent 60%),
+    radial-gradient(700px 400px at -8% 30%, rgba(29, 78, 216, 0.06), transparent 60%),
+    linear-gradient(180deg, #eef3fb 0%, #f6f7f9 340px, #f6f7f9 100%);
+}
+
+/* Glass sticky header / bottom nav. */
+.sc-glass {
+  background: rgba(255, 255, 255, 0.82);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.4);
+}
+
+/* Soft-depth surface (cards, KPI tiles, callouts). Shadow only — no
+   hover lift: most of these surfaces are non-interactive, and lifting
+   on hover would imply clickability (QA D5). */
+.sc-soft {
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 10px 30px -12px rgba(27, 42, 74, 0.18);
+}
+/* Hover lift, reserved for genuinely interactive surfaces (links /
+   buttons styled as cards). Add alongside .sc-soft only there.
+   Transform/shadow only — layout never moves. */
+.sc-lift {
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+@media (hover: hover) {
+  .sc-lift:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 2px 4px rgba(16, 24, 40, 0.06), 0 18px 40px -14px rgba(27, 42, 74, 0.26);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc-lift { transition: none; }
+  .sc-lift:hover { transform: none; }
+}
+
+::selection { background: rgba(29, 78, 216, 0.18); }
 
 .sc-float {
   animation: sc-float 5s ease-in-out infinite;

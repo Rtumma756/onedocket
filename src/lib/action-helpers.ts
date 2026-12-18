@@ -18,6 +18,11 @@ export interface ActionState {
   /** Conflict warnings a save ran into (calendar only): the caller
    *  shows them and re-submits with override to save anyway. */
   conflicts?: { kind: string; message: string }[];
+  /** Staff invite result: path to prefix with the current origin,
+   *  shown on screen because no email sender is wired. */
+  invitePath?: string;
+  inviteEmail?: string;
+  mailSent?: boolean;
 }
 
 export const INITIAL_STATE: ActionState = { ok: false };
