@@ -1,0 +1,518 @@
+// SecurCase conflict engine — automated E2E scenarios (Preview, Beta).
+// Covers: normalised identities/aliases, exact/fuzzy/alias/phonetic
+// explainable search, review/clearance history, intake-to-matter hard
+// gate (bypass = 0), role authorization, hash-chained append-only
+// audit + reconstruction, firm isolation (cross-firm = 0), and
+// idempotent duplicates. Synthetic data only.
+import { describe, expect, it } from "vitest";
+import {
+  addParty, assertNoUnresolvedConflict, caseHistory, createConflictCase,
+  decideCase, dispositionMatch, emptyConflictState, getCaseForActor,
+  listCases, listParties, nameVariants, normalizeName, openMatterFromCase,
+  reconstructFromAudit, reopenCase, requestReview, scorePartyMatch,
+  searchConflicts, soundex, verifyAuditChain,
+  type ConflictActor, type ConflictState,
+} from "@/lib/services/conflict-engine-core";
+import {
+  assertConflictGateForClient, createIntakeConflictCase, decideConflictCase,
+  getConflictOverview, openMatterFromConflictCase, resetConflictMemoryStore,
+} from "@/lib/services/conflict-engine";
+
+const ORG = "org-harbour-synthetic";
+const OTHER = "org-other-synthetic";
+const lawyer: ConflictActor = { userId: "lawyer-1", roles: ["Lawyer"] };
+const owner: ConflictActor = { userId: "owner-1", roles: ["Firm Owner"] };
+const partner: ConflictActor = { userId: "partner-1", roles: ["Managing Partner"] };
+const paralegal: ConflictActor = { userId: "para-1", roles: ["Paralegal"] };
+const assistant: ConflictActor = { userId: "assist-1", roles: ["Legal Assistant"] };
+const clerk: ConflictActor = { userId: "clerk-1", roles: ["Law Clerk"] };
+const accounting: ConflictActor = { userId: "acct-1", roles: ["Accounting Staff"] };
+const client: ConflictActor = { userId: "client-1", roles: ["External Client"] };
+const participant: ConflictActor = { userId: "part-1", roles: ["External Participant"] };
+const noRole: ConflictActor = { userId: "none-1", roles: [] };
+
+function seeded(): ConflictState {
+  const s = emptyConflictState();
+  addParty(s, ORG, lawyer, { kind: "person", displayName: "Robert J. Tremblay", aliases: ["Bob Tremblay"], dob: "1978-03-04", relationship: "former_client", matterRefs: ["SYN-2024-011"] });
+  addParty(s, ORG, lawyer, { kind: "organization", displayName: "Harbourview Developments Inc.", aliases: ["Harbourview Dev"], orgIdentifier: "SYN-CORP-1001", relationship: "client", matterRefs: ["SYN-2025-042"] });
+  addParty(s, ORG, lawyer, { kind: "person", displayName: "Priya Nair", aliases: ["P. Nair"], dob: "1990-07-19", relationship: "opposing", matterRefs: ["SYN-2025-042"] });
+  addParty(s, ORG, lawyer, { kind: "person", displayName: "José Alvarez", dob: "1985-11-02", relationship: "related" });
+  addParty(s, ORG, lawyer, { kind: "person", displayName: "Margaret Chen", aliases: ["Peggy Chen"], dob: "1969-01-25", relationship: "client" });
+  addParty(s, ORG, lawyer, { kind: "organization", displayName: "Northern Shield Insurance Ltd.", aliases: ["Northern Shield"], orgIdentifier: "SYN-CORP-2002", relationship: "opposing" });
+  return s;
+}
+function cleanCase(s: ConflictState, title = "Synthetic intake — clean") {
+  return createConflictCase(s, ORG, paralegal, {
+    title, prospectiveClientName: "Zelda Unrelatedperson",
+    parties: [{ name: "Quentin Nobodyhere", role: "opposing party" }],
+  }).conflictCase;
+}
+function flaggedCase(s: ConflictState) {
+  return createConflictCase(s, ORG, paralegal, {
+    title: "Synthetic intake — Tremblay v. Harbourview",
+    prospectiveClientName: "Bob Tremblay",
+    parties: [{ name: "Harbourview Developments", role: "opposing party" }],
+  }).conflictCase;
+}
+
+describe("normalisation & variants", () => {
+  it("1. strips accents", () => expect(normalizeName("José Alvarez")).toBe("jose alvarez"));
+  it("2. reorders Last, First", () => expect(normalizeName("Tremblay, Robert")).toBe("robert tremblay"));
+  it("3. drops middle initials", () => expect(normalizeName("Robert J. Tremblay")).toBe("robert tremblay"));
+  it("4. drops org suffixes", () => expect(normalizeName("Harbourview Developments Inc.")).toBe("harbourview developments"));
+  it("5. drops Ltd/Corp/LLC", () => {
+    expect(normalizeName("Northern Shield Insurance Ltd.")).toBe("northern shield insurance");
+    expect(normalizeName("Acme Corp")).toBe("acme");
+    expect(normalizeName("Acme LLC")).toBe("acme");
+  });
+  it("6. hyphen/apostrophe handling", () => {
+    expect(normalizeName("Mary-Jane O'Brien")).toBe("mary jane obrien");
+  });
+  it("7. nickname variants generated", () => {
+    expect(nameVariants("Robert Tremblay")).toContain("bob tremblay");
+    expect(nameVariants("Margaret Chen")).toContain("peggy chen");
+  });
+  it("8. soundex phonetic equality", () => expect(soundex("Smith")).toBe(soundex("Smyth")));
+});
+
+describe("explainable search (flags only)", () => {
+  it("9. exact match scores 100 with reason", () => {
+    const s = seeded();
+    const m = searchConflicts(s, ORG, paralegal, { name: "Robert Tremblay", role: "prospective client" });
+    expect(m[0].score).toBe(100);
+    expect(m[0].band).toBe("exact");
+    expect(m[0].reasons.join(" ")).toMatch(/Exact normalised/);
+  });
+  it("10. alias match flagged with alias reason", () => {
+    const s = seeded();
+    const m = searchConflicts(s, ORG, paralegal, { name: "Bob Tremblay", role: "prospective client" });
+    expect(m[0].partyName).toContain("Tremblay");
+    expect(m[0].reasons.join(" ")).toMatch(/alias|variant/);
+  });
+  it("11. nickname without recorded alias still flags", () => {
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, { kind: "person", displayName: "William Hart", relationship: "client" });
+    const m = searchConflicts(s, ORG, paralegal, { name: "Bill Hart", role: "opposing party" });
+    expect(m.length).toBeGreaterThan(0);
+    expect(m[0].score).toBeGreaterThanOrEqual(75);
+  });
+  it("12. spelling variant fuzzy-flags (Tremblai)", () => {
+    const s = seeded();
+    const m = searchConflicts(s, ORG, paralegal, { name: "Robert Tremblai", role: "prospective client" });
+    expect(m.length).toBeGreaterThan(0);
+    expect(m[0].reasons.length).toBeGreaterThan(1);
+  });
+  it("13. phonetic surname flags (Smyth/Smith)", () => {
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, { kind: "person", displayName: "John Smith", relationship: "opposing" });
+    const m = searchConflicts(s, ORG, paralegal, { name: "John Smyth", role: "prospective client" });
+    expect(m.length).toBeGreaterThan(0);
+  });
+  it("14. accent-insensitive search", () => {
+    const s = seeded();
+    const m = searchConflicts(s, ORG, paralegal, { name: "Jose Alvarez", role: "related party" });
+    expect(m[0].score).toBe(100);
+  });
+  it("15. org suffix-insensitive search", () => {
+    const s = seeded();
+    const m = searchConflicts(s, ORG, paralegal, { name: "Harbourview Developments", role: "opposing party" });
+    expect(m[0].score).toBe(100);
+  });
+  it("16. org identifier match is exact even if name differs", () => {
+    const s = seeded();
+    const m = searchConflicts(s, ORG, paralegal, { name: "HV Dev Group", role: "opposing party", orgIdentifier: "syn-corp-1001" });
+    expect(m[0].score).toBe(100);
+    expect(m[0].reasons.join(" ")).toMatch(/organisation identifier/);
+  });
+  it("17. same DOB boosts and explains; different DOB warns", () => {
+    const s = seeded();
+    const party = listParties(s, ORG, lawyer).find((p) => p.displayName.includes("Tremblay"))!;
+    const same = scorePartyMatch({ name: "Bob Tremblay", role: "x", dob: "1978-03-04" }, party)!;
+    expect(same.reasons.join(" ")).toMatch(/Same date of birth/);
+    const diff = scorePartyMatch({ name: "Robert Tremblay", role: "x", dob: "1980-01-01" }, party)!;
+    expect(diff.reasons.join(" ")).toMatch(/differs/);
+  });
+  it("18. unrelated name flags nothing", () => {
+    const s = seeded();
+    expect(searchConflicts(s, ORG, paralegal, { name: "Zelda Unrelatedperson", role: "prospective client" })).toEqual([]);
+  });
+  it("19. first-initial + surname flags as strong", () => {
+    const s = seeded();
+    const m = searchConflicts(s, ORG, paralegal, { name: "P. Nair", role: "witness" });
+    expect(m.length).toBeGreaterThan(0);
+    expect(m[0].score).toBeGreaterThanOrEqual(75);
+  });
+  it("20. search is audited and never clears/opens anything", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    searchConflicts(s, ORG, paralegal, { name: "Robert Tremblay", role: "x" });
+    expect(getCaseForActor(s, ORG, lawyer, c.id).status).toBe("awaiting_review");
+    expect(s.audit.some((e) => e.action === "case.search_run")).toBe(true);
+  });
+});
+
+describe("intake case + human clearance (no autonomous clearance)", () => {
+  it("21. zero-match intake still awaits lawyer review", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    expect(c.matches).toEqual([]);
+    expect(c.status).toBe("awaiting_review");
+    expect(c.searchSummary).toMatch(/lawyer must still/);
+  });
+  it("22. flagged intake lists explainable matches", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    expect(c.matches.length).toBeGreaterThanOrEqual(2);
+    expect(c.matches.every((m) => m.reasons.length >= 2)).toBe(true);
+    expect(c.status).toBe("awaiting_review");
+  });
+  it("23. lawyer clears zero-match case with rationale", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    const decided = decideCase(s, ORG, lawyer, c.id, "cleared", "Searched all parties; no matches; cleared to proceed.");
+    expect(decided.status).toBe("cleared");
+    expect(decided.decision?.byId).toBe("lawyer-1");
+  });
+  it("24. clearance without rationale is refused", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    expect(() => decideCase(s, ORG, lawyer, c.id, "cleared", "ok")).toThrow(/rationale/);
+  });
+  it("25. clearing with undispositioned matches is hard-blocked", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    expect(() => decideCase(s, ORG, lawyer, c.id, "cleared", "Looks fine to me, clearing now.")).toThrow(/disposition/);
+  });
+  it("26. needs_info disposition blocks clearance", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    for (const m of c.matches) dispositionMatch(s, ORG, lawyer, c.id, m.id, "needs_info", "Need DOB confirmation.");
+    expect(() => decideCase(s, ORG, lawyer, c.id, "cleared", "Clearing despite open questions.")).toThrow(/needs more information/);
+  });
+  it("27. confirmed match blocks clearance; confirm-conflict path works", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    dispositionMatch(s, ORG, lawyer, c.id, c.matches[0].id, "confirmed", "Same person, former client.");
+    for (const m of c.matches.slice(1)) dispositionMatch(s, ORG, lawyer, c.id, m.id, "dismissed", "Different entity.");
+    expect(() => decideCase(s, ORG, lawyer, c.id, "cleared", "Trying to clear anyway here.")).toThrow(/cannot be cleared/);
+    const decided = decideCase(s, ORG, lawyer, c.id, "confirmed_conflict", "Former client is now adverse; conflict confirmed.");
+    expect(decided.status).toBe("confirmed_conflict");
+  });
+  it("28. all-dismissed matches allow clearance with conditions", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    for (const m of c.matches) dispositionMatch(s, ORG, lawyer, c.id, m.id, "dismissed", "Verified different person/entity.");
+    const decided = decideCase(s, ORG, partner, c.id, "cleared", "All matches verified as different parties.", "Information barrier");
+    expect(decided.status).toBe("cleared");
+    expect(decided.decision?.conditions).toBe("Information barrier");
+  });
+  it("29. disposition requires a note", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    expect(() => dispositionMatch(s, ORG, lawyer, c.id, c.matches[0].id, "dismissed", " ")).toThrow(/note is required/);
+  });
+  it("30. double decision refused; reopen then re-decide works, history kept", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    decideCase(s, ORG, lawyer, c.id, "cleared", "No matches; cleared after review.");
+    expect(() => decideCase(s, ORG, lawyer, c.id, "cleared", "Deciding again for no reason.")).toThrow(/already cleared/);
+    reopenCase(s, ORG, owner, c.id, "New party named in amended intake.");
+    expect(getCaseForActor(s, ORG, lawyer, c.id).status).toBe("awaiting_review");
+    decideCase(s, ORG, lawyer, c.id, "confirmed_conflict", "New party is an existing opposing client.");
+    const hist = caseHistory(s, ORG, lawyer, c.id).map((e) => e.action);
+    expect(hist).toContain("case.cleared");
+    expect(hist).toContain("case.reopened");
+    expect(hist).toContain("case.confirmed_conflict");
+  });
+});
+
+describe("intake-to-matter hard gate (bypass = 0)", () => {
+  it("31. awaiting-review intake cannot open a matter (staff or lawyer)", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    expect(() => openMatterFromCase(s, ORG, paralegal, c.id)).toThrow(/Hard block/);
+    expect(() => openMatterFromCase(s, ORG, lawyer, c.id)).toThrow(/Hard block/);
+  });
+  it("32. flagged unresolved intake cannot open a matter", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    expect(() => openMatterFromCase(s, ORG, lawyer, c.id)).toThrow(/Hard block/);
+  });
+  it("33. confirmed-conflict intake can never open a matter", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    decideCase(s, ORG, lawyer, c.id, "confirmed_conflict", "Adverse former client; declined.");
+    expect(() => openMatterFromCase(s, ORG, lawyer, c.id)).toThrow(/confirmed this conflict/);
+  });
+  it("34. cleared intake opens matter (staff may open after lawyer clearance)", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    decideCase(s, ORG, lawyer, c.id, "cleared", "No matches; lawyer clearance recorded.");
+    const opened = openMatterFromCase(s, ORG, paralegal, c.id);
+    expect(opened.status).toBe("matter_opened");
+    expect(opened.matterStub?.reference).toMatch(/^SYN-M-/);
+  });
+  it("35. reopened case closes the gate again", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    decideCase(s, ORG, lawyer, c.id, "cleared", "No matches; lawyer clearance recorded.");
+    reopenCase(s, ORG, lawyer, c.id, "Prospective client named a new opposing party.");
+    expect(() => openMatterFromCase(s, ORG, lawyer, c.id)).toThrow(/Hard block/);
+  });
+  it("36. blocked gate attempts are audited", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    expect(() => openMatterFromCase(s, ORG, paralegal, c.id)).toThrow();
+    expect(s.audit.some((e) => e.action === "case.matter_open_blocked")).toBe(true);
+  });
+  it("37. real-matter gate blocks unresolved client name, passes cleared/none", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Bob Tremblay")).toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Someone Else")).not.toThrow();
+    for (const m of c.matches) dispositionMatch(s, ORG, lawyer, c.id, m.id, "dismissed", "Verified different.");
+    decideCase(s, ORG, lawyer, c.id, "cleared", "All matches dismissed after verification.");
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Bob Tremblay")).not.toThrow();
+  });
+  it("38. matter-opened case cannot be reopened or re-decided", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    decideCase(s, ORG, lawyer, c.id, "cleared", "No matches; lawyer clearance recorded.");
+    openMatterFromCase(s, ORG, lawyer, c.id);
+    expect(() => reopenCase(s, ORG, lawyer, c.id, "Trying to reopen.")).toThrow(/already been opened/);
+    expect(() => decideCase(s, ORG, lawyer, c.id, "cleared", "Trying to re-decide now.")).toThrow(/already matter opened/);
+  });
+});
+
+describe("role authorization", () => {
+  it("39. paralegal cannot clear, confirm, disposition or reopen", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    expect(() => decideCase(s, ORG, paralegal, c.id, "cleared", "Paralegal trying to clear this.")).toThrow(/Only a lawyer/);
+    expect(() => dispositionMatch(s, ORG, paralegal, c.id, c.matches[0].id, "dismissed", "Nope.")).toThrow(/Only a lawyer/);
+    expect(() => reopenCase(s, ORG, paralegal, c.id, "Reopen please.")).toThrow(/Only a lawyer/);
+  });
+  it("40. legal assistant / law clerk / accounting cannot clear", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    for (const actor of [assistant, clerk, accounting]) {
+      expect(() => decideCase(s, ORG, actor, c.id, "cleared", "Staff trying to clear this case.")).toThrow(/Only a lawyer/);
+    }
+  });
+  it("41. paralegal/staff can add parties, search, open cases, request review", () => {
+    const s = seeded();
+    const { created } = addParty(s, ORG, paralegal, { kind: "person", displayName: "New Witness", relationship: "witness" });
+    expect(created).toBe(true);
+    expect(searchConflicts(s, ORG, assistant, { name: "Robert Tremblay", role: "x" }).length).toBeGreaterThan(0);
+    const c = cleanCase(s);
+    const after = requestReview(s, ORG, paralegal, c.id, "Please review.");
+    expect(after.reviewRequests).toHaveLength(1);
+    expect(after.status).toBe("awaiting_review");
+  });
+  it("42. firm owner and managing partner can clear (lawyer roles)", () => {
+    const s = seeded();
+    const c1 = cleanCase(s, "Synthetic intake — owner clears");
+    expect(decideCase(s, ORG, owner, c1.id, "cleared", "Owner reviewed; no matches found.").status).toBe("cleared");
+    const c2 = cleanCase(s, "Synthetic intake — partner clears");
+    expect(decideCase(s, ORG, partner, c2.id, "cleared", "Partner reviewed; no matches found.").status).toBe("cleared");
+  });
+  it("43. client / participant / no-role have no access to anything", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    for (const actor of [client, participant, noRole]) {
+      expect(() => listParties(s, ORG, actor)).toThrow(/firm-internal/);
+      expect(() => listCases(s, ORG, actor)).toThrow(/firm-internal/);
+      expect(() => searchConflicts(s, ORG, actor, { name: "Robert Tremblay", role: "x" })).toThrow(/firm-internal/);
+      expect(() => addParty(s, ORG, actor, { kind: "person", displayName: "Sneaky", relationship: "other" })).toThrow(/firm-internal/);
+      expect(() => createConflictCase(s, ORG, actor, { title: "x", prospectiveClientName: "y" })).toThrow(/firm-internal/);
+      expect(() => openMatterFromCase(s, ORG, actor, c.id)).toThrow(/firm-internal/);
+      expect(() => requestReview(s, ORG, actor, c.id, "hi")).toThrow(/firm-internal/);
+    }
+  });
+  it("44. review request is idempotent per actor and refused after decision", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    requestReview(s, ORG, paralegal, c.id, "Please review.");
+    requestReview(s, ORG, paralegal, c.id, "Please review again.");
+    expect(getCaseForActor(s, ORG, lawyer, c.id).reviewRequests).toHaveLength(1);
+    decideCase(s, ORG, lawyer, c.id, "cleared", "Reviewed and cleared by lawyer.");
+    expect(() => requestReview(s, ORG, assistant, c.id, "Review?")).toThrow(/awaiting review/);
+  });
+});
+
+describe("firm isolation (cross-firm = 0)", () => {
+  it("45. other firm sees no parties or cases", () => {
+    const s = seeded();
+    flaggedCase(s);
+    expect(listParties(s, OTHER, lawyer)).toEqual([]);
+    expect(listCases(s, OTHER, lawyer)).toEqual([]);
+  });
+  it("46. other firm search finds nothing from this firm", () => {
+    const s = seeded();
+    expect(searchConflicts(s, OTHER, lawyer, { name: "Robert Tremblay", role: "x" })).toEqual([]);
+  });
+  it("47. cross-firm case access/decide/open all refused as not-in-firm", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    expect(() => getCaseForActor(s, OTHER, lawyer, c.id)).toThrow(/does not exist in your firm/);
+    expect(() => decideCase(s, OTHER, lawyer, c.id, "cleared", "Cross-firm clearance attempt.")).toThrow(/does not exist in your firm/);
+    expect(() => openMatterFromCase(s, OTHER, lawyer, c.id)).toThrow(/does not exist in your firm/);
+    expect(() => requestReview(s, OTHER, paralegal, c.id, "hi")).toThrow(/does not exist in your firm/);
+  });
+  it("48. same party name in two firms stays two isolated records", () => {
+    const s = seeded();
+    const a = addParty(s, ORG, lawyer, { kind: "person", displayName: "Shared Name", dob: "1991-01-01", relationship: "client" });
+    const b = addParty(s, OTHER, lawyer, { kind: "person", displayName: "Shared Name", dob: "1991-01-01", relationship: "opposing" });
+    expect(a.created && b.created).toBe(true);
+    expect(a.party.id).not.toBe(b.party.id);
+    expect(listParties(s, OTHER, lawyer)).toHaveLength(1);
+  });
+  it("49. unresolved case in one firm does not block the other firm", () => {
+    const s = seeded();
+    flaggedCase(s);
+    expect(() => assertNoUnresolvedConflict(s, OTHER, "Bob Tremblay")).not.toThrow();
+  });
+});
+
+describe("idempotent duplicates", () => {
+  it("50. resubmitting same party creates no duplicate, merges aliases", () => {
+    const s = seeded();
+    const before = listParties(s, ORG, lawyer).length;
+    const again = addParty(s, ORG, paralegal, {
+      kind: "person", displayName: "Robert Tremblay", aliases: ["Rob Tremblay"],
+      dob: "1978-03-04", relationship: "former_client", matterRefs: ["SYN-2026-001"],
+    });
+    expect(again.created).toBe(false);
+    expect(listParties(s, ORG, lawyer)).toHaveLength(before);
+    expect(again.party.aliases).toContain("Rob Tremblay");
+    expect(again.party.matterRefs).toContain("SYN-2026-001");
+  });
+  it("51. same org identifier resubmit is idempotent despite name variant", () => {
+    const s = seeded();
+    const again = addParty(s, ORG, paralegal, {
+      kind: "organization", displayName: "Harbourview Developments Limited",
+      orgIdentifier: "SYN-CORP-1001", relationship: "client",
+    });
+    expect(again.created).toBe(false);
+  });
+  it("52. resubmitting same intake creates no duplicate case", () => {
+    const s = seeded();
+    const first = flaggedCase(s);
+    const second = createConflictCase(s, ORG, assistant, {
+      title: "Synthetic intake — Tremblay v. Harbourview",
+      prospectiveClientName: "Bob Tremblay",
+      parties: [{ name: "Harbourview Developments", role: "opposing party" }],
+    });
+    expect(second.created).toBe(false);
+    expect(second.conflictCase.id).toBe(first.id);
+    expect(listCases(s, ORG, lawyer)).toHaveLength(1);
+  });
+  it("53. explicit idempotency key dedupes even if title edited", () => {
+    const s = seeded();
+    const first = createConflictCase(s, ORG, paralegal, {
+      title: "Intake A", prospectiveClientName: "Zelda Unrelatedperson", idempotencyKey: "submit-123",
+    });
+    const second = createConflictCase(s, ORG, paralegal, {
+      title: "Intake A (retry)", prospectiveClientName: "Zelda Unrelatedperson", idempotencyKey: "submit-123",
+    });
+    expect(second.created).toBe(false);
+    expect(second.conflictCase.id).toBe(first.conflictCase.id);
+  });
+  it("54. opening an opened matter returns the same stub, no duplicate", () => {
+    const s = seeded();
+    const c = cleanCase(s);
+    decideCase(s, ORG, lawyer, c.id, "cleared", "No matches; lawyer clearance recorded.");
+    const first = openMatterFromCase(s, ORG, lawyer, c.id);
+    const ref = first.matterStub?.reference;
+    const second = openMatterFromCase(s, ORG, paralegal, c.id);
+    expect(second.matterStub?.reference).toBe(ref);
+    expect(s.audit.filter((e) => e.action === "case.matter_opened")).toHaveLength(1);
+  });
+  it("55. different DOB same name is a different party (no false merge)", () => {
+    const s = seeded();
+    const other = addParty(s, ORG, lawyer, {
+      kind: "person", displayName: "Robert Tremblay", dob: "1995-06-06", relationship: "related",
+    });
+    expect(other.created).toBe(true);
+  });
+});
+
+describe("immutable audit + reconstruction", () => {
+  it("56. hash chain verifies after a full lifecycle", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    requestReview(s, ORG, paralegal, c.id, "Please review.");
+    for (const m of c.matches) dispositionMatch(s, ORG, lawyer, c.id, m.id, "dismissed", "Verified different.");
+    decideCase(s, ORG, lawyer, c.id, "cleared", "All matches dismissed; cleared to open.");
+    openMatterFromCase(s, ORG, paralegal, c.id);
+    const chain = verifyAuditChain(s);
+    expect(chain.ok).toBe(true);
+    expect(chain.events).toBeGreaterThan(10);
+  });
+  it("57. tampering with a past audit event breaks the chain", () => {
+    const s = seeded();
+    cleanCase(s);
+    const copy: ConflictState = JSON.parse(JSON.stringify(s));
+    copy.audit[2].detail = { forged: true };
+    expect(verifyAuditChain(copy).ok).toBe(false);
+  });
+  it("58. deleting an audit event breaks the chain", () => {
+    const s = seeded();
+    cleanCase(s);
+    const copy: ConflictState = JSON.parse(JSON.stringify(s));
+    copy.audit.splice(3, 1);
+    expect(verifyAuditChain(copy).ok).toBe(false);
+  });
+  it("59. reconstruction from audit alone is 100% complete", () => {
+    const s = seeded();
+    const c1 = flaggedCase(s);
+    const c2 = cleanCase(s);
+    for (const m of c1.matches) dispositionMatch(s, ORG, lawyer, c1.id, m.id, "dismissed", "Verified different.");
+    decideCase(s, ORG, lawyer, c1.id, "cleared", "All matches dismissed; cleared.");
+    openMatterFromCase(s, ORG, lawyer, c1.id);
+    decideCase(s, ORG, lawyer, c2.id, "confirmed_conflict", "On reflection, adverse interest exists.");
+    const recon = reconstructFromAudit(s, ORG);
+    expect(recon.complete).toBe(true);
+    expect(recon.mismatches).toEqual([]);
+    expect(recon.casesReconstructed).toBe(2);
+    expect(recon.mattersOpened).toBe(1);
+  });
+  it("60. every case has created + search_run audit events", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    const actions = caseHistory(s, ORG, lawyer, c.id).map((e) => e.action);
+    expect(actions).toContain("case.created");
+    expect(actions).toContain("case.search_run");
+  });
+});
+
+describe("service layer (shared Preview store, in-memory fallback)", () => {
+  const svcLawyer = { userId: "svc-lawyer", organizationId: "svc-org-1", roles: ["Lawyer"] };
+  const svcPara = { userId: "svc-para", organizationId: "svc-org-1", roles: ["Paralegal"] };
+  const fakeDb = {} as never;
+  it("61. overview denies clients, serves staff, seeds only demo firm", async () => {
+    resetConflictMemoryStore();
+    await expect(getConflictOverview(fakeDb, { ...svcLawyer, roles: ["External Client"] }))
+      .rejects.toThrow(/firm-internal/);
+    const overview = await getConflictOverview(fakeDb, svcLawyer);
+    expect(overview.demoSeed).toBe(false);
+    expect(overview.parties).toEqual([]);
+    expect(overview.chain.ok).toBe(true);
+  });
+  it("62. service gate: create → blocked open → lawyer clear → open", async () => {
+    resetConflictMemoryStore();
+    const { conflictCase } = await createIntakeConflictCase(fakeDb, svcPara, {
+      title: "Synthetic service intake", prospectiveClientName: "Zelda Unrelatedperson",
+    });
+    await expect(openMatterFromConflictCase(fakeDb, svcPara, conflictCase.id))
+      .rejects.toThrow(/Hard block/);
+    await expect(decideConflictCase(fakeDb, svcPara, conflictCase.id, "cleared", "Paralegal cannot clear this."))
+      .rejects.toThrow(/Only a lawyer/);
+    await decideConflictCase(fakeDb, svcLawyer, conflictCase.id, "cleared", "Lawyer reviewed; no matches.");
+    const opened = await openMatterFromConflictCase(fakeDb, svcPara, conflictCase.id);
+    expect(opened.status).toBe("matter_opened");
+  });
+  it("63. assertConflictGateForClient passes with no shared store (legacy gate remains)", async () => {
+    await expect(assertConflictGateForClient(fakeDb, svcLawyer, "Anyone")).resolves.toBeUndefined();
+  });
+});

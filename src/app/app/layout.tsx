@@ -43,6 +43,7 @@ const FIRM_NAV: NavItem[] = [
   { href: "/app/trust", label: "Trust & Retainers", icon: "⚖", resource: "trust", action: "read" },
   { href: "/app/reports", label: "Reports", icon: "↗", resource: "reports", action: "read" },
   { href: "/app/ai-assistant", label: "AI Assistant", icon: "✦", resource: "matters", action: "read" },
+  { href: "/app/conflicts", label: "Conflicts", icon: "⚖", resource: "intake", action: "read" },
   { href: "/app/admin", label: "Administration", icon: "⚙", resource: "admin", action: "read" },
 ];
 

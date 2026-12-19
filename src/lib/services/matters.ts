@@ -9,6 +9,7 @@ import {
   visibleMattersWhere, type Actor, type Db,
 } from "../access";
 import { emitOutboxEvent } from "./api-platform";
+import { assertConflictGateForClient } from "./conflict-engine";
 import { escapeLikePattern } from "../utils";
 
 export const MATTER_CLASSIFICATIONS = [
@@ -54,6 +55,10 @@ export async function createMatter(db: Db, actor: Actor, input: CreateMatterInpu
       { clientId: "Conflict check has not passed for this client." },
     );
   }
+  // Conflict-engine gate (Preview): an unresolved engine case for this
+  // client name hard-blocks matter creation even if the legacy client
+  // check passed. No engine case = legacy gate above remains the guard.
+  await assertConflictGateForClient(db, actor, client.name);
   let responsibleLawyerId: string | null = null;
   if (input.responsibleLawyerId) {
     const lawyer = await db.user.findFirst({ where: { id: input.responsibleLawyerId, organizationId: actor.organizationId, status: "active" } });

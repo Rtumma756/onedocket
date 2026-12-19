@@ -1,0 +1,297 @@
+// SecurCase conflict engine service — Preview only (2026-12-19).
+//
+// Beta; high-level review only (Ana); the system flags, a lawyer
+// decides. No schema migration is applied to the shared/production
+// database and no email is sent (no provider). Following the Slice 4
+// pattern, the labelled Preview-synthetic state is shared across
+// serverless instances through the EXISTING idempotency_keys table
+// (org-scoped unique key, JSON body, optimistic version guard) —
+// no schema change. Falls back to per-instance memory only when the
+// delegate is absent (unit-test fakes). Synthetic demo identities are
+// seeded ONLY for the canonical synthetic demo firm (or when
+// CONFLICT_DEMO_SEED=1), never into a real firm.
+import { createHash } from "node:crypto";
+import { writeAuditEvent } from "../audit";
+import { ValidationError, type Actor, type Db } from "../access";
+import {
+  addParty, assertNoUnresolvedConflict, caseHistory, createConflictCase,
+  decideCase, dispositionMatch, emptyConflictState, isConflictLawyer,
+  isConflictStaff, listCases, listParties, openMatterFromCase,
+  reconstructFromAudit, reopenCase, requestReview, searchConflicts,
+  verifyAuditChain, ConflictBlockError,
+  type AddPartyInput, type ConflictActor, type ConflictState,
+  type CreateCaseInput, type PartyQuery,
+} from "./conflict-engine-core";
+
+export * from "./conflict-engine-core";
+
+const memoryStores = new Map<string, ConflictState>();
+export function resetConflictMemoryStore(organizationId?: string): void {
+  if (organizationId) memoryStores.delete(organizationId);
+  else memoryStores.clear();
+}
+const locks = new Map<string, Promise<unknown>>();
+function withLock<T>(organizationId: string, fn: () => Promise<T>): Promise<T> {
+  const prior = locks.get(organizationId) ?? Promise.resolve();
+  const next = prior.then(fn, fn);
+  locks.set(organizationId, next.catch(() => undefined));
+  return next;
+}
+
+export function isConflictDemoOrg(organizationId: string): boolean {
+  if (process.env.CONFLICT_DEMO_SEED === "1") return true;
+  const h = createHash("sha1").update("onedocket-seed:org-harbour-law").digest("hex");
+  const demoOrgId = `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  return organizationId === demoOrgId;
+}
+
+function seedSynthetic(state: ConflictState, orgId: string): void {
+  if (state.seeded) return;
+  state.seeded = true;
+  if (!isConflictDemoOrg(orgId)) return;
+  const seed: ConflictActor = { userId: "synthetic-seed", roles: ["Lawyer"] };
+  const now = new Date();
+  addParty(state, orgId, seed, {
+    kind: "person", displayName: "Robert J. Tremblay", aliases: ["Bob Tremblay"],
+    dob: "1978-03-04", relationship: "former_client", matterRefs: ["SYN-2024-011"],
+    source: "synthetic-seed",
+  }, now);
+  addParty(state, orgId, seed, {
+    kind: "organization", displayName: "Harbourview Developments Inc.",
+    aliases: ["Harbourview Dev"], orgIdentifier: "SYN-CORP-1001",
+    relationship: "client", matterRefs: ["SYN-2025-042"], source: "synthetic-seed",
+  }, now);
+  addParty(state, orgId, seed, {
+    kind: "person", displayName: "Priya Nair", aliases: ["P. Nair"],
+    dob: "1990-07-19", relationship: "opposing", matterRefs: ["SYN-2025-042"],
+    source: "synthetic-seed",
+  }, now);
+  addParty(state, orgId, seed, {
+    kind: "person", displayName: "José Alvarez", aliases: [],
+    dob: "1985-11-02", relationship: "related", matterRefs: ["SYN-2023-007"],
+    source: "synthetic-seed",
+  }, now);
+  addParty(state, orgId, seed, {
+    kind: "organization", displayName: "Northern Shield Insurance Ltd.",
+    aliases: ["Northern Shield"], orgIdentifier: "SYN-CORP-2002",
+    relationship: "opposing", matterRefs: ["SYN-2024-099"], source: "synthetic-seed",
+  }, now);
+  addParty(state, orgId, seed, {
+    kind: "person", displayName: "Margaret Chen", aliases: ["Peggy Chen"],
+    dob: "1969-01-25", relationship: "client", matterRefs: ["SYN-2025-013"],
+    source: "synthetic-seed",
+  }, now);
+  // One awaiting-review demo intake so the gate is visible on first
+  // load: "Bob Tremblay" flags the former client by alias, and the
+  // opposing org flags the existing client. Nothing is pre-cleared.
+  createConflictCase(state, orgId, seed, {
+    title: "Synthetic intake — Tremblay v. Harbourview (demo)",
+    prospectiveClientName: "Bob Tremblay",
+    parties: [{ name: "Harbourview Developments", role: "opposing party" }],
+    idempotencyKey: "synthetic-seed-case-1",
+  }, now);
+}
+
+function loadState(orgId: string): ConflictState {
+  let state = memoryStores.get(orgId);
+  if (!state) { state = emptyConflictState(); memoryStores.set(orgId, state); }
+  seedSynthetic(state, orgId);
+  return state;
+}
+
+// ---------- shared Preview store (Slice 4 pattern, no migration) ----------
+const SHARED_KEY = "conflict-engine-preview-synthetic-v1";
+interface SharedRef { version: string | null; available: boolean }
+function idem(db: Db) {
+  return (db as unknown as { idempotencyKey?: {
+    findUnique: (a: unknown) => Promise<{ responseBody: unknown; updatedAt: Date } | null>;
+    create: (a: unknown) => Promise<unknown>;
+    updateMany: (a: unknown) => Promise<{ count: number }>;
+  } }).idempotencyKey;
+}
+function validState(v: unknown): v is ConflictState {
+  if (!v || typeof v !== "object") return false;
+  const s = v as Record<string, unknown>;
+  return ["parties", "cases", "audit"].every((k) => Array.isArray(s[k]));
+}
+async function loadSharedState(db: Db, orgId: string): Promise<SharedRef> {
+  const delegate = idem(db);
+  if (!delegate?.findUnique) return { version: null, available: false };
+  let row: { responseBody: unknown; updatedAt: Date } | null;
+  try {
+    row = await delegate.findUnique({
+      where: { organizationId_key: { organizationId: orgId, key: SHARED_KEY } },
+      select: { responseBody: true, updatedAt: true },
+    });
+  } catch {
+    throw new ValidationError(
+      "The Preview conflict store could not be read — retry in a moment. Nothing was changed.",
+    );
+  }
+  if (!row) return { version: null, available: true };
+  const body = row.responseBody as { state?: unknown } | null;
+  if (validState(body?.state)) {
+    const state = body.state as ConflictState;
+    seedSynthetic(state, orgId);
+    memoryStores.set(orgId, state);
+  }
+  return { version: row.updatedAt.toISOString(), available: true };
+}
+async function saveSharedState(
+  db: Db, orgId: string, state: ConflictState, ref: SharedRef,
+): Promise<void> {
+  const delegate = idem(db);
+  if (!ref.available || !delegate) return;
+  const responseBody = {
+    synthetic: true,
+    label: "Conflict engine Preview-synthetic state (no migration applied)",
+    state: JSON.parse(JSON.stringify(state)) as ConflictState,
+  };
+  const expiresAt = new Date(Date.now() + 365 * 86_400_000);
+  try {
+    if (!ref.version) {
+      await delegate.create({
+        data: {
+          organizationId: orgId, key: SHARED_KEY, method: "CONFLICT_PREVIEW_STATE",
+          path: "/app/conflicts",
+          requestFingerprint: "conflict-engine-preview-synthetic-v1",
+          state: "completed", responseStatus: 200, responseBody, expiresAt,
+        },
+      });
+      return;
+    }
+    const { count } = await delegate.updateMany({
+      where: { organizationId: orgId, key: SHARED_KEY, updatedAt: new Date(ref.version) },
+      data: {
+        responseBody, expiresAt,
+        updatedAt: new Date(Math.max(Date.now(), new Date(ref.version).getTime() + 1)),
+      },
+    });
+    if (count === 0) throw new Error("version_conflict");
+  } catch {
+    throw new ValidationError(
+      "Conflict records changed in another session just now — refresh the page and retry. Your change was not saved over theirs.",
+    );
+  }
+}
+
+function toActor(actor: Actor): ConflictActor {
+  return { userId: actor.userId, roles: actor.roles };
+}
+
+async function run<T>(
+  db: Db, actor: Actor, action: string,
+  fn: (state: ConflictState, me: ConflictActor) => T,
+): Promise<T> {
+  return withLock(actor.organizationId, async () => {
+    const shared = await loadSharedState(db, actor.organizationId);
+    const state = loadState(actor.organizationId);
+    try {
+      const result = fn(state, toActor(actor));
+      await saveSharedState(db, actor.organizationId, state, shared);
+      await writeAuditEvent(db, {
+        organizationId: actor.organizationId, actorId: actor.userId,
+        action, entityType: "ConflictCase", entityId: null,
+        after: { previewSynthetic: true } as never,
+      }).catch(() => undefined);
+      return result;
+    } catch (e) {
+      if (e instanceof ConflictBlockError) {
+        // Blocked gate attempts are audited in the hash chain — persist
+        // that audit entry even though the action itself is refused.
+        await saveSharedState(db, actor.organizationId, state, shared).catch(() => undefined);
+        throw new ValidationError(e.message);
+      }
+      throw e;
+    }
+  });
+}
+
+export async function getConflictOverview(db: Db, actor: Actor) {
+  const me = toActor(actor);
+  if (!isConflictStaff(me)) {
+    throw new ValidationError("Conflict records are firm-internal. Your role has no access to them.");
+  }
+  return withLock(actor.organizationId, async () => {
+    const shared = await loadSharedState(db, actor.organizationId);
+    const state = loadState(actor.organizationId);
+    if (!shared.version) {
+      await saveSharedState(db, actor.organizationId, state, shared).catch(() => undefined);
+    }
+    return {
+      persisted: false as const,
+      demoSeed: isConflictDemoOrg(actor.organizationId),
+      isLawyer: isConflictLawyer(me),
+      parties: listParties(state, actor.organizationId, me),
+      cases: listCases(state, actor.organizationId, me),
+      auditTail: state.audit.filter((e) => e.organizationId === actor.organizationId).slice(-30).reverse(),
+      chain: verifyAuditChain(state),
+      reconstruction: reconstructFromAudit(state, actor.organizationId),
+    };
+  });
+}
+
+export async function addConflictParty(db: Db, actor: Actor, input: AddPartyInput) {
+  return run(db, actor, "conflict.party_add", (state, me) =>
+    addParty(state, actor.organizationId, me, input));
+}
+export async function searchConflictParties(db: Db, actor: Actor, query: PartyQuery) {
+  return run(db, actor, "conflict.search", (state, me) =>
+    searchConflicts(state, actor.organizationId, me, query));
+}
+export async function createIntakeConflictCase(db: Db, actor: Actor, input: CreateCaseInput) {
+  return run(db, actor, "conflict.case_create", (state, me) =>
+    createConflictCase(state, actor.organizationId, me, input));
+}
+export async function requestConflictReview(db: Db, actor: Actor, caseId: string, note: string) {
+  return run(db, actor, "conflict.review_requested", (state, me) =>
+    requestReview(state, actor.organizationId, me, caseId, note));
+}
+export async function dispositionConflictMatch(
+  db: Db, actor: Actor, caseId: string, matchId: string,
+  status: "dismissed" | "confirmed" | "needs_info", note: string,
+) {
+  return run(db, actor, "conflict.match_dispositioned", (state, me) =>
+    dispositionMatch(state, actor.organizationId, me, caseId, matchId, status, note));
+}
+export async function decideConflictCase(
+  db: Db, actor: Actor, caseId: string,
+  decision: "cleared" | "confirmed_conflict", rationale: string, conditions?: string | null,
+) {
+  return run(db, actor, decision === "cleared" ? "conflict.cleared" : "conflict.confirmed",
+    (state, me) => decideCase(state, actor.organizationId, me, caseId, decision, rationale, conditions));
+}
+export async function reopenConflictCase(db: Db, actor: Actor, caseId: string, reason: string) {
+  return run(db, actor, "conflict.reopened", (state, me) =>
+    reopenCase(state, actor.organizationId, me, caseId, reason));
+}
+export async function openMatterFromConflictCase(db: Db, actor: Actor, caseId: string) {
+  return run(db, actor, "conflict.matter_opened", (state, me) =>
+    openMatterFromCase(state, actor.organizationId, me, caseId));
+}
+export async function getConflictCaseHistory(db: Db, actor: Actor, caseId: string) {
+  return run(db, actor, "conflict.history_read", (state, me) =>
+    caseHistory(state, actor.organizationId, me, caseId));
+}
+
+/** Real matter-creation gate: hard-block when the engine holds an
+ *  unresolved case for this client name in this firm. When the
+ *  shared store is unavailable (unit-test fakes) the legacy client
+ *  conflict gate remains the guard; when the store exists but cannot
+ *  be read, fail closed. */
+export async function assertConflictGateForClient(
+  db: Db, actor: Actor, clientName: string,
+): Promise<void> {
+  const delegate = idem(db);
+  if (!delegate?.findUnique) return;
+  await withLock(actor.organizationId, async () => {
+    await loadSharedState(db, actor.organizationId);
+    const state = loadState(actor.organizationId);
+    try {
+      assertNoUnresolvedConflict(state, actor.organizationId, clientName);
+    } catch (e) {
+      if (e instanceof ConflictBlockError) throw new ValidationError(e.message);
+      throw e;
+    }
+  });
+}

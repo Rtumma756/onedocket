@@ -22,6 +22,7 @@ import { notifyFirmRoles, notifyIntakeReviewers, notifyUser } from "./notificati
 import { MAX_FILE_BYTES } from "./documents";
 import { BASIC_SCREENING_LABEL, ScanQuarantineError, isDownloadBlockedScanStatus, scanFields, screenUpload } from "./scan";
 import { holdsBlocking } from "./holds";
+import { assertConflictGateForClient } from "./conflict-engine";
 
 export const INTAKE_STAGES = [
   "draft", "submitted", "in_review", "accepted", "declined",
@@ -387,6 +388,9 @@ export async function acceptIntake(
       "The conflict check for this client has not passed. Run the conflict check and clear any flag before accepting.",
     );
   }
+  // Conflict-engine gate (Preview): unresolved engine case for this
+  // client hard-blocks acceptance too — no bypass around clearance.
+  await assertConflictGateForClient(db, actor, intake.client.name);
   if (!["submitted", "in_review"].includes(intake.status)) {
     throw new ValidationError("Only a submitted request can be accepted.");
   }

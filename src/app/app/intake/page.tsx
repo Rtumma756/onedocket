@@ -27,7 +27,7 @@ async function IntakeContent() {
     return (
       <div>
         <PageHeader title="Intake queue"
-          subtitle={<>Client registrations and case requests, newest first.</>} />
+          subtitle={<>Client registrations and case requests, newest first. Conflict checks and lawyer clearance live in <Link href="/app/conflicts">Conflicts</Link> (Beta, Preview) — an unresolved conflict case hard-blocks acceptance and matter creation.</>} />
         {intakes.length === 0 ? (
           <EmptyState title="No requests yet" body="When a client registers and starts a case, their request appears here for conflict check and acceptance." />
         ) : (
