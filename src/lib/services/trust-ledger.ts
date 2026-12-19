@@ -1120,6 +1120,7 @@ export async function postTrustReceipt(db: Db, actor: Actor, input: PostTrustRec
       await emitOutboxEvent(db, {
         organizationId: actor.organizationId, type: "trust.receipt.posted",
         entityType: "TrustLedgerEntry", entityId: entry.id,
+        dedupeKey: `receipt:${entry.id}`,
         data: { entryId: entry.id, accountId: entry.financialAccountId, amountCents: entry.amountCents.toString(), method: entry.method },
       }).catch(() => undefined);
       return entry;

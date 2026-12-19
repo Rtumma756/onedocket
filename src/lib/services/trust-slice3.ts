@@ -20,8 +20,9 @@ import {
 } from "../access";
 import { emitOutboxEvent } from "./api-platform";
 import {
-  accountBalances, clientBalanceCents, isLicensee, ledgerAvailable, lockScopes,
-  matterBalanceCents, requireFirmTrustRead, resolveTrustAccount, assertClientSpecific,
+  accountBalances, assertAvailable, clientBalanceCents, inTx, isLicensee,
+  ledgerAvailable, lockScopes, matterBalanceCents, requireFirmTrustRead,
+  requireLicenseeApprover, resolveTrustAccount, assertClientSpecific,
   sumActiveReservations,
 } from "./trust-ledger";
 import {
@@ -29,9 +30,10 @@ import {
   buildTrustEventPayload, createRequisition as coreCreate, emptySlice3State,
   enterRequisition as coreEnter, escalateOverdueReviews, executeRequisition as coreExecute,
   getRequisition, grantSigningAuthority as coreGrant, markExecutionFailed as coreFail,
-  recordConfirmation as coreConfirmation, recordEvent, rejectRequisition as coreReject,
-  reviewConfirmation as coreReview, revokeSigningAuthority as coreRevoke,
-  signRequisition as coreSign, Slice3BlockError,
+  assertNoOverdraw, recordConfirmation as coreConfirmation, recordEvent,
+  rejectRequisition as coreReject, reviewConfirmation as coreReview,
+  revokeSigningAuthority as coreRevoke, signRequisition as coreSign,
+  signedMonthsFromState, Slice3BlockError, torontoBankingDaysBetween,
   type Availability, type Slice3Actor, type Slice3State,
 } from "./trust-slice3-core";
 
@@ -217,47 +219,75 @@ async function notifyAlerts(db: Db, actor: Actor, ctx: Slice3Context, beforeCoun
 async function flushEvents(db: Db, actor: Actor, ctx: Slice3Context, beforeCount: number) {
   if (!ctx.persisted) return;
   for (const event of ctx.state.events.slice(beforeCount)) {
+    // H2: dedupe/idempotency key — a save failure + retry (or a
+    // re-flush) finds the existing outbox event instead of fanning
+    // the same trust event out twice.
     await emitOutboxEvent(db, {
       organizationId: actor.organizationId, type: event.type,
       entityType: "ElectronicTransferRequisition", entityId: event.entityId,
-      data: buildTrustEventPayload(event.payload),
+      dedupeKey: event.dedupeKey,
+      data: buildTrustEventPayload({ ...event.payload, dedupeKey: event.dedupeKey }),
     }).then(() => { event.delivery = "outbox"; }).catch(() => undefined);
   }
+}
+
+/** H2 (Preview + same-instance persisted): serialize Slice 3
+ *  mutations per firm so two concurrent authorizations cannot both
+ *  pass the overdraw check on stale availability. Cross-instance
+ *  persisted concurrency still needs the transaction rework labelled
+ *  migration-blocked in the delivery doc — this lock does not claim
+ *  to fix that. */
+const slice3Locks = new Map<string, Promise<unknown>>();
+export function withSlice3Lock<T>(organizationId: string, fn: () => Promise<T>): Promise<T> {
+  const prior = slice3Locks.get(organizationId) ?? Promise.resolve();
+  const next = prior.then(fn, fn);
+  slice3Locks.set(organizationId, next.catch(() => undefined));
+  return next;
 }
 
 async function run<T>(
   db: Db, actor: Actor, action: string,
   fn: (ctx: Slice3Context, me: Slice3Actor) => Promise<T> | T,
 ): Promise<T> {
-  const ctx = await loadSlice3(db, actor.organizationId);
-  const me = await slice3Actor(db, actor);
-  const alertsBefore = ctx.state.alerts.length;
-  const eventsBefore = ctx.state.events.length;
-  try {
-    const result = await fn(ctx, me);
-    await flushEvents(db, actor, ctx, eventsBefore);
-    await saveSlice3(db, ctx);
-    await notifyAlerts(db, actor, ctx, alertsBefore);
-    const entityId = (result as { id?: string })?.id ?? null;
-    await audit(db, actor, action, entityId, { persisted: ctx.persisted });
-    return result;
-  } catch (e) {
-    if (e instanceof Slice3BlockError) {
-      await audit(db, actor, "trust.blocked", null, { attempted: action, code: e.code, reason: e.message });
+  return withSlice3Lock(actor.organizationId, async () => {
+    const ctx = await loadSlice3(db, actor.organizationId);
+    const me = await slice3Actor(db, actor);
+    const alertsBefore = ctx.state.alerts.length;
+    const eventsBefore = ctx.state.events.length;
+    try {
+      const result = await fn(ctx, me);
+      // H2: persist BEFORE webhook fan-out (previously flush-then-save
+      // duplicated events when the save failed and the caller
+      // retried), then persist the delivery flags after fan-out.
+      await saveSlice3(db, ctx);
+      await flushEvents(db, actor, ctx, eventsBefore);
+      if (ctx.persisted && ctx.state.events.length > eventsBefore) await saveSlice3(db, ctx);
+      await notifyAlerts(db, actor, ctx, alertsBefore);
+      const entityId = (result as { id?: string })?.id ?? null;
+      await audit(db, actor, action, entityId, { persisted: ctx.persisted });
+      return result;
+    } catch (e) {
+      if (e instanceof Slice3BlockError) {
+        await audit(db, actor, "trust.blocked", null, { attempted: action, code: e.code, reason: e.message });
+      }
+      toValidation(e);
     }
-    toValidation(e);
-  }
+  });
 }
 
 // ---------- read model ----------
 export async function getSlice3Overview(db: Db, actor: Actor) {
   requireFirmTrustRead(actor);
+  return withSlice3Lock(actor.organizationId, async () => {
   const ctx = await loadSlice3(db, actor.organizationId);
   const alertsBefore = ctx.state.alerts.length;
   const eventsBefore = ctx.state.events.length;
+  // Escalation sweep on page/overview load (no cron — labelled in UI;
+  // born-overdue confirmations already alerted at upload, H1).
   escalateOverdueReviews(ctx.state, actor.organizationId);
-  await flushEvents(db, actor, ctx, eventsBefore);
   await saveSlice3(db, ctx);
+  await flushEvents(db, actor, ctx, eventsBefore);
+  if (ctx.persisted && ctx.state.events.length > eventsBefore) await saveSlice3(db, ctx);
   await notifyAlerts(db, actor, ctx, alertsBefore);
   return {
     persisted: ctx.persisted,
@@ -269,6 +299,7 @@ export async function getSlice3Overview(db: Db, actor: Actor) {
     alerts: [...ctx.state.alerts].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30),
     events: [...ctx.state.events].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30),
   };
+  });
 }
 
 // ---------- mutations ----------
@@ -313,9 +344,15 @@ export async function enterForm9a(db: Db, actor: Actor, id: string, entryReferen
 export async function form9aAvailability(
   db: Db, actor: Actor, state: Slice3State,
   r: { debitAccountId: string; clientId: string; matterId: string; id: string },
+  persisted = false,
 ): Promise<Availability> {
+  // M1: in persisted mode the real TrustReservation created at
+  // authorize is already subtracted inside availableCents /
+  // sumActiveReservations — subtracting the synthetic copy too
+  // double-counted and falsely blocked. Synthetic subtraction is
+  // Preview-only, where no real reservation exists.
   const synthetic = (filter: (x: Slice3State["requisitions"][number]) => boolean) =>
-    state.requisitions
+    persisted ? 0n : state.requisitions
       .filter((x) => x.id !== r.id && x.reservationStatus === "active" && filter(x))
       .reduce((s, x) => s + BigInt(x.amountCents), 0n);
   if (!(await ledgerAvailable(db))) {
@@ -355,7 +392,7 @@ export async function authorizeForm9a(db: Db, actor: Actor, id: string, signatur
   requireOrgPermission(actor, "trust", "approve");
   return run(db, actor, "trust.form9a.authorized", async (ctx, me) => {
     const r = getRequisition(ctx.state, actor.organizationId, id);
-    const availability = await form9aAvailability(db, actor, ctx.state, r);
+    const availability = await form9aAvailability(db, actor, ctx.state, r, ctx.persisted);
     const authorized = coreAuthorize(ctx.state, actor.organizationId, me, id, { signature, availability });
     if (ctx.persisted) {
       // Real TrustReservation so Slice 1 availability sees the hold.
@@ -393,10 +430,47 @@ export async function executeForm9a(
 ) {
   requireOrgPermission(actor, "trust", "write");
   return run(db, actor, "trust.form9a.executed", async (ctx, me) => {
-    const approverIsLicensee = input.backdateApprovedById
-      ? await isLicensee(db, input.backdateApprovedById) : false;
+    const before = getRequisition(ctx.state, actor.organizationId, id);
+    const valueDate = input.valueDate ?? new Date();
+    // H3: backdate approver must be an org-scoped, active licensee
+    // with a trust-approve role, and never the executor themself
+    // (requireLicenseeApprover enforces all of that; core re-checks
+    // self-approval). Validated whenever an approver is named, and
+    // required by core when backdating >5 Toronto banking days.
+    let approverIsLicensee = false;
+    if (input.backdateApprovedById) {
+      await requireLicenseeApprover(
+        db, actor, input.backdateApprovedById, "trust.form9a.backdate",
+        "Backdating a Form 9A execution more than 5 business days",
+      );
+      approverIsLicensee = true;
+    } else if (torontoBankingDaysBetween(valueDate, new Date()) > 5) {
+      throw new ValidationError(
+        "Blocked: backdating more than 5 business days needs a recorded reason and approval by a different licensee in your firm who holds a trust-approve role.",
+      );
+    }
+    // H2: availability is RE-CHECKED at execute, before any mutation
+    // — an expired reservation no longer subtracts, so authorize-time
+    // availability alone could overdraw by execution time. Preview
+    // checks synthetic availability (own reservation excluded);
+    // persisted mode re-checks inside the posting transaction below
+    // via Slice 1 assertAvailable (own reservation excluded).
+    if (before.status === "authorized" && !ctx.persisted) {
+      const availability = await form9aAvailability(db, actor, ctx.state, before, false);
+      try {
+        assertNoOverdraw(BigInt(before.amountCents), availability);
+      } catch (e) {
+        if (e instanceof Slice3BlockError) {
+          throw new Slice3BlockError(e.code, `${e.message} (Re-checked at execution — funds available at authorization are no longer available.)`);
+        }
+        throw e;
+      }
+    }
     const r = coreExecute(ctx.state, actor.organizationId, me, id, {
       bankReference: input.bankReference, valueDate: input.valueDate,
+      // H3 wiring: signed months from trust.reconciliation.signed
+      // events in the event log (Slice 4 source; empty until then).
+      signedMonths: signedMonthsFromState(ctx.state, actor.organizationId),
       backdateReason: input.backdateReason, backdateApprovedById: input.backdateApprovedById,
       backdateApproverIsLicensee: approverIsLicensee,
     });
@@ -404,29 +478,48 @@ export async function executeForm9a(
       // Post the disbursement to the real ledger, linked to the 9A;
       // consume the reservation. (Preview-synthetic mode never does
       // this — real balances stay untouched, labelled in the UI.)
-      await lockScopes(db, actor.organizationId, {
-        accountId: r.debitAccountId, clientId: r.clientId, matterId: r.matterId,
-      }).catch(() => undefined);
-      const entry = await db.trustLedgerEntry.create({
-        data: {
-          organizationId: actor.organizationId, financialAccountId: r.debitAccountId,
-          clientId: r.clientId, matterId: r.matterId,
-          direction: "disbursement", entryKind: "disbursement",
-          amountCents: BigInt(r.amountCents), method: r.method,
-          documentNumber: r.bankReference, counterpartyName: r.creditAccountHolder,
-          counterpartyType: "third_party", purposeCode: r.purposeCode,
-          purposeDetail: `Form 9A ${r.number}${r.purposeDetail ? ` — ${r.purposeDetail}` : ""}`,
-          valueDate: r.valueDate ? new Date(r.valueDate) : new Date(),
-          idempotencyKey: `form9a:${r.id}`,
-          postedById: actor.userId, authorizedById: r.authorizedById,
-        },
+      // H2: ONE transaction — advisory locks (meaningful only inside
+      // a tx), Slice 1 availability re-check excluding this
+      // requisition's own reservation, idempotent ledger create
+      // (form9a:<id>), reservation consume. If the transaction
+      // fails, nothing posts and the requisition state is not saved
+      // (run() saves only after this returns).
+      const entryId = await inTx(db, async (tx) => {
+        await lockScopes(tx, actor.organizationId, {
+          accountId: r.debitAccountId, clientId: r.clientId, matterId: r.matterId,
+        });
+        const existing = await tx.trustLedgerEntry.findFirst({
+          where: { organizationId: actor.organizationId, idempotencyKey: `form9a:${r.id}` },
+          select: { id: true },
+        });
+        if (existing) return existing.id;
+        await assertAvailable(tx, actor.organizationId, {
+          accountId: r.debitAccountId, clientId: r.clientId, matterId: r.matterId,
+          amountCents: BigInt(r.amountCents),
+          excludeReservationId: r.reservationId ?? undefined,
+        });
+        const entry = await tx.trustLedgerEntry.create({
+          data: {
+            organizationId: actor.organizationId, financialAccountId: r.debitAccountId,
+            clientId: r.clientId, matterId: r.matterId,
+            direction: "disbursement", entryKind: "disbursement",
+            amountCents: BigInt(r.amountCents), method: r.method,
+            documentNumber: r.bankReference, counterpartyName: r.creditAccountHolder,
+            counterpartyType: "third_party", purposeCode: r.purposeCode,
+            purposeDetail: `Form 9A ${r.number}${r.purposeDetail ? ` — ${r.purposeDetail}` : ""}`,
+            valueDate: r.valueDate ? new Date(r.valueDate) : new Date(),
+            idempotencyKey: `form9a:${r.id}`,
+            postedById: actor.userId, authorizedById: r.authorizedById,
+          },
+        });
+        if (r.reservationId) {
+          await tx.trustReservation.updateMany({
+            where: { id: r.reservationId, status: "active" }, data: { status: "consumed" },
+          });
+        }
+        return entry.id;
       });
-      r.ledgerEntryId = entry.id;
-      if (r.reservationId) {
-        await db.trustReservation.updateMany({
-          where: { id: r.reservationId, status: "active" }, data: { status: "consumed" },
-        }).catch(() => undefined);
-      }
+      r.ledgerEntryId = entryId;
     }
     recordEvent(ctx.state, actor.organizationId, "trust.disbursement.posted", r.id,
       `disbursement:${r.id}`,
@@ -454,8 +547,24 @@ export async function recordForm9aConfirmation(
   input: Parameters<typeof coreConfirmation>[4],
 ) {
   requireOrgPermission(actor, "trust", "write");
-  return run(db, actor, "trust.form9a.confirmation", (ctx, me) =>
-    coreConfirmation(ctx.state, actor.organizationId, me, id, input));
+  return run(db, actor, "trust.form9a.confirmation", async (ctx, me) => {
+    // M3: debit-account compare against the masked account number on
+    // file for the requisition's debit trust account (when captured;
+    // legacy accounts without it are labelled unverifiable in the UI,
+    // never silently passed).
+    const r = getRequisition(ctx.state, actor.organizationId, id);
+    let expectedDebitAccountMasked: string | null = null;
+    if (await ledgerAvailable(db)) {
+      const account = await db.financialAccount.findFirst({
+        where: { id: r.debitAccountId, organizationId: actor.organizationId },
+        select: { accountNumberMasked: true },
+      }).catch(() => null);
+      expectedDebitAccountMasked = account?.accountNumberMasked ?? null;
+    }
+    return coreConfirmation(ctx.state, actor.organizationId, me, id, {
+      ...input, expectedDebitAccountMasked,
+    });
+  });
 }
 
 export async function reviewForm9a(db: Db, actor: Actor, id: string, input: Parameters<typeof coreReview>[4]) {

@@ -13,7 +13,6 @@
 // electronic-transfer wording is unconfirmed against the current
 // consolidation (official LSO page was unreachable 2026-12-18;
 // secondary sources only) and the G1 lawyer's reading wins.
-import { addBusinessDays, businessDaysBetween, isBusinessDay } from "./trust-ledger";
 
 export const SLICE3_BETA_WORDING =
   "Beta. Trust accounting designed against LSO By-Law 9; high-level validation by Ana (Ontario lawyer) only — " +
@@ -36,6 +35,10 @@ export const SLICE3_AGGREGATE_CAP_LABEL =
   "Aggregate cap period is the calendar month (firm policy, for G1 confirmation).";
 export const SLICE3_EXPIRY_LABEL =
   "SigningAuthority expiry is capped at 12 months (firm policy, for G1 confirmation).";
+export const SLICE3_SIGNED_MONTH_LABEL =
+  "Signed-month block is wired to trust.reconciliation.signed events (the Slice 4 monthly-package signing source, not built yet — so no month is signed until Slice 4 records one). Posting into a signed month is hard-blocked once that source exists.";
+export const SLICE3_BANKING_CLOCK_LABEL =
+  "Banking days use the America/Toronto clock (Ontario holidays); review is due by close of the next Toronto banking day.";
 
 export const DISABLED_SLICE3_PATHS = [
   { key: "card", label: "Card payments — unavailable (card workflow not built; fees never charged to trust)" },
@@ -159,19 +162,82 @@ export function getRequisition(state: Slice3State, orgId: string, id: string): R
   return r!;
 }
 
-// ---------- banking calendar (Mon-Fri excl. Ontario holidays) ----------
-export const isBankingDay = isBusinessDay;
-/** Close of the next banking day after execution (s.12 review due). */
+// ---------- banking calendar (America/Toronto, M2 fix) ----------
+// Ontario statutory holidays (observed). Maintained list through
+// 2028; Slice 4 owns the full banking calendar. Weekends (Toronto
+// calendar) are never banking days. All day boundaries are Toronto
+// dates, never UTC dates — an evening execution in Toronto must not
+// roll into the next UTC day.
+export const ONTARIO_HOLIDAYS_TORONTO = new Set([
+  "2026-01-01", "2026-02-16", "2026-04-03", "2026-05-18", "2026-07-01",
+  "2026-08-03", "2026-09-07", "2026-10-12", "2026-12-25", "2026-12-28",
+  "2027-01-01", "2027-02-15", "2027-03-26", "2027-05-24", "2027-07-01",
+  "2027-08-02", "2027-09-06", "2027-10-11", "2027-12-24", "2027-12-27",
+  "2027-12-31", "2028-02-21", "2028-04-14", "2028-05-22", "2028-07-03",
+  "2028-08-07", "2028-09-04", "2028-10-09", "2028-12-25", "2028-12-26",
+]);
+const torontoFmt = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Toronto", year: "numeric", month: "2-digit", day: "2-digit",
+});
+/** Toronto calendar date ("YYYY-MM-DD") for an instant. */
+export function torontoDateString(at: Date): string {
+  const parts = Object.fromEntries(torontoFmt.formatToParts(at).map((x) => [x.type, x.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+export function torontoMonthString(at: Date): string {
+  return torontoDateString(at).slice(0, 7);
+}
+function addCalendarDays(dateStr: string, days: number): string {
+  const d = new Date(`${dateStr}T12:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+export function isTorontoBankingDay(dateStr: string): boolean {
+  const day = new Date(`${dateStr}T12:00:00.000Z`).getUTCDay();
+  if (day === 0 || day === 6) return false;
+  return !ONTARIO_HOLIDAYS_TORONTO.has(dateStr);
+}
+export const isBankingDay = (d: Date): boolean => isTorontoBankingDay(torontoDateString(d));
+/** UTC instant of 23:59:59.999 Toronto time on a Toronto date. */
+export function torontoCloseOfDay(dateStr: string): Date {
+  // Offset via Intl: guess UTC, read Toronto wall time, correct once
+  // (a second pass covers DST transition days).
+  let guess = new Date(`${dateStr}T23:59:59.999Z`);
+  for (let i = 0; i < 2; i++) {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Toronto", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    }).formatToParts(guess).map((x) => [x.type, x.value]));
+    const wallAsUtc = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second, 999);
+    const target = Date.UTC(+dateStr.slice(0, 4), +dateStr.slice(5, 7) - 1, +dateStr.slice(8, 10), 23, 59, 59, 999);
+    const diff = target - wallAsUtc;
+    if (diff === 0) break;
+    guess = new Date(guess.getTime() + diff);
+  }
+  return guess;
+}
+/** Close of the next Toronto banking day after execution (s.12 review due). */
 export function nextBankingDayReviewDue(executedAt: Date): Date {
-  const due = addBusinessDays(executedAt, 1);
-  due.setUTCHours(23, 59, 59, 999);
-  return due;
+  let dateStr = addCalendarDays(torontoDateString(executedAt), 1);
+  while (!isTorontoBankingDay(dateStr)) dateStr = addCalendarDays(dateStr, 1);
+  return torontoCloseOfDay(dateStr);
+}
+/** Toronto banking days in (fromDate, toDate] by Toronto calendar date. */
+export function torontoBankingDaysBetween(from: Date, to: Date): number {
+  let count = 0;
+  let dateStr = torontoDateString(from);
+  const end = torontoDateString(to);
+  while (dateStr < end) {
+    dateStr = addCalendarDays(dateStr, 1);
+    if (isTorontoBankingDay(dateStr)) count++;
+  }
+  return count;
 }
 export function escalationLevelFor(dueAt: Date, now: Date): 0 | 1 | 2 {
   if (now <= dueAt) return 0;
-  const overdueBankingDays = businessDaysBetween(dueAt, now);
+  const overdueBankingDays = torontoBankingDaysBetween(dueAt, now);
   if (overdueBankingDays >= 2) return 2; // Day+2 -> Firm Owner
-  return 1; // Day+1 -> authorizer
+  return 1; // Day+1 (or first overdue day) -> authorizer
 }
 
 // ---------- SigningAuthority (#20) ----------
@@ -245,6 +311,17 @@ export function activeAuthorityFor(
     a.organizationId === orgId && a.userId === userId && !a.revokedAt &&
     new Date(a.effectiveFrom) <= at && at <= new Date(a.effectiveTo)) ?? null;
 }
+export type SigningAuthorityStatus = "active" | "revoked" | "expired" | "not_yet_effective";
+/** M5: pill/status must reflect expiry and future effectiveness,
+ *  not just revocation. */
+export function signingAuthorityStatus(
+  a: Pick<SigningAuthority, "revokedAt" | "effectiveFrom" | "effectiveTo">, at: Date = new Date(),
+): SigningAuthorityStatus {
+  if (a.revokedAt) return "revoked";
+  if (at < new Date(a.effectiveFrom)) return "not_yet_effective";
+  if (at > new Date(a.effectiveTo)) return "expired";
+  return "active";
+}
 /** A non-licensee may only ENTER (never authorize, §10) and only with
  *  an active, bonded SigningAuthority inside both caps. Licensees
  *  enter under their licence. Every non-licensee use is logged and
@@ -266,9 +343,9 @@ export function assertMayEnter(
   if (amountCents > BigInt(a.perTransactionCapCents)) {
     block("per_txn_cap", "Blocked: this amount is over your SigningAuthority per-transaction cap.");
   }
-  const month = at.toISOString().slice(0, 7);
+  const month = torontoMonthString(at);
   const usedThisMonth = a.uses
-    .filter((u) => u.at.slice(0, 7) === month)
+    .filter((u) => torontoMonthString(new Date(u.at)) === month)
     .reduce((s, u) => s + BigInt(u.amountCents), 0n);
   if (usedThisMonth + amountCents > BigInt(a.aggregateCapCents)) {
     block("aggregate_cap", "Blocked: this amount would exceed your SigningAuthority aggregate cap for this calendar month (firm policy period).");
@@ -292,7 +369,16 @@ export function addSourceDocument(
     block("doc_type", `Choose a typed source document (${SOURCE_DOC_TYPES.join(", ")}).`);
   }
   if (!input.reference.trim()) block("doc_ref", "Enter the document reference (vault id / file reference).");
-  getRequisition(state, orgId, input.requisitionId);
+  const req = getRequisition(state, orgId, input.requisitionId);
+  // M4: the source-doc record is frozen once reviewed (or rejected) —
+  // evidence cannot be added after the licensee review sign-off.
+  if (req.status === "reviewed" || req.status === "rejected") {
+    block("doc_frozen", `Blocked: source documents cannot be added after the requisition is ${req.status} — the reviewed evidence record is frozen.`);
+  }
+  const duplicate = state.sourceDocuments.some((d) =>
+    d.requisitionId === input.requisitionId && d.docType === input.docType &&
+    d.reference.trim().toLowerCase() === input.reference.trim().toLowerCase());
+  if (duplicate) block("doc_duplicate", "Blocked: that typed source document reference is already attached to this requisition.");
   const doc: SourceDocument = {
     id: slice3Id("srcdoc"), organizationId: orgId, requisitionId: input.requisitionId,
     docType: input.docType as SourceDocType, reference: input.reference.trim(),
@@ -454,6 +540,20 @@ export function rejectRequisition(
   return r;
 }
 
+/** H3 wiring: signed months are derived from the trust event log's
+ *  trust.reconciliation.signed events (payload.month = "YYYY-MM") —
+ *  the Slice 4 monthly-package signing source. Until Slice 4 records
+ *  one, the list is truthfully empty; once it does, execute blocks
+ *  posting into that month with no further code change. */
+export function signedMonthsFromState(state: Slice3State, orgId: string): string[] {
+  const months = new Set<string>();
+  for (const e of state.events) {
+    if (e.organizationId !== orgId || e.type !== "trust.reconciliation.signed") continue;
+    const month = (e.payload as { month?: unknown }).month;
+    if (typeof month === "string" && /^\d{4}-\d{2}$/.test(month)) months.add(month);
+  }
+  return [...months].sort();
+}
 export interface ExecuteInput {
   bankReference: string; executedAt?: Date; valueDate?: Date;
   signedMonths?: string[]; // "YYYY-MM" months already signed (Slice 4 package)
@@ -469,14 +569,29 @@ export function executeRequisition(
   if (!input.bankReference.trim()) block("bank_ref", "Record the bank execution reference. SecurCase never moves money — this records the external bank execution.");
   const executedAt = input.executedAt ?? now ?? new Date();
   const valueDate = input.valueDate ?? executedAt;
-  const month = valueDate.toISOString().slice(0, 7);
+  const at = now ?? new Date();
+  // H3: future-dated disbursements are hard-blocked (Toronto date, so
+  // a same-day value date entered in the morning is not "future").
+  if (torontoDateString(valueDate) > torontoDateString(at)) {
+    block("future_value_date", "Blocked: the value date cannot be in the future. Record the bank execution with its actual value date.");
+  }
+  if (torontoDateString(executedAt) > torontoDateString(at)) {
+    block("future_execution", "Blocked: the bank execution date cannot be in the future.");
+  }
+  const month = torontoMonthString(valueDate);
   if ((input.signedMonths ?? []).includes(month)) {
     block("signed_month", `Blocked: ${month} is a signed month — post in the current month with a value date and reason instead of backdating into a signed package.`);
   }
-  const backdated = businessDaysBetween(valueDate, now ?? new Date());
+  const backdated = torontoBankingDaysBetween(valueDate, at);
   if (backdated > 5) {
     if (!input.backdateReason?.trim() || !input.backdateApprovedById || !input.backdateApproverIsLicensee) {
       block("backdate", "Blocked: backdating more than 5 business days needs a recorded reason and licensee approval.");
+    }
+    // H3: no self-approval — the approver must be a different person
+    // from the executor (service additionally org-scopes the approver
+    // and requires a trust-approve role).
+    if (input.backdateApprovedById === actor.userId) {
+      block("backdate_self_approval", "Blocked: backdate approval cannot be your own — a different licensee in your firm must approve a backdate of more than 5 business days.");
     }
     r.backdateReason = input.backdateReason.trim();
     r.backdateApprovedById = input.backdateApprovedById;
@@ -520,6 +635,38 @@ export function markExecutionFailed(
 export interface ConfirmationInput {
   documentReference: string; debitAccountMasked: string; destinationInstitution: string;
   destinationAccountMasked: string; amountCents: bigint; bankExecutedAt: Date;
+  /** Masked debit trust account on file, when captured — compared
+   *  against the confirmation's debit account (M3). Null/absent =
+   *  not captured on the account record, so debit compare is
+   *  labelled unverifiable rather than silently passed. */
+  expectedDebitAccountMasked?: string | null;
+}
+export type ConfirmationMismatchKind =
+  | "amount" | "destination_institution" | "destination_account" | "debit_account";
+const maskedDigits = (v: string) => v.replace(/\D/g, "").slice(-4);
+const normalizeInstitution = (v: string) =>
+  v.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+/** M3: structured compare of the bank confirmation against the signed
+ *  requisition — amount, destination institution, destination
+ *  account (masked) and debit account (masked, when on file). */
+export function confirmationMismatches(
+  r: Pick<Requisition, "amountCents" | "creditInstitution" | "creditAccountMasked">,
+  input: ConfirmationInput,
+): ConfirmationMismatchKind[] {
+  const kinds: ConfirmationMismatchKind[] = [];
+  if (input.amountCents !== BigInt(r.amountCents)) kinds.push("amount");
+  if (normalizeInstitution(input.destinationInstitution) !== normalizeInstitution(r.creditInstitution)) {
+    kinds.push("destination_institution");
+  }
+  if (!maskedDigits(input.destinationAccountMasked) ||
+      maskedDigits(input.destinationAccountMasked) !== maskedDigits(r.creditAccountMasked)) {
+    kinds.push("destination_account");
+  }
+  if (input.expectedDebitAccountMasked && maskedDigits(input.expectedDebitAccountMasked) &&
+      maskedDigits(input.debitAccountMasked) !== maskedDigits(input.expectedDebitAccountMasked)) {
+    kinds.push("debit_account");
+  }
+  return kinds;
 }
 export function recordConfirmation(
   state: Slice3State, orgId: string, actor: Slice3Actor, id: string, input: ConfirmationInput, now?: Date,
@@ -529,6 +676,18 @@ export function recordConfirmation(
     block("state", `A bank confirmation can only be recorded after external execution (this requisition is ${r.status}).`);
   }
   if (!input.documentReference.trim()) block("doc_ref", "Attach the bank confirmation document reference (structured confirmation, #18).");
+  if (input.amountCents <= 0n) block("amount", "Blocked: a bank confirmation amount must be greater than zero.");
+  if (!input.destinationInstitution.trim()) block("destination", "Record the destination institution shown on the bank confirmation.");
+  if (!maskedDigits(input.destinationAccountMasked) || input.destinationAccountMasked.replace(/\D/g, "").length > 4) {
+    block("masked", "Record only the last 4 digits of the destination account from the confirmation — never the full account number.");
+  }
+  if (!maskedDigits(input.debitAccountMasked) || input.debitAccountMasked.replace(/\D/g, "").length > 4) {
+    block("masked", "Record only the last 4 digits of the debit trust account from the confirmation.");
+  }
+  if (torontoDateString(input.bankExecutedAt) > torontoDateString(now ?? new Date())) {
+    block("future_confirmation", "Blocked: the bank confirmation execution date cannot be in the future.");
+  }
+  const mismatches = confirmationMismatches(r, input);
   const confirmation: BankConfirmation = {
     id: slice3Id("bankconf"), organizationId: orgId, requisitionId: r.id,
     documentReference: input.documentReference.trim(),
@@ -552,24 +711,35 @@ export function recordConfirmation(
   });
   r.status = "confirmation_received";
   touch(r, actor, "confirmation_received", now,
-    confirmation.amountMatchesRequisition ? "amount matches requisition" : "AMOUNT MISMATCH vs requisition");
+    mismatches.length === 0
+      ? "amount, destination and debit account match requisition"
+      : `CONFIRMATION MISMATCH vs requisition: ${mismatches.join(", ")}`);
   // Review task is born on confirmation upload; due date was set at
-  // execution (next banking day). Late upload shows overdue at once.
+  // execution (next banking day). H1 fix: a late upload is born
+  // overdue and must alert AT CREATION for every level already
+  // reached (Day+1 authorizer, Day+2 Owner) — previously the task
+  // was created already at level 2 and the sweep, which only alerts
+  // on a level increase, never fired.
   const dueAt = r.reviewDueAt ?? nextBankingDayReviewDue(new Date(r.executedAt!)).toISOString();
-  state.reviewTasks.push({
+  const bornLevel = escalationLevelFor(new Date(dueAt), now ?? new Date());
+  const task: ReviewTask = {
     id: slice3Id("review"), organizationId: orgId, requisitionId: r.id,
     assigneeUserId: r.authorizedById, dueAt, status: "open",
-    escalationLevel: escalationLevelFor(new Date(dueAt), now ?? new Date()), createdAt: nowIso(now),
-  });
-  if (!confirmation.amountMatchesRequisition) {
+    escalationLevel: bornLevel, createdAt: nowIso(now),
+  };
+  state.reviewTasks.push(task);
+  for (let level = 1; level <= bornLevel; level++) {
+    raiseEscalationAlert(state, orgId, task, level as 1 | 2, now ?? new Date());
+  }
+  if (mismatches.length > 0) {
     state.alerts.push({
       id: slice3Id("alert"), organizationId: orgId, kind: "trust.confirmation_mismatch",
       requisitionId: r.id, forRole: "authorizer", forUserId: r.authorizedById,
-      message: `Bank confirmation amount does not match Form 9A ${r.number} — review before closing.`,
+      message: `Bank confirmation does not match Form 9A ${r.number} (${mismatches.join(", ")}) — review before closing.`,
       emailStatus: "disabled_no_provider", createdAt: nowIso(now),
     });
     recordEvent(state, orgId, "trust.alert.raised", r.id, `alert:confirmation_mismatch:${r.id}`,
-      { requisitionId: r.id, amountCents: r.amountCents, alertKind: "confirmation_mismatch" }, now);
+      { requisitionId: r.id, amountCents: r.amountCents, alertKind: "confirmation_mismatch", mismatchKinds: mismatches }, now);
   }
   return confirmation;
 }
@@ -586,8 +756,16 @@ export function reviewConfirmation(
     block("state", `Only a requisition with a received confirmation can be reviewed (this one is ${r.status}).`);
   }
   if (!actor.isLicensee) block("licensee_review", "Blocked: the next-banking-day confirmation review is a licensee step.");
+  // M3: no self-review — the authorizer (or the person who uploaded
+  // the confirmation) cannot sign off their own confirmation review.
+  if (actor.userId === r.authorizedById) {
+    block("self_review", "Blocked: no self-review — the licensee who authorized this transfer cannot review its bank confirmation. A different licensee must compare, annotate and sign.");
+  }
   const c = state.confirmations.find((x) => x.requisitionId === r.id && x.organizationId === orgId);
   if (!c) block("not_found", "No structured bank confirmation is linked to this requisition.");
+  if (actor.userId === c!.uploadedById) {
+    block("self_review", "Blocked: no self-review — the person who uploaded this bank confirmation cannot sign its review. A different licensee must compare, annotate and sign.");
+  }
   if (!input.comparedToRequisition) {
     block("compare", "Compare the bank confirmation to the signed Form 9A and confirm the comparison before signing the review.");
   }
@@ -609,30 +787,43 @@ export function reviewConfirmation(
   return r;
 }
 
+/** One escalation alert + event per task per level (dedupe-keyed, so
+ *  creation-time alerts and later sweeps never double-fire). */
+export function raiseEscalationAlert(
+  state: Slice3State, orgId: string, task: ReviewTask, level: 1 | 2, now: Date,
+): Slice3Alert {
+  const r = state.requisitions.find((x) => x.id === task.requisitionId);
+  const alert: Slice3Alert = {
+    id: slice3Id("alert"), organizationId: orgId, kind: "trust.confirmation_review_overdue",
+    requisitionId: task.requisitionId,
+    forRole: level === 2 ? "owner" : "authorizer",
+    forUserId: level === 2 ? null : (r?.authorizedById ?? task.assigneeUserId),
+    message: `Confirmation review for Form 9A ${r?.number ?? task.requisitionId} is overdue (due ${torontoDateString(new Date(task.dueAt))}). ` +
+      (level === 2 ? "Escalated to the Firm Owner." : "Escalated to the authorizer.") +
+      ` ${SLICE3_EMAIL_LABEL}`,
+    emailStatus: "disabled_no_provider", createdAt: now.toISOString(),
+  };
+  state.alerts.push(alert);
+  recordEvent(state, orgId, "trust.alert.raised", task.requisitionId,
+    `alert:review_overdue:${task.id}:${level}`,
+    { requisitionId: task.requisitionId, amountCents: r?.amountCents ?? "0", alertKind: "confirmation_review_overdue", escalationLevel: level }, now);
+  return alert;
+}
+
 /** Sweep overdue review tasks: Day+1 authorizer, Day+2 Owner,
- *  in-app only (email labelled disabled). Idempotent per level. */
+ *  in-app only (email labelled disabled). Idempotent per level;
+ *  alerts for every level crossed since the last sweep, and is also
+ *  run at confirmation upload via born-overdue creation alerts (H1).
+ *  Note: there is no cron — the sweep runs when the 9A page/overview
+ *  loads and at confirmation upload, labelled in the UI. */
 export function escalateOverdueReviews(state: Slice3State, orgId: string, now = new Date()): Slice3Alert[] {
   const created: Slice3Alert[] = [];
   for (const task of state.reviewTasks.filter((t) => t.organizationId === orgId && t.status === "open")) {
     const level = escalationLevelFor(new Date(task.dueAt), now);
-    if (level > task.escalationLevel) {
-      task.escalationLevel = level;
-      const r = state.requisitions.find((x) => x.id === task.requisitionId);
-      const alert: Slice3Alert = {
-        id: slice3Id("alert"), organizationId: orgId, kind: "trust.confirmation_review_overdue",
-        requisitionId: task.requisitionId,
-        forRole: level === 2 ? "owner" : "authorizer",
-        forUserId: level === 2 ? null : (r?.authorizedById ?? task.assigneeUserId),
-        message: `Confirmation review for Form 9A ${r?.number ?? task.requisitionId} is overdue (due ${task.dueAt.slice(0, 10)}). ` +
-          (level === 2 ? "Escalated to the Firm Owner." : "Escalated to the authorizer.") +
-          ` ${SLICE3_EMAIL_LABEL}`,
-        emailStatus: "disabled_no_provider", createdAt: now.toISOString(),
-      };
-      state.alerts.push(alert); created.push(alert);
-      recordEvent(state, orgId, "trust.alert.raised", task.requisitionId,
-        `alert:review_overdue:${task.id}:${level}`,
-        { requisitionId: task.requisitionId, amountCents: r?.amountCents ?? "0", alertKind: "confirmation_review_overdue", escalationLevel: level }, now);
+    for (let l = task.escalationLevel + 1; l <= level; l++) {
+      created.push(raiseEscalationAlert(state, orgId, task, l as 1 | 2, now));
     }
+    if (level > task.escalationLevel) task.escalationLevel = level;
   }
   return created;
 }
@@ -645,12 +836,27 @@ export const TRUST_EVENT_TYPES = [
   // signing lands; labelled, never claimed live in Slice 3.
   "trust.reconciliation.signed",
 ] as const;
-const FORBIDDEN_PAYLOAD_KEYS = ["clientName", "client_name", "name", "email", "matterTitle", "payeeName", "payerName", "creditAccountHolder"];
+/** M8: ALLOWLIST, not denylist — only ids/amounts/codes below can
+ *  ever leave in a trust event payload. Client identity keys
+ *  (client_id, annotationClient, holderName, nested objects, …) are
+ *  dropped by construction. Values must be primitives or arrays of
+ *  primitives; nested objects never pass. */
+export const TRUST_EVENT_PAYLOAD_ALLOWLIST = [
+  "entityId", "requisitionId", "ledgerEntryId", "entryId", "transferId",
+  "accountId", "amountCents", "method", "alertKind", "escalationLevel",
+  "month", "mismatchKinds", "dedupeKey",
+] as const;
 export function buildTrustEventPayload(input: Record<string, unknown>): Record<string, unknown> {
   const payload: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(input)) {
-    if (FORBIDDEN_PAYLOAD_KEYS.includes(k)) continue; // privilege: no client identity in webhooks
-    payload[k] = v;
+  for (const key of TRUST_EVENT_PAYLOAD_ALLOWLIST) {
+    const v = input[key];
+    if (v === undefined) continue;
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null) {
+      payload[key] = v;
+    } else if (Array.isArray(v) && v.every((x) => typeof x === "string" || typeof x === "number")) {
+      payload[key] = v;
+    }
+    // anything else (nested object, bigint, function) is dropped
   }
   return payload;
 }

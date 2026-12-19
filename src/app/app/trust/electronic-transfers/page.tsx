@@ -19,9 +19,11 @@ import {
   DISABLED_SLICE3_PATHS, SLICE3_AGGREGATE_CAP_LABEL, SLICE3_BETA_WORDING,
   SLICE3_CONSOLIDATION_LABEL, SLICE3_EMAIL_LABEL, SLICE3_EXPIRY_LABEL,
   SLICE3_MIGRATION_PENDING_LABEL, SLICE3_NEVER_MOVES_MONEY,
-  SLICE3_NON_LICENSEE_LABEL, SLICE3_PREVIEW_SYNTHETIC_LABEL,
-  SLICE3_SIGNATURE_LABEL, SOURCE_DOC_TYPES, getSlice3Overview,
-  missingRequiredDocs, type Slice3State,
+  SLICE3_BANKING_CLOCK_LABEL, SLICE3_NON_LICENSEE_LABEL,
+  SLICE3_PREVIEW_SYNTHETIC_LABEL, SLICE3_SIGNED_MONTH_LABEL,
+  SLICE3_SIGNATURE_LABEL, SOURCE_DOC_TYPES, confirmationMismatches,
+  getSlice3Overview, missingRequiredDocs, signingAuthorityStatus,
+  torontoDateString, type Slice3State,
 } from "@/lib/services/trust-slice3";
 import {
   addSourceDocAction, authorizeForm9aAction, confirmationAction,
@@ -52,7 +54,9 @@ async function Content() {
   const canWrite = hasPermission(ctx.user.roles, "trust", "write");
   const canApprove = hasPermission(ctx.user.roles, "trust", "approve");
   const isOwner = ctx.user.roles.includes("Firm Owner");
-  const firmUsers = isOwner
+  // Approver picker (backdate) + grant picker: firm user names/ids
+  // only, for users who can already see this trust page.
+  const firmUsers = (isOwner || canWrite)
     ? await db.user.findMany({
         where: { organizationId: actor.organizationId, status: "active" },
         select: { id: true, name: true }, orderBy: { name: "asc" },
@@ -74,6 +78,7 @@ async function Content() {
           <Callout tone="amber">{SLICE3_MIGRATION_PENDING_LABEL} {SLICE3_PREVIEW_SYNTHETIC_LABEL}</Callout>
         )}
         <Callout tone="amber">{SLICE3_NON_LICENSEE_LABEL} {SLICE3_EMAIL_LABEL}</Callout>
+        <Callout tone="amber">{SLICE3_BANKING_CLOCK_LABEL} {SLICE3_SIGNED_MONTH_LABEL} Escalation sweeps run when this page loads and at confirmation upload (no cron/email provider).</Callout>
         {overdue.length > 0 && (
           <Callout tone="amber">
             {overdue.length} confirmation review(s) overdue — escalated in-app
@@ -188,7 +193,7 @@ async function Content() {
                     <span>{fmtCents(BigInt(r.amountCents))}</span>
                     <span className="text-[13px] text-[#5b6577]">
                       {r.method} · {r.mode === "dual" ? "dual control" : "single licensee"} · reservation {r.reservationStatus}
-                      {r.reviewDueAt ? ` · review due ${r.reviewDueAt.slice(0, 10)}` : ""}
+                      {r.reviewDueAt ? ` · review due ${torontoDateString(new Date(r.reviewDueAt))} (Toronto)` : ""}
                     </span>
                     {task && task.escalationLevel > 0 && (
                       <Pill tone="red">review overdue — escalated to {task.escalationLevel === 2 ? "Firm Owner" : "authorizer"}</Pill>
@@ -202,13 +207,27 @@ async function Content() {
                   </p>
                   {docs.length > 0 && (
                     <p className="text-[13px] text-[#5b6577]">
-                      Source docs: {docs.map((d) => `${d.docType} (${d.reference})`).join(" · ")}
+  <span className="break-all">Source docs: {docs.map((d) => `${d.docType} (${d.reference})`).join(" · ")}</span>
                     </p>
                   )}
                   {confirmation && (
-                    <p className="text-[13px] text-[#5b6577]">
+                    <p className="break-all text-[13px] text-[#5b6577]">
                       Confirmation {confirmation.documentReference}: {fmtCents(BigInt(confirmation.amountCents))}
-                      {confirmation.amountMatchesRequisition ? " — matches requisition" : " — AMOUNT MISMATCH"}
+                      {(() => {
+                        const debitMasked = trustAccounts.find((a) => a.id === r.debitAccountId)?.accountNumberMasked ?? null;
+                        const kinds = confirmationMismatches(r, {
+                          documentReference: confirmation.documentReference,
+                          debitAccountMasked: confirmation.debitAccountMasked,
+                          destinationInstitution: confirmation.destinationInstitution,
+                          destinationAccountMasked: confirmation.destinationAccountMasked,
+                          amountCents: BigInt(confirmation.amountCents),
+                          bankExecutedAt: new Date(confirmation.bankExecutedAt),
+                          expectedDebitAccountMasked: debitMasked,
+                        });
+                        return kinds.length === 0
+                          ? ` — amount, destination${debitMasked ? " and debit account" : ""} match requisition${debitMasked ? "" : " (debit account masked number not captured on the account record — debit compare unverifiable)"}`
+                          : ` — CONFIRMATION MISMATCH: ${kinds.join(", ")}`;
+                      })()}
                       {confirmation.reviewedAt
                         ? ` · reviewed ${confirmation.reviewedAt.slice(0, 10)} · annotated ${confirmation.annotationClient} / ${confirmation.annotationSubject} / ${confirmation.annotationFileNumber}`
                         : " · awaiting licensee review"}
@@ -217,7 +236,7 @@ async function Content() {
                   {r.rejectedReason && <p className="text-[13px]">Rejected: {r.rejectedReason}</p>}
                   <details className="mt-2 text-[13px] text-[#5b6577]">
                     <summary>Audit history</summary>
-                    <ul>{r.history.map((h, i) => <li key={i}>{h.at.slice(0, 16).replace("T", " ")} — {h.action}{h.detail ? `: ${h.detail}` : ""}</li>)}</ul>
+                    <ul className="break-all">{r.history.map((h, i) => <li key={i}>{h.at.slice(0, 16).replace("T", " ")} — {h.action}{h.detail ? `: ${h.detail}` : ""}</li>)}</ul>
                   </details>
 
                   <div className="mt-3 grid gap-3 lg:grid-cols-2">
@@ -266,10 +285,21 @@ async function Content() {
                         <Field label="Bank reference" htmlFor={`exec-${r.id}`}>
                           <input name="bankReference" id={`exec-${r.id}`} required className={inputCls} />
                         </Field>
-                        <Field label="Value date (optional)" htmlFor={`vd-${r.id}`}>
+                        <Field label="Value date (optional, never future)" htmlFor={`vd-${r.id}`}>
                           <input name="valueDate" id={`vd-${r.id}`} type="date" className={inputCls} />
                         </Field>
-                        <p className="text-[13px] text-[#5b6577]">{SLICE3_NEVER_MOVES_MONEY}</p>
+                        <Field label="Backdate reason (required if value date is >5 banking days ago)" htmlFor={`bd-reason-${r.id}`}>
+                          <input name="backdateReason" id={`bd-reason-${r.id}`} className={inputCls} />
+                        </Field>
+                        <Field label="Backdate approver — different licensee with trust-approve role (required if >5 banking days; never yourself)" htmlFor={`bd-approver-${r.id}`}>
+                          <select name="backdateApprovedById" id={`bd-approver-${r.id}`} className={inputCls} defaultValue="">
+                            <option value="">No backdate approval</option>
+                            {firmUsers.filter((u) => u.id !== actor.userId).map((u) => (
+                              <option key={u.id} value={u.id}>{u.name}</option>
+                            ))}
+                          </select>
+                        </Field>
+                        <p className="text-[13px] text-[#5b6577]">{SLICE3_NEVER_MOVES_MONEY} {SLICE3_SIGNED_MONTH_LABEL}</p>
                       </ActionForm>
                     )}
                     {canWrite && ["authorized", "executed"].includes(r.status) && (
@@ -306,9 +336,10 @@ async function Content() {
                     {canApprove && r.status === "confirmation_received" && (
                       <ActionForm action={reviewForm9aAction} submitLabel="Sign confirmation review">
                         <input type="hidden" name="requisitionId" value={r.id} />
+                        <p className="text-[13px] text-[#5b6577]">No self-review: the authorizer and the confirmation uploader cannot sign this review — a different licensee must.</p>
                         <label className="flex items-start gap-2 text-[14px]">
                           <input type="checkbox" name="compared" className="mt-1" />
-                          I compared the bank confirmation to the signed Form 9A requisition.
+                          I compared the bank confirmation (amount, destination, debit account) to the signed Form 9A requisition.
                         </label>
                         <Field label="Annotation — client" htmlFor={`ann-client-${r.id}`}>
                           <input name="annotationClient" id={`ann-client-${r.id}`} required className={inputCls} />
@@ -350,10 +381,14 @@ async function Content() {
           <EmptyState title="No SigningAuthority records" body="The Firm Owner grants one below, with bonding and an authority document reference." />
         ) : (
           <ul className="grid gap-3">
-            {overview.authorities.map((a) => (
+            {overview.authorities.map((a) => {
+              const status = signingAuthorityStatus(a);
+              return (
               <li key={a.id} className="rounded-[10px] border border-[#d9dee6] p-4 text-[14px]">
-                <strong>{a.id}</strong>{" "}
-                <Pill tone={a.revokedAt ? "red" : "teal"}>{a.revokedAt ? "revoked" : "active / enter-only"}</Pill>
+                <strong className="break-all">{a.id}</strong>{" "}
+                <Pill tone={status === "active" ? "teal" : status === "revoked" || status === "expired" ? "red" : "amber"}>
+                  {status === "active" ? "active / enter-only" : status === "not_yet_effective" ? "not yet effective / enter-only" : `${status} / enter-only`}
+                </Pill>
                 <div className="text-[#5b6577]">
                   Per-transaction cap {fmtCents(BigInt(a.perTransactionCapCents))} · aggregate cap{" "}
                   {fmtCents(BigInt(a.aggregateCapCents))} per calendar month (firm policy) · bonded{" "}
@@ -371,7 +406,8 @@ async function Content() {
                   </ActionForm>
                 )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
         {isOwner && (

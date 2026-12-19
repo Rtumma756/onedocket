@@ -885,6 +885,11 @@ export interface OutboxEmitInput {
   /** Privilege-safe data only: ids, titles, references. Never document
    *  content, internal notes, or privileged classifications. */
   data: Record<string, unknown>;
+  /** H2 idempotency: when set, a second emit with the same
+   *  org+type+entity+dedupeKey returns the existing outbox event
+   *  instead of fanning out a duplicate. Stored in payload.dedupeKey
+   *  (ids only — safe to deliver). No schema change needed. */
+  dedupeKey?: string;
 }
 
 function deliveryPayload(event: { id: string; organizationId: string; type: string; createdAt: Date }, data: unknown) {
@@ -927,12 +932,24 @@ async function fanOutEvent(
 /** Write an outbox event and fan it out to matching subscriptions.
  *  Delivery itself happens on drain (daily cron / manual), never inline
  *  in the request that caused the event. */
-export async function emitOutboxEvent(db: Db, input: OutboxEmitInput): Promise<{ eventId: string; deliveries: number }> {
+export async function emitOutboxEvent(db: Db, input: OutboxEmitInput): Promise<{ eventId: string; deliveries: number; deduped?: boolean }> {
+  if (input.dedupeKey) {
+    const existing = await db.outboxEvent.findFirst({
+      where: {
+        organizationId: input.organizationId, type: input.type,
+        entityId: input.entityId ?? null,
+        payload: { path: ["dedupeKey"], equals: input.dedupeKey },
+      },
+      select: { id: true },
+    }).catch(() => null);
+    if (existing) return { eventId: existing.id, deliveries: 0, deduped: true };
+  }
+  const data = input.dedupeKey ? { ...input.data, dedupeKey: input.dedupeKey } : input.data;
   const event = await db.outboxEvent.create({
     data: {
       organizationId: input.organizationId, type: input.type,
       entityType: input.entityType, entityId: input.entityId ?? null,
-      payload: input.data as Prisma.InputJsonValue, status: "pending",
+      payload: data as Prisma.InputJsonValue, status: "pending",
     },
   });
   const deliveries = await fanOutEvent(db, event);

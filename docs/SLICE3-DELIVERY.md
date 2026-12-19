@@ -5,8 +5,9 @@ Date: 2026-12-18/19 · Branch `securcase-bylaw9-slice3` from `88d0c12`
 **Preview only. Production not promoted, no alias moved, shared-DB
 migration NOT applied.**
 
-- Preview: https://onedocket-d2w66a39o-rtumma756.vercel.app
-  (deployment `dpl_DLJEXoJyxi3S7sGwQ3Gfna9rezvX`, target null = Preview, alias [])
+- Preview: https://onedocket-f4nrkwdmq-rtumma756.vercel.app
+  (fix-round deployment `dpl_4xqofEEGHVMFk6BJEPo4hEFFc16Q`, target null =
+  Preview, alias []; supersedes `dpl_DLJEXoJyxi3S7sGwQ3Gfna9rezvX`)
 - Form 9A page: `/app/trust/electronic-transfers` (sign-in required)
 - Rollback: nothing to roll back in production — production
   (https://securcase-rtumma756.vercel.app, Slice 1+2) untouched;
@@ -130,3 +131,72 @@ schema keeps comments.
   synthetic only. Slice 4 (monthly package etc.) not built.
 - Preview-synthetic store is per-instance in-memory: concurrent
   Preview instances do not share Slice 3 records.
+
+
+## QA fix round (2026-12-19, after QA NO SHIP + tester CONDITIONAL PASS)
+
+Reports: `docs/QA-SLICE3.md`, `docs/TESTER-SLICE3.md`. Preview only
+re-deployed (above); production untouched (home re-checked 200), no
+alias moved, **shared-DB migration still NOT applied**.
+
+Fixed, each with regression tests (`tests/bylaw9-slice3.test.ts`
+34/34; full regression no-DB 378 passed / 221 skipped; `tsc` clean):
+
+- **H1** Late confirmation born overdue now alerts at creation for
+  every level already reached (Day+1 authorizer, Day+2 Owner);
+  sweep alerts every level crossed and never duplicates (dedupe
+  keys). Sweep still runs on page/overview load + at upload — no
+  cron/email provider, labelled in UI.
+- **H3** Signed-month block wired: `executeForm9a` supplies
+  `signedMonthsFromState` (derived from `trust.reconciliation.signed`
+  events, payload.month). Slice 4 package signing is not built, so
+  no month is signed yet — labelled in UI, not claimed live.
+  Backdate reason + approver fields added to the execute UI;
+  approver must be an org-scoped active licensee with a
+  trust-approve role (`requireLicenseeApprover`) and never the
+  executor (core self-approval block). Future value/execution dates
+  hard-blocked (Toronto date).
+- **M2** Banking clock is America/Toronto: next-banking-day due =
+  Toronto close, Ontario holidays through 2028, escalation/backdate/
+  aggregate-cap month all on Toronto dates.
+- **M3** Confirmation compare covers amount + destination
+  institution + destination account (masked) + debit account
+  (masked, vs account record when captured; legacy accounts without
+  a captured masked number are labelled debit-compare-unverifiable,
+  never silently passed). Mismatch kinds alert + event. Zero/
+  future/empty confirmations blocked in core. **No self-review**:
+  authorizer and confirmation uploader cannot sign the review
+  (changes the tester single-licensee flow — a different licensee
+  must review).
+- **M4** Source-doc add blocked after reviewed/rejected (frozen
+  evidence record); duplicate type+reference blocked. Vault
+  verification of references still does not exist (labelled limit).
+- **M5** SigningAuthority pill shows active / expired / not yet
+  effective / revoked (enter-only), not just revoked-vs-active.
+- **M8** Event payloads are an allowlist (ids/amounts/codes only;
+  identity keys and nested objects dropped by construction).
+- **H2/M1 (safely possible part)** Per-firm mutation lock serializes
+  Slice 3 writes in-instance (Preview authorize race fixed);
+  availability re-checked at execute (Preview synthetic check;
+  persisted mode: Slice 1 `assertAvailable` inside ONE transaction
+  with advisory locks, idempotent `form9a:<id>` ledger create,
+  reservation consume); M1 double-count fixed (synthetic reservation
+  subtraction is Preview-only); events persist before webhook
+  fan-out and carry a dedupe/idempotency key (`emitOutboxEvent`
+  returns the existing outbox event on re-emit; receipt/transfer
+  emitters keyed too).
+
+**Migration-blocked / remaining (honest, not fixed):** persisted
+whole-org state save (`savePrismaState`) still has no transaction/
+version check — cross-instance lost-update and authorize races,
+sequence-number collisions, authorize-reservation not atomic with
+state save, and outbox dedupe check-then-create without a unique
+index all need row-level updates + schema changes (version column,
+unique dedupe index) under the separately-approved migration.
+Migration/promotion stay blocked until that rework + DB-backed and
+signed-in UAT evidence. Also open from QA (not in this fix round's
+scope): M6 within-firm matter-access/alert visibility, M7 RBAC
+shape, M5 multiple-authority cap splitting, L1-L5 lows. Independent
+re-QA + tester re-run on the new Preview owed (builder does not
+certify own work); signed-in flow now needs a second licensee for
+confirmation review.

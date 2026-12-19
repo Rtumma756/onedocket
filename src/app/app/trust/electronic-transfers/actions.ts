@@ -8,7 +8,7 @@ import { parseCentsInput } from "@/lib/services/trust-ledger";
 import {
   addForm9aSourceDoc, authorizeForm9a, createForm9a, enterForm9a, executeForm9a,
   failForm9aExecution, grantAuthority, recordForm9aConfirmation, rejectForm9a,
-  reviewForm9a, revokeAuthority, signForm9a,
+  reviewForm9a, revokeAuthority, signForm9a, torontoDateString,
 } from "@/lib/services/trust-slice3";
 
 function back() {
@@ -113,7 +113,7 @@ export async function executeForm9aAction(_p: ActionState, fd: FormData): Promis
       backdateReason: formOpt(fd, "backdateReason"),
       backdateApprovedById: formOpt(fd, "backdateApprovedById"),
     });
-    return `${r.number} recorded as executed at the bank. Confirmation review is due by close of the next banking day (${r.reviewDueAt?.slice(0, 10)}).`;
+    return `${r.number} recorded as executed at the bank. Confirmation review is due by close of the next banking day (${r.reviewDueAt ? torontoDateString(new Date(r.reviewDueAt)) : ""} Toronto).`;
   });
 }
 
@@ -137,8 +137,8 @@ export async function confirmationAction(_p: ActionState, fd: FormData): Promise
       bankExecutedAt: dateOpt(fd, "bankExecutedAt") ?? new Date(),
     });
     return c.amountMatchesRequisition
-      ? "Structured bank confirmation recorded; next-banking-day review task created."
-      : "Bank confirmation recorded — AMOUNT MISMATCH vs the requisition. Authorizer alerted; review carefully.";
+      ? "Structured bank confirmation recorded (amount/destination/debit compared to the requisition); next-banking-day review task created. A late upload already past due alerts the authorizer/Owner at once."
+      : "Bank confirmation recorded — MISMATCH vs the requisition (amount, destination or debit account). Authorizer alerted; review carefully.";
   });
 }
 

@@ -14,8 +14,9 @@ import {
   emptySlice3State, enterRequisition, escalateOverdueReviews,
   escalationLevelFor, executeRequisition, grantSigningAuthority,
   markExecutionFailed, missingRequiredDocs, nextBankingDayReviewDue,
-  recordConfirmation, recordEvent, rejectRequisition, reviewConfirmation,
-  revokeSigningAuthority, signRequisition,
+  confirmationMismatches, recordConfirmation, recordEvent, rejectRequisition,
+  reviewConfirmation, revokeSigningAuthority, signRequisition,
+  signedMonthsFromState, signingAuthorityStatus, torontoDateString,
   type Availability, type Slice3Actor, type Slice3State,
 } from "../src/lib/services/trust-slice3-core";
 import { POST as apiPost, PUT as apiPut, DELETE as apiDelete } from "../src/app/api/v1/trust/electronic-transfers/route";
@@ -216,10 +217,11 @@ describe("slice3 SigningAuthority (#20)", () => {
 
 describe("slice3 execution, confirmation, review (#18,#19)", () => {
   it("next banking day skips weekend and Ontario holidays", () => {
-    // Fri 2026-12-18 -> Mon 2026-12-21 close
-    expect(nextBankingDayReviewDue(FRI).toISOString().slice(0, 10)).toBe("2026-12-21");
+    // Fri 2026-12-18 -> Mon 2026-12-21 close Toronto time
+    expect(torontoDateString(nextBankingDayReviewDue(FRI))).toBe("2026-12-21");
+    expect(nextBankingDayReviewDue(FRI).toISOString()).toBe("2026-12-22T04:59:59.999Z");
     // Thu 2026-12-24 -> Fri 25 holiday, weekend, Mon 28 holiday -> Tue 29
-    expect(nextBankingDayReviewDue(new Date("2026-12-24T15:00:00Z")).toISOString().slice(0, 10)).toBe("2026-12-29");
+    expect(torontoDateString(nextBankingDayReviewDue(new Date("2026-12-24T15:00:00Z")))).toBe("2026-12-29");
   });
   it("execute sets reviewDueAt, consumes reservation; confirmation creates review task; review annotates/signs", () => {
     const state = emptySlice3State();
@@ -227,7 +229,7 @@ describe("slice3 execution, confirmation, review (#18,#19)", () => {
     executeRequisition(state, ORG, lawyer, r.id, { bankReference: "BANK-1", executedAt: FRI }, FRI);
     expect(r.status).toBe("executed");
     expect(r.reservationStatus).toBe("consumed");
-    expect(r.reviewDueAt?.slice(0, 10)).toBe("2026-12-21");
+    expect(torontoDateString(new Date(r.reviewDueAt!))).toBe("2026-12-21");
     const c = recordConfirmation(state, ORG, clerk, r.id, {
       documentReference: "conf-1", debitAccountMasked: "••1111",
       destinationInstitution: "Example Bank", destinationAccountMasked: "••4821",
@@ -235,7 +237,7 @@ describe("slice3 execution, confirmation, review (#18,#19)", () => {
     }, FRI);
     expect(c.amountMatchesRequisition).toBe(true);
     expect(state.reviewTasks).toHaveLength(1);
-    expect(state.reviewTasks[0].dueAt.slice(0, 10)).toBe("2026-12-21");
+    expect(torontoDateString(new Date(state.reviewTasks[0].dueAt))).toBe("2026-12-21");
     expectBlock(() => reviewConfirmation(state, ORG, clerk, r.id, {
       comparedToRequisition: true, annotationClient: "C", annotationSubject: "S",
       annotationFileNumber: "F", reviewerSignature: "Clerk",
@@ -321,7 +323,7 @@ describe("slice3 execution, confirmation, review (#18,#19)", () => {
     }, MON), "backdate");
     const ok = executeRequisition(state, ORG, lawyer, r.id, {
       bankReference: "B", executedAt: MON, valueDate: new Date("2026-11-30T12:00:00Z"),
-      backdateReason: "bank value date", backdateApprovedById: lawyer.userId,
+      backdateReason: "bank value date", backdateApprovedById: lawyer2.userId,
       backdateApproverIsLicensee: true,
     }, MON);
     expect(ok.status).toBe("executed");
@@ -362,5 +364,188 @@ describe("slice3 events + API (read-only, no identity)", () => {
       }
       expect(src, file).not.toMatch(/authorizeForm9a|createForm9a|executeForm9a/);
     }
+  });
+});
+
+describe("slice3 QA fix round (H1,H3,M2-M5,M8,H2/M1)", () => {
+  const confInput = (over: Record<string, unknown> = {}) => ({
+    documentReference: "conf-fix", debitAccountMasked: "••1111",
+    destinationInstitution: "Example Bank", destinationAccountMasked: "••4821",
+    amountCents: 50_000n, bankExecutedAt: FRI, ...over,
+  } as never);
+
+  it("H1: late confirmation born overdue alerts authorizer AND Owner at creation; sweep does not duplicate", () => {
+    const state = emptySlice3State();
+    const r = authorized(state);
+    executeRequisition(state, ORG, lawyer, r.id, { bankReference: "B", executedAt: FRI }, FRI);
+    // Due Mon 2026-12-21 Toronto close; uploaded Thu 2026-12-24.
+    const thu = new Date("2026-12-24T15:00:00.000Z");
+    recordConfirmation(state, ORG, clerk, r.id, confInput(), thu);
+    expect(state.reviewTasks[0].escalationLevel).toBe(2);
+    const overdue = state.alerts.filter((a) => a.kind === "trust.confirmation_review_overdue");
+    expect(overdue.map((a) => a.forRole).sort()).toEqual(["authorizer", "owner"]);
+    expect(escalateOverdueReviews(state, ORG, thu)).toHaveLength(0);
+    expect(escalateOverdueReviews(state, ORG, new Date("2026-12-29T15:00:00.000Z"))).toHaveLength(0);
+    expect(state.alerts.filter((a) => a.kind === "trust.confirmation_review_overdue")).toHaveLength(2);
+  });
+
+  it("H1: confirmation one banking day late alerts authorizer only at creation, Owner on later sweep", () => {
+    const state = emptySlice3State();
+    const r = authorized(state);
+    executeRequisition(state, ORG, lawyer, r.id, { bankReference: "B", executedAt: FRI }, FRI);
+    const tue = new Date("2026-12-22T15:00:00.000Z"); // due Mon 21 close
+    recordConfirmation(state, ORG, clerk, r.id, confInput(), tue);
+    expect(state.reviewTasks[0].escalationLevel).toBe(1);
+    expect(state.alerts.filter((a) => a.kind === "trust.confirmation_review_overdue").map((a) => a.forRole))
+      .toEqual(["authorizer"]);
+    const wed = escalateOverdueReviews(state, ORG, new Date("2026-12-23T15:00:00.000Z"));
+    expect(wed.map((a) => a.forRole)).toEqual(["owner"]);
+  });
+
+  it("M2: Toronto banking clock — Thursday evening Toronto execution is due Friday close, not Monday", () => {
+    // Thu 2026-12-17 20:00 EST = Fri 2026-12-18 01:00 UTC.
+    const thuEveningToronto = new Date("2026-12-18T01:00:00.000Z");
+    expect(torontoDateString(thuEveningToronto)).toBe("2026-12-17");
+    expect(torontoDateString(nextBankingDayReviewDue(thuEveningToronto))).toBe("2026-12-18");
+    // Friday 20:00 EST (Sat 01:00 UTC) -> Monday close Toronto.
+    expect(torontoDateString(nextBankingDayReviewDue(new Date("2026-12-19T01:00:00.000Z")))).toBe("2026-12-21");
+  });
+
+  it("H3: signed months wired from trust.reconciliation.signed events; future value date and self-approval blocked", () => {
+    const state = emptySlice3State();
+    expect(signedMonthsFromState(state, ORG)).toEqual([]);
+    recordEvent(state, ORG, "trust.reconciliation.signed", "pkg-2026-11",
+      "reconciliation:2026-11", { month: "2026-11" }, MON);
+    recordEvent(state, "other-org", "trust.reconciliation.signed", "pkg-x",
+      "reconciliation:2026-10", { month: "2026-10" }, MON);
+    expect(signedMonthsFromState(state, ORG)).toEqual(["2026-11"]);
+    const r = authorized(state);
+    expectBlock(() => executeRequisition(state, ORG, lawyer, r.id, {
+      bankReference: "B", executedAt: MON, valueDate: new Date("2026-11-30T12:00:00Z"),
+      signedMonths: signedMonthsFromState(state, ORG),
+      backdateReason: "late", backdateApprovedById: lawyer2.userId, backdateApproverIsLicensee: true,
+    }, MON), "signed_month");
+    expectBlock(() => executeRequisition(state, ORG, lawyer, r.id, {
+      bankReference: "B", executedAt: MON, valueDate: new Date("2027-06-01T12:00:00Z"),
+    }, MON), "future_value_date");
+    expectBlock(() => executeRequisition(state, ORG, lawyer, r.id, {
+      bankReference: "B", executedAt: MON, valueDate: new Date("2026-11-20T12:00:00Z"),
+      backdateReason: "late", backdateApprovedById: lawyer.userId, backdateApproverIsLicensee: true,
+    }, MON), "backdate_self_approval");
+    // Service wiring scan: execute passes signedMonths + org-scoped
+    // approver + availability re-check inside a transaction.
+    const svc = readFileSync(path.join(process.cwd(), "src/lib/services/trust-slice3.ts"), "utf8");
+    expect(svc).toMatch(/signedMonths: signedMonthsFromState/);
+    expect(svc).toMatch(/requireLicenseeApprover/);
+    expect(svc).toMatch(/assertAvailable\(tx/);
+    expect(svc).toMatch(/inTx\(db/);
+    const page = readFileSync(path.join(process.cwd(), "src/app/app/trust/electronic-transfers/page.tsx"), "utf8");
+    expect(page).toMatch(/backdateReason/);
+    expect(page).toMatch(/backdateApprovedById/);
+  });
+
+  it("M3: confirmation destination/debit compare alerts with mismatch kinds; zero/future blocked", () => {
+    const state = emptySlice3State();
+    const r = authorized(state);
+    executeRequisition(state, ORG, lawyer, r.id, { bankReference: "B", executedAt: FRI }, FRI);
+    expect(confirmationMismatches(r, confInput({
+      destinationInstitution: "Other Bank", destinationAccountMasked: "••9999",
+      debitAccountMasked: "••2222", expectedDebitAccountMasked: "••1111",
+    }))).toEqual(["destination_institution", "destination_account", "debit_account"]);
+    expectBlock(() => recordConfirmation(state, ORG, clerk, r.id,
+      confInput({ amountCents: 0n }), FRI), "amount");
+    expectBlock(() => recordConfirmation(state, ORG, clerk, r.id,
+      confInput({ bankExecutedAt: new Date("2027-01-05T12:00:00Z") }), FRI), "future_confirmation");
+    expectBlock(() => recordConfirmation(state, ORG, clerk, r.id,
+      confInput({ destinationInstitution: "  " }), FRI), "destination");
+    recordConfirmation(state, ORG, clerk, r.id, confInput({
+      destinationInstitution: "Other Bank", destinationAccountMasked: "••9999",
+      debitAccountMasked: "••2222", expectedDebitAccountMasked: "••1111",
+    }), FRI);
+    const alert = state.alerts.find((a) => a.kind === "trust.confirmation_mismatch");
+    expect(alert?.message).toMatch(/destination_institution/);
+    expect(alert?.message).toMatch(/debit_account/);
+    const evt = state.events.find((e) => e.type === "trust.alert.raised");
+    expect(evt?.payload.mismatchKinds).toEqual(
+      ["destination_institution", "destination_account", "debit_account"]);
+  });
+
+  it("M3: no self-review by authorizer or confirmation uploader", () => {
+    const review = {
+      comparedToRequisition: true, annotationClient: "C", annotationSubject: "S",
+      annotationFileNumber: "F", reviewerSignature: "Sig",
+    };
+    const state = emptySlice3State();
+    const r = authorized(state); // authorizer lawyer2
+    executeRequisition(state, ORG, lawyer, r.id, { bankReference: "B", executedAt: FRI }, FRI);
+    recordConfirmation(state, ORG, clerk, r.id, confInput(), FRI);
+    expectBlock(() => reviewConfirmation(state, ORG, lawyer2, r.id, review, FRI), "self_review");
+    reviewConfirmation(state, ORG, lawyer, r.id, review, FRI);
+    expect(r.status).toBe("reviewed");
+    const state2 = emptySlice3State();
+    const r2 = authorized(state2);
+    executeRequisition(state2, ORG, lawyer, r2.id, { bankReference: "B", executedAt: FRI }, FRI);
+    recordConfirmation(state2, ORG, lawyer, r2.id, confInput(), FRI); // uploader lawyer
+    expectBlock(() => reviewConfirmation(state2, ORG, lawyer, r2.id, review, FRI), "self_review");
+  });
+
+  it("M4: source doc add blocked after reviewed/rejected; duplicates blocked", () => {
+    const state = emptySlice3State();
+    const r = authorized(state);
+    expectBlock(() => addSourceDocument(state, ORG, clerk,
+      { requisitionId: r.id, docType: "form_9a", reference: "vault-9a" }, MON), "doc_duplicate");
+    executeRequisition(state, ORG, lawyer, r.id, { bankReference: "B", executedAt: FRI }, FRI);
+    recordConfirmation(state, ORG, clerk, r.id, confInput(), FRI);
+    reviewConfirmation(state, ORG, lawyer, r.id, {
+      comparedToRequisition: true, annotationClient: "C", annotationSubject: "S",
+      annotationFileNumber: "F", reviewerSignature: "Lawyer",
+    }, FRI);
+    expectBlock(() => addSourceDocument(state, ORG, clerk,
+      { requisitionId: r.id, docType: "other", reference: "late-doc" }, FRI), "doc_frozen");
+  });
+
+  it("M5: SigningAuthority status pill reflects expired / not-yet-effective / revoked / active", () => {
+    const state = emptySlice3State();
+    const a = grant(state);
+    expect(signingAuthorityStatus(a, MON)).toBe("active");
+    expect(signingAuthorityStatus(a, new Date("2026-11-01T12:00:00Z"))).toBe("not_yet_effective");
+    expect(signingAuthorityStatus(a, new Date("2027-07-01T12:00:00Z"))).toBe("expired");
+    revokeSigningAuthority(state, ORG, owner, a.id, "done", MON);
+    expect(signingAuthorityStatus(a, MON)).toBe("revoked");
+    const page = readFileSync(path.join(process.cwd(), "src/app/app/trust/electronic-transfers/page.tsx"), "utf8");
+    expect(page).toMatch(/signingAuthorityStatus/);
+    expect(page).not.toMatch(/a\.revokedAt \? "revoked" : "active/);
+  });
+
+  it("M8: event payload is an allowlist — identity keys and nested objects dropped", () => {
+    const payload = buildTrustEventPayload({
+      requisitionId: "r1", amountCents: "50000", client_id: "c1", clientId: "c1",
+      annotationClient: "Secret", holderName: "Secret", nested: { name: "Secret" },
+      mismatchKinds: ["amount"], escalationLevel: 2, evil: "x",
+    });
+    expect(payload).toEqual({
+      requisitionId: "r1", amountCents: "50000",
+      mismatchKinds: ["amount"], escalationLevel: 2,
+    });
+  });
+
+  it("H2/M1: per-firm lock serializes mutations; persisted availability does not double-count; webhook dedupe wired", async () => {
+    const { withSlice3Lock } = await import("../src/lib/services/trust-slice3");
+    let counter = 0; let maxConcurrent = 0; let inFlight = 0;
+    await Promise.all([1, 2, 3].map(() => withSlice3Lock("org-lock-test", async () => {
+      inFlight++; maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise((res) => setTimeout(res, 5));
+      counter++; inFlight--;
+    })));
+    expect(counter).toBe(3);
+    expect(maxConcurrent).toBe(1);
+    const svc = readFileSync(path.join(process.cwd(), "src/lib/services/trust-slice3.ts"), "utf8");
+    // M1: synthetic subtraction is Preview-only.
+    expect(svc).toMatch(/persisted \? 0n : state\.requisitions/);
+    // H2: save before flush, dedupe key passed to the outbox.
+    expect(svc.indexOf("await saveSlice3(db, ctx);\n      await flushEvents")).toBeGreaterThan(-1);
+    expect(svc).toMatch(/dedupeKey: event\.dedupeKey/);
+    const api = readFileSync(path.join(process.cwd(), "src/lib/services/api-platform.ts"), "utf8");
+    expect(api).toMatch(/payload: \{ path: \["dedupeKey"\]/);
   });
 });

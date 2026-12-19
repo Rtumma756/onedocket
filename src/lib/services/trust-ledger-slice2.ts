@@ -289,6 +289,7 @@ export async function approveTrustTransfer(db: Db, actor: Actor, transferId: str
       await emitOutboxEvent(db, {
         organizationId: actor.organizationId, type: "trust.transfer.posted",
         entityType: "TrustTransfer", entityId: updated.id,
+        dedupeKey: `transfer:${updated.id}`,
         data: { transferId: updated.id, amountCents: updated.amountCents.toString() },
       }).catch(() => undefined);
       return updated;
