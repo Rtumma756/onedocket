@@ -23,7 +23,7 @@ a legal opinion. Synthetic identities only.
   Jackie↔Jacqueline, Cindy↔Cynthia, Leo↔Leonard, Penny↔Penelope,
   Ginny↔Virginia, plus the wider standard nickname dictionary and
   diminutive-stem truncation), first-initial, org acronym/initials
-  (NS↔Northern Shield, HV↔Harbourview, JP↔Jean Pierre,
+  (NS↔Northern Shield, HV/HVD↔Harbourview Developments, JP↔Jean Pierre,
   MJ↔Mary Jane, initials-only B.T.↔Bob Tremblay), surname
   particles (van der Berg / Vanderberg / Berg), distinctive
   single-token org names (Harbourview, Northern), spelling-variant
@@ -59,26 +59,30 @@ a legal opinion. Synthetic identities only.
   initial, abbreviation, acronym/initials, surname particles,
   distinctive token, spelling, phonetic, plain fuzzy) — never
   a transformation that did not happen.
-  **Fail-safe gate predicate (QA fix round 3, principled fix after
-  three dictionary-chasing rounds):** search bands are unchanged
-  (Jane Smith vs John Smith is still a 73% "possible" search match,
-  never strong), but the real-path gate blocks on (1) any strong+
-  match (>=75), OR (2) a possible match scoring >=60 WITH a
-  surname/distinctive anchor (same/near surname, or shared
-  distinctive org token — sharing only a generic token like
-  "Developments" never anchors), OR (3) a near/exact surname anchor
-  with a possible given-name relation on the original tokens even
-  below 60 ("Jane Smyth" vs "John Smith"). Surname-exact/near plus
-  a possible given-name relation therefore requires lawyer review.
-  This deliberately over-blocks: Jane Smith IS blocked by an
-  unresolved John Smith case, and other same-surname possible
-  matches may block too (documented, acceptable — a lawyer clears
-  it; the cost of over-blocking is a review, the cost of
-  under-blocking is a conflict bypass). Cleared cases, unrelated
-  names (different surname, no distinctive anchor) and other
-  firms' records do not block. Gate blocks record the basis
-  (strong / surname_possible / surname_near_given_possible) and
-  anchor in the audit event. Round 3 also expands the standard
+  **Fail-safe gate predicate (QA fix round 3, collapsed to ONE
+  predicate in round 4):** search bands are unchanged (Jane Smith
+  vs John Smith is still a 73% "possible" search match, never
+  strong), but the real-path gate blocks on (1) any strong+ match
+  (>=75), OR (2) a surname/distinctive anchor (same/near surname,
+  surname alone at any length, or shared distinctive org token —
+  sharing only a generic token like "Developments" never anchors)
+  at the possible floor (score >=50), with an exact
+  surname/distinctive anchor blocking even below that floor.
+  There is deliberately NO given-name similarity condition:
+  round 4 showed the same person may be recorded under a wholly
+  unrelated given name (Peter/Van Nguyen, Mary/Jiwoo Kim,
+  David/Minjun Park, Paul/Minh Tran, Amy/Xiu Chen,
+  Pino/Giuseppe Rossi, Zelda/John Smith — all 55-59% possible
+  with zero given-name similarity, previously passing the gate),
+  and "Smith" alone previously bypassed an unresolved
+  "John Smith" case in both directions under a >=6 surname-length
+  floor. This deliberately over-blocks same-surname possible
+  matches (documented, acceptable — a lawyer clears it; the cost
+  of over-blocking is a review, the cost of under-blocking is a
+  conflict bypass). Cleared cases, unrelated names (different
+  surname, no distinctive anchor), generic-token-only sharing and
+  other firms' records do not block. Gate blocks record the basis
+  (strong / surname_possible) and anchor in the audit event. Round 3 also expands the standard
   nickname dictionary (Sally/Sarah, Molly/Polly, Daisy, Tess, Nan,
   Hal, Theodore/Ted, Abigail, Olivia, Isabella, Charlotte,
   Josephine, Evelyn, Jacqueline, Cynthia, Leonard, Penelope,
@@ -128,6 +132,10 @@ a legal opinion. Synthetic identities only.
   matter-stub id/timestamp, and party/case creator, creation
   timestamp, source and dedupe key — tampering with any of them
   fails reconstruction with zero writes and the gate blocked.
+  Round 4: with no recorded merge/replay snapshot, a party's
+  aliases/matter refs must match its creation snapshot exactly —
+  an alias or matter ref added directly to the blob is tampering,
+  not a subset that passes.
 - **Firm isolation**: every read/write is org-scoped; cross-firm
   parties/cases are invisible and refused as not-in-firm.
 - **Idempotent duplicates**: same party (normalised name + DOB, or
@@ -154,7 +162,7 @@ matter stub** (`SYN-M-####`), not a real Matter record.
 
 ## Tests
 
-`tests/conflict-engine.test.ts` — 159 automated scenarios: 8
+`tests/conflict-engine.test.ts` — 170 automated scenarios: 8
 normalisation, 12 search, 10 clearance, 8 gate/bypass, 6 roles, 5
 firm isolation, 6 idempotency, 5 audit/reconstruction, 3 service,
 29 QA-fix-round regressions, 29 QA-fix-round-2 regressions, plus
@@ -173,7 +181,16 @@ Harbourview/Northern/Acme with generic-token pass; snapshot
 integrity tampering of match reasons/query role, search
 summary/timestamp, decision roles (Paralegal and wrong-lawyer)
 and timestamp, disposition/review/stub/creation timestamps and
-roles, party source — each fails closed). Full regression: 503 passed / 221
+roles, party source — each fails closed), plus 11
+QA-fix-round-4 regressions (7 unrelated-given-name pairs —
+Peter/Van Nguyen, Mary/Jiwoo Kim, David/Minjun Park,
+Paul/Minh Tran, Amy/Xiu Chen, Pino/Giuseppe Rossi,
+Zelda/John Smith — blocked in both directions with the search
+band still possible; surname alone Smith/Kim/Chen/Berg/
+Vanderberg both directions; generic-token-only,
+different-surname, cross-firm and cleared pass; HVD acronym
+both directions; alias/matter-ref addition with no recorded
+merge fails closed, legit merge validates). Full regression: 514 passed / 221
 skipped (36 files). `tsc --noEmit` clean. Local `next build` fails in this VM even on the unmodified
 production-base worktree (Turbopack cannot resolve `next/package.json`
 from the copied node_modules) — the Vercel Preview build is the build
@@ -202,10 +219,11 @@ and signed-in flows.
   Tremblay who is not the Bob Tremblay on the unresolved case)
   until a lawyer clears the case — the cost of over-blocking is a
   lawyer review, the cost of under-blocking is a conflict bypass.
-  Since round 3 the real-path gate also blocks surname-anchored
-  possible matches (score >=60 with a surname/distinctive anchor,
-  or near surname + possible given name): Jane Smith is blocked by
-  an unresolved John Smith case even though search still bands it
+  Since round 3 (one predicate since round 4) the real-path gate
+  also blocks surname/distinctive-anchored possible matches at
+  the >=50 floor — exact anchor even below it, no given-name
+  condition: Jane and Zelda Smith are blocked by an unresolved
+  John Smith case even though search still bands them
   "possible", and other same-surname possible matches may block
   too. That over-blocking is accepted and documented; a lawyer
   clears it. Unrelated names (different surname, no distinctive
@@ -269,3 +287,27 @@ Regression QA pairs block in both directions;
 cleared/unrelated (different surname)/cross-firm pass. Preview
 only, target null; no migration, no promotion, synthetic/Beta
 unchanged.
+
+## QA fix round 4 (2026-12-19, re-QA3 -> one-predicate fix)
+
+The round-3 predicate still let same-surname possible matches
+pass when the given names were wholly unrelated (score 55-59,
+below the >=60 branch, given-name similarity below the 0.2
+branch) — Peter/Van Nguyen, Mary/Jiwoo Kim, David/Minjun Park,
+Paul/Minh Tran, Amy/Xiu Chen, Pino/Giuseppe Rossi,
+Zelda/John Smith — and "Smith" alone bypassed "John Smith" in
+both directions under the >=6 single-token surname-length floor.
+Fix is one predicate, not more dictionary entries: strong+
+(>=75), OR a surname/distinctive anchor at the possible floor
+(>=50), exact anchor even below the floor, no given-name
+similarity condition, surname alone anchors at any length
+(incl. particle core/joined forms). Generic-token-only sharing,
+different surnames, cleared cases and cross-firm records still
+pass (tested). Also: alias/matter-ref addition to the blob with
+no recorded merge now fails snapshot reconstruction (creation
+snapshot is exact when no merge snapshot exists), and the HVD
+acronym (compound initials + next token) matches Harbourview
+Developments in both directions. Regression tests 114-118;
+conflict suite 170 passed, full regression 514 passed / 221
+skipped, `tsc --noEmit` clean. Preview only, target null; no
+migration, no promotion, synthetic/Beta unchanged.

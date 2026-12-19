@@ -635,6 +635,21 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
           && JSON.stringify(last.detail.matterRefs) !== JSON.stringify(p.matterRefs)) {
         problems.push(`party ${p.id} matter refs do not match its last merge snapshot`);
       }
+    } else {
+      // No merge/replay snapshot (QA fix round 4): the creation
+      // snapshot is exact, not a subset. An alias/matter ref added
+      // directly to the blob — with no recorded merge — is
+      // tampering, exactly as a removal is. (Checked only when the
+      // creation detail carries the snapshot, so state written by
+      // earlier Preview builds still loads.)
+      if (Array.isArray(d.aliases)
+          && JSON.stringify(d.aliases) !== JSON.stringify(p.aliases)) {
+        problems.push(`party ${p.id} aliases do not match its creation snapshot (no merge recorded)`);
+      }
+      if (Array.isArray(d.matterRefs)
+          && JSON.stringify(d.matterRefs) !== JSON.stringify(p.matterRefs)) {
+        problems.push(`party ${p.id} matter refs do not match its creation snapshot (no merge recorded)`);
+      }
     }
   }
 
@@ -1360,9 +1375,18 @@ function nameAnchor(
     }
   }
   if (qT.length === 1 || cT.length === 1) {
+    // Surname alone anchors at any length (QA fix round 4: the
+    // former >= 6 length floor let "Smith"/"Kim"/"Chen" alone
+    // bypass an unresolved "John Smith"/"Mary Kim" case, in both
+    // directions). The single token may be the surname itself or
+    // its particle-joined/core form ("Berg"/"Vanderberg" against
+    // "Jan van der Berg"). Generic organisation tokens never reach
+    // here — they take the orgLike branch above and do not anchor.
     const single = qT.length === 1 ? qSurname : cSurname;
     const otherSurname = qT.length === 1 ? cSurname : qSurname;
-    if (single === otherSurname && single.length >= 6) {
+    const otherJoined = qT.length === 1 ? cJoined : qJoined;
+    const otherCore = qT.length === 1 ? cCore : qCore;
+    if (single === otherSurname || single === otherJoined || single === otherCore) {
       return { description: `surname “${single}”`, surnameSim: 1, givenSim: 0 };
     }
     return null;
@@ -1403,29 +1427,32 @@ function nameAnchor(
   return null;
 }
 
-export type GateBasis =
-  | "strong" | "surname_possible" | "surname_near_given_possible";
+export type GateBasis = "strong" | "surname_possible";
 
-/** The fail-safe gate predicate (QA fix round 3, principled fix
- *  after three dictionary-chasing rounds). Search bands are
- *  unchanged — Jane Smith vs John Smith is still a 73% "possible"
- *  search match, never strong — but the REAL-PATH gate blocks on:
+/** The fail-safe gate predicate (QA fix round 3, collapsed to ONE
+ *  predicate in round 4). Search bands are unchanged — Jane Smith
+ *  vs John Smith is still a 73% "possible" search match, never
+ *  strong — but the REAL-PATH gate blocks on:
  *  1. any strong+ match (>= 75), as before; OR
- *  2. a possible match scoring >= 60 WITH a surname/distinctive
- *     anchor (same/near surname, or shared distinctive org
- *     token): surname-exact/near + a possible given-name relation
- *     is enough to require lawyer review; OR
- *  3. a near/exact surname anchor with a possible given-name
- *     relation on the original tokens (similarity >= 0.2) even
- *     when the blended score dips below 60 ("Jane Smyth" vs
- *     "John Smith", 54%).
- *  This deliberately over-blocks: Jane Smith is blocked by an
- *  unresolved John Smith case, and other same-surname possible
- *  matches may block too. That is acceptable and documented —
- *  the cost of over-blocking is a lawyer review that clears it;
- *  the cost of under-blocking is a conflict bypass. Names with a
- *  different surname and no distinctive-token anchor, cleared
- *  cases, and other firms' records still pass. */
+ *  2. a surname/distinctive anchor (same/near surname, surname
+ *     alone at any length, or shared distinctive org token) with
+ *     a possible-band score at the search floor (>= 50); an exact
+ *     surname/distinctive anchor blocks even if the blended score
+ *     dips below that floor.
+ *  There is deliberately NO given-name similarity condition:
+ *  round 4 showed the same person may be recorded under a wholly
+ *  unrelated given name (Peter/Van Nguyen, Mary/Jiwoo Kim,
+ *  David/Minjun Park, Paul/Minh Tran, Amy/Xiu Chen,
+ *  Pino/Giuseppe Rossi, Zelda/John Smith — all 55-59% possible
+ *  with zero given-name similarity), so given-name dissimilarity
+ *  can never be evidence of a different person at the gate.
+ *  This deliberately over-blocks same-surname possible matches
+ *  until a lawyer clears the case. That is acceptable and
+ *  documented — the cost of over-blocking is a lawyer review that
+ *  clears it; the cost of under-blocking is a conflict bypass.
+ *  Names with a different surname and no distinctive-token
+ *  anchor, generic-token-only sharing, cleared cases, and other
+ *  firms' records still pass. */
 export function gateMatch(
   query: PartyQuery, party: PartyIdentity,
 ): { score: number; band: MatchBand; reasons: string[]; basis: GateBasis; anchor: string | null } | null {
@@ -1437,19 +1464,24 @@ export function gateMatch(
   const candidates = [party.normalizedName, ...party.normalizedAliases];
   let anchor: ReturnType<typeof nameAnchor> = null;
   for (const cand of candidates) {
-    anchor = nameAnchor(qNorm, cand, party.kind);
-    if (anchor) break;
+    const found = nameAnchor(qNorm, cand, party.kind);
+    // Prefer the strongest anchor across name/aliases: an exact
+    // alias anchor must not be masked by a near name anchor.
+    if (found && (!anchor || found.surnameSim > anchor.surnameSim)) anchor = found;
+    if (anchor?.surnameSim === 1) break;
   }
   if (!anchor) return null;
-  if (hit && hit.score >= 60) {
+  if (hit && hit.score >= 50) {
     return { ...hit, basis: "surname_possible", anchor: anchor.description };
   }
-  if (anchor.surnameSim >= 0.8 && anchor.givenSim >= 0.2) {
-    const score = hit?.score ?? 54;
+  if (anchor.surnameSim === 1) {
+    // Exact surname/distinctive anchor below the possible floor
+    // (long multi-token names can blend under 50): still blocks,
+    // reported at the possible floor with the anchor as the reason.
     return {
-      score, band: "possible",
-      reasons: hit?.reasons ?? [`Fuzzy name similarity ${score}%`],
-      basis: "surname_near_given_possible", anchor: anchor.description,
+      score: 50, band: "possible",
+      reasons: [`Same surname/distinctive anchor (${anchor.description}) — flagged for lawyer review`],
+      basis: "surname_possible", anchor: anchor.description,
     };
   }
   return null;
@@ -1480,10 +1512,11 @@ export function gateMatch(
  *  AND its recorded aliases into the gate, so a client name that
  *  only matches a recorded alias of the case's party still blocks.
  *  The gate predicate is fail-safe (see gateMatch): strong+
- *  (>=75) blocks, and so does a possible match scoring >=60 with
- *  a surname/distinctive anchor, or a near/exact surname with a
- *  possible given-name relation. Search bands are unchanged
- *  (Jane/John stays "possible" in search), but Jane Smith IS
+ *  (>=75) blocks, and so does a surname/distinctive anchor at
+ *  the possible floor (>=50), or an exact anchor below it, with
+ *  no given-name similarity condition (QA fix round 4). Search
+ *  bands are unchanged (Jane/John stays "possible" in search),
+ *  but Jane Smith IS
  *  blocked by an unresolved John Smith case on the real path —
  *  documented over-blocking, cleared by lawyer review. Cleared/
  *  matter-opened cases do not block, and neither do unrelated
@@ -1555,7 +1588,7 @@ export function assertNoUnresolvedConflict(
     // a strong recorded-alias hit outranks a merely-possible
     // surname-anchor hit on the case name, so the audit names the
     // actual recorded alias that matched (QA fix round 3).
-    const basisRank = { strong: 0, surname_possible: 1, surname_near_given_possible: 2 } as const;
+    const basisRank = { strong: 0, surname_possible: 1 } as const;
     let bestHit: ReturnType<typeof gateMatch> = null;
     let bestCandidate: GateCandidate | null = null;
     for (const candidate of candidates) {

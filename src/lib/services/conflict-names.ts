@@ -776,7 +776,9 @@ export interface AcronymHit { s: number; why: string }
 
 /** Acronym/initials alignment (QA fix round 3): "NS Insurance" vs
  *  "Northern Shield Insurance", "HV Developments" vs
- *  "Harbourview Developments" (compound initials), "JP Smith" vs
+ *  "Harbourview Developments" (compound initials), "HVD" vs
+ *  "Harbourview Developments" (compound initials + next token,
+ *  QA fix round 4), "JP Smith" vs
  *  "Jean Pierre Smith", "MJ Smith" vs "Mary Jane Smith",
  *  initials-only "B.T." / "BT" vs "Bob Tremblay". Dynamic
  *  programming over token sequences: a token may match exactly,
@@ -828,28 +830,35 @@ export function acronymAlignment(qTIn: string[], cTIn: string[]): AcronymHit | n
     } else if (tokenSimilarity(a, b) >= 0.85) {
       out.push([i + 1, j + 1, { quality: tokenSimilarity(a, b), acronym: false, initial: false, exactish: true, label: `“${a}” and “${b}” are similar spellings` }]);
     }
-    // Acronym block on either side.
+    // Acronym block on either side: consume consecutive tokens
+    // whose initials spell the acronym, where a compound token
+    // contributes its two compound initials ("HV" ->
+    // "harbourview", "HVD" -> "harbourview developments",
+    // QA fix round 4). Plain one-initial-per-token acronyms
+    // ("NS" -> "northern shield") are the same walk.
     for (const [token, other, flip] of [[a, cT, false], [b, qT, true]] as const) {
       if (!isAcronymToken(token)) continue;
       const start = flip ? i : j;
-      const k = token.length;
-      if (start + k <= other.length
-          && other.slice(start, start + k).map((t) => t[0]).join("") === token) {
-        const expanded = other.slice(start, start + k).join(" ");
-        const step: Step = {
-          quality: 0.88 * k, acronym: true, initial: false, exactish: false,
-          label: `acronym/initials “${token.toUpperCase()}” match “${expanded}”`,
-        };
-        out.push(flip ? [i + k, j + 1, step] : [i + 1, j + k, step]);
-      }
-      const single = flip ? a : b;
-      if (compoundInitials(single) === token) {
-        const step: Step = {
-          quality: 0.88, acronym: true, initial: false, exactish: false,
-          label: `acronym/initials “${token.toUpperCase()}” match “${single}”`,
-        };
-        out.push([i + 1, j + 1, step]);
-      }
+      const walk = (pos: number, acc: string, consumed: number): void => {
+        if (acc === token) {
+          const expanded = other.slice(start, start + consumed).join(" ");
+          const step: Step = {
+            quality: 0.88 * consumed, acronym: true, initial: false, exactish: false,
+            label: `acronym/initials “${token.toUpperCase()}” match “${expanded}”`,
+          };
+          out.push(flip ? [i + consumed, j + 1, step] : [i + 1, j + consumed, step]);
+          return;
+        }
+        if (pos >= other.length || acc.length >= token.length) return;
+        const t = other[pos];
+        const options = [t[0]];
+        const compound = compoundInitials(t);
+        if (compound && compound !== t[0]) options.push(compound);
+        for (const option of options) {
+          if (token.startsWith(acc + option)) walk(pos + 1, acc + option, consumed + 1);
+        }
+      };
+      walk(start, "", 0);
     }
     return out;
   };

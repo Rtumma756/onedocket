@@ -1166,12 +1166,13 @@ describe("QA fix round 3 — fail-safe surname gate + nickname families", () => 
     expect(event.detail.gateBasis).toBe("surname_possible");
     expect(event.detail.anchor).toMatch(/same surname/);
     expect(verifyAuditChain(s).ok).toBe(true);
-    // Near surname + possible given name blocks even below 60.
+    // Near surname at the possible floor blocks (round 4: one
+    // predicate, anchor + score >= 50; Jane Smyth scores 54).
     const s2 = caseOnly("John Smith");
     expect(() => assertNoUnresolvedConflict(s2, ORG, "Jane Smyth", paralegal))
       .toThrow(/Hard block/);
     expect(s2.audit[s2.audit.length - 1].detail.gateBasis)
-      .toBe("surname_near_given_possible");
+      .toBe("surname_possible");
     // Documented over-block: same-surname possible matches may
     // block until a lawyer clears the case.
     expect(() => assertNoUnresolvedConflict(caseOnly("Bob Tremblay"), ORG, "Alice Tremblay"))
@@ -1345,5 +1346,132 @@ describe("QA fix round 3 — snapshot reasons/roles/timestamps integrity", () =>
     const partySource = lifecycleState();
     partySource.parties[0].source = "forged";
     expect(validateConflictStateIntegrity(partySource).join(" ")).toMatch(/source/);
+  });
+});
+
+describe("QA fix round 4 — one gate predicate: anchor at possible floor, no given-name condition", () => {
+  function caseOnly(name: string, org = ORG): ConflictState {
+    const s = emptyConflictState();
+    createConflictCase(s, org, paralegal, {
+      title: `Synthetic intake — ${name}`, prospectiveClientName: name,
+    });
+    return s;
+  }
+  // Same person recorded under a wholly unrelated given name:
+  // search scores these 55-59% "possible" with zero given-name
+  // similarity. The gate must block on the surname anchor alone —
+  // given-name dissimilarity is not evidence of a different person.
+  const unrelatedGivenPairs: [string, string][] = [
+    ["Van Nguyen", "Peter Nguyen"], ["Jiwoo Kim", "Mary Kim"],
+    ["Minjun Park", "David Park"], ["Minh Tran", "Paul Tran"],
+    ["Xiu Chen", "Amy Chen"], ["Giuseppe Rossi", "Pino Rossi"],
+    ["John Smith", "Zelda Smith"],
+  ];
+  for (const [recorded, alternate] of unrelatedGivenPairs) {
+    it(`114. unresolved "${recorded}" case blocks "${alternate}" and reverse`, () => {
+      expect(() => assertNoUnresolvedConflict(caseOnly(recorded), ORG, alternate))
+        .toThrow(/Hard block/);
+      expect(() => assertNoUnresolvedConflict(caseOnly(alternate), ORG, recorded))
+        .toThrow(/Hard block/);
+      // Search band unchanged: possible at the floor, never strong.
+      const s = emptyConflictState();
+      const { party } = addParty(s, ORG, lawyer, {
+        kind: "person", displayName: recorded, relationship: "client",
+      });
+      const hit = scorePartyMatch({ name: alternate, role: "x" }, party)!;
+      expect(hit.band).toBe("possible");
+      expect(hit.score).toBeGreaterThanOrEqual(50);
+      expect(hit.score).toBeLessThan(75);
+    });
+  }
+  it("115. surname alone blocks at any length, both directions (Smith/Kim/Chen/Berg)", () => {
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), ORG, "Smith", paralegal))
+      .toThrow(/Hard block/);
+    const s = caseOnly("John Smith");
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Smith", paralegal)).toThrow(/Hard block/);
+    expect(s.audit[s.audit.length - 1].detail.gateBasis).toBe("surname_possible");
+    expect(s.audit[s.audit.length - 1].detail.anchor).toMatch(/surname “smith”/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("Smith"), ORG, "John Smith"))
+      .toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("Mary Kim"), ORG, "Kim"))
+      .toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("Kim"), ORG, "Mary Kim"))
+      .toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("Xiu Chen"), ORG, "Chen"))
+      .toThrow(/Hard block/);
+    // Particle surname core/joined alone anchors too.
+    expect(() => assertNoUnresolvedConflict(caseOnly("Jan van der Berg"), ORG, "Berg"))
+      .toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("Jan van der Berg"), ORG, "Vanderberg"))
+      .toThrow(/Hard block/);
+  });
+  it("116. generic-token-only, different-surname, cross-firm and cleared still pass", () => {
+    // Generic organisation token alone / generic-only sharing.
+    expect(() => assertNoUnresolvedConflict(caseOnly("Harbourview Developments"), ORG, "Developments"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("Northern Shield Insurance"), ORG, "Insurance"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("Harbourview Developments"), ORG, "Smith Developments"))
+      .not.toThrow();
+    // Different surname, no distinctive anchor.
+    expect(() => assertNoUnresolvedConflict(caseOnly("Van Nguyen"), ORG, "Peter Jones"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), ORG, "Zelda Jones"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), ORG, "Jones"))
+      .not.toThrow();
+    // Cross-firm.
+    expect(() => assertNoUnresolvedConflict(caseOnly("Van Nguyen"), OTHER, "Peter Nguyen"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), OTHER, "Smith"))
+      .not.toThrow();
+    // Cleared case passes for the same possible/surname-alone names.
+    const s = emptyConflictState();
+    const c = createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — John Smith", prospectiveClientName: "John Smith",
+    }).conflictCase;
+    decideCase(s, ORG, lawyer, c.id, "cleared", "Lawyer reviewed; different person confirmed.");
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Zelda Smith")).not.toThrow();
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Smith")).not.toThrow();
+  });
+  it("117. HVD acronym (compound initials + next token) blocks both directions", () => {
+    expect(() => assertNoUnresolvedConflict(caseOnly("Harbourview Developments"), ORG, "HVD"))
+      .toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("HVD"), ORG, "Harbourview Developments"))
+      .toThrow(/Hard block/);
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, { kind: "organization", displayName: "Harbourview Developments", relationship: "opposing" });
+    const hit = searchConflicts(s, ORG, paralegal, { name: "HVD", role: "opposing party" });
+    expect(hit[0].score).toBeGreaterThanOrEqual(75);
+    expect(hit[0].reasons.join(" ")).toMatch(/acronym\/initials “HVD” match “harbourview developments”/i);
+  });
+  it("118. alias/matter-ref addition with no recorded merge fails closed; legit merge validates", () => {
+    const base = emptyConflictState();
+    addParty(base, ORG, lawyer, {
+      kind: "person", displayName: "John Smith", relationship: "client",
+    });
+    expect(validateConflictStateIntegrity(base)).toEqual([]);
+    const aliasAdded = JSON.parse(JSON.stringify(base)) as ConflictState;
+    aliasAdded.parties[0].aliases.push("Zelda Smith");
+    aliasAdded.parties[0].normalizedAliases.push("zelda smith");
+    expect(validateConflictStateIntegrity(aliasAdded).join(" "))
+      .toMatch(/aliases do not match its creation snapshot \(no merge recorded\)/);
+    expect(() => assertNoUnresolvedConflict(aliasAdded, ORG, "Anyone Atall"))
+      .toThrow(/failing closed/);
+    const refAdded = JSON.parse(JSON.stringify(base)) as ConflictState;
+    refAdded.parties[0].matterRefs.push("SYN-FORGED-1");
+    expect(validateConflictStateIntegrity(refAdded).join(" "))
+      .toMatch(/matter refs do not match its creation snapshot \(no merge recorded\)/);
+    expect(() => assertNoUnresolvedConflict(refAdded, ORG, "Anyone Atall"))
+      .toThrow(/failing closed/);
+    // A recorded merge (same dedupe key, new alias/ref) is the
+    // legitimate path and validates clean.
+    const merged = JSON.parse(JSON.stringify(base)) as ConflictState;
+    addParty(merged, ORG, lawyer, {
+      kind: "person", displayName: "John Smith", relationship: "client",
+      aliases: ["Zelda Smith"], matterRefs: ["SYN-2025-999"],
+    });
+    expect(merged.parties[0].aliases).toContain("Zelda Smith");
+    expect(validateConflictStateIntegrity(merged)).toEqual([]);
   });
 });
