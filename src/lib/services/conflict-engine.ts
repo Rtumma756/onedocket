@@ -129,12 +129,46 @@ async function loadSharedState(db: Db, orgId: string): Promise<SharedRef> {
     );
   }
   if (!row) return { version: null, available: true };
-  const body = row.responseBody as { state?: unknown } | null;
-  if (validState(body?.state)) {
-    const state = body.state as ConflictState;
-    seedSynthetic(state, orgId);
-    memoryStores.set(orgId, state);
+  const body = row.responseBody as {
+    state?: unknown;
+    auditAnchor?: { count: number; headHash: string };
+  } | null;
+  // Fail closed on a corrupt store (QA fix round): a row that exists
+  // but does not parse as conflict state must never be silently
+  // reset to empty/seeded state and overwritten — that would erase
+  // clearance history and open the matter gate.
+  if (!validState(body?.state)) {
+    throw new ValidationError(
+      "The Preview conflict store is corrupt or unreadable — failing closed. " +
+      "Nothing was changed or reset; conflict checks and matter opening stay blocked until it is repaired.",
+    );
   }
+  const state = body.state as ConflictState;
+  // Tail-truncation anchor kept OUTSIDE the state blob as well as
+  // inside it: truncating the audit array without also rewriting
+  // this anchor is detected here and fails closed.
+  const headHash = state.audit[state.audit.length - 1]?.hash ?? "0".repeat(64);
+  const anchor = body.auditAnchor ?? state.auditAnchor;
+  if (anchor && (anchor.count !== state.audit.length || anchor.headHash !== headHash)) {
+    throw new ValidationError(
+      "The Preview conflict audit log does not match its anchor (possible truncation) — failing closed. " +
+      "Nothing was changed; matter opening stays blocked until it is repaired.",
+    );
+  }
+  if (!state.auditAnchor) {
+    // State written before anchors existed: backfill from the loaded
+    // log (trust on first load; from here on truncation is caught).
+    state.auditAnchor = { count: state.audit.length, headHash };
+  }
+  const chain = verifyAuditChain(state);
+  if (!chain.ok) {
+    throw new ValidationError(
+      "The Preview conflict audit chain does not verify — failing closed. " +
+      "Nothing was changed; matter opening stays blocked until it is repaired.",
+    );
+  }
+  seedSynthetic(state, orgId);
+  memoryStores.set(orgId, state);
   return { version: row.updatedAt.toISOString(), available: true };
 }
 async function saveSharedState(
@@ -145,6 +179,11 @@ async function saveSharedState(
   const responseBody = {
     synthetic: true,
     label: "Conflict engine Preview-synthetic state (no migration applied)",
+    // Anchor duplicated outside the state blob for truncation detection.
+    auditAnchor: state.auditAnchor ?? {
+      count: state.audit.length,
+      headHash: state.audit[state.audit.length - 1]?.hash ?? "0".repeat(64),
+    },
     state: JSON.parse(JSON.stringify(state)) as ConflictState,
   };
   const expiresAt = new Date(Date.now() + 365 * 86_400_000);
@@ -285,12 +324,17 @@ export async function assertConflictGateForClient(
   const delegate = idem(db);
   if (!delegate?.findUnique) return;
   await withLock(actor.organizationId, async () => {
-    await loadSharedState(db, actor.organizationId);
+    const shared = await loadSharedState(db, actor.organizationId);
     const state = loadState(actor.organizationId);
     try {
-      assertNoUnresolvedConflict(state, actor.organizationId, clientName);
+      assertNoUnresolvedConflict(state, actor.organizationId, clientName, toActor(actor));
     } catch (e) {
-      if (e instanceof ConflictBlockError) throw new ValidationError(e.message);
+      if (e instanceof ConflictBlockError) {
+        // The blocked attempt appended to the audit hash chain —
+        // persist it even though matter creation is refused.
+        await saveSharedState(db, actor.organizationId, state, shared).catch(() => undefined);
+        throw new ValidationError(e.message);
+      }
       throw e;
     }
   });

@@ -516,3 +516,238 @@ describe("service layer (shared Preview store, in-memory fallback)", () => {
     await expect(assertConflictGateForClient(fakeDb, svcLawyer, "Anyone")).resolves.toBeUndefined();
   });
 });
+
+describe("QA fix round — variant-aware real-path gate (HIGH)", () => {
+  const variants = [
+    "Robert Tremblay",      // nickname expansion of Bob
+    "B. Tremblay",          // initial of Bob
+    "R. Tremblay",          // initial of Robert
+    "Bob-Tremblay",         // hyphenated
+    "Robert-Tremblay",      // hyphenated + nickname
+    "Bob Tremblay Jr.",     // generational suffix
+    "Robert Tremblay Jr",   // suffix + nickname
+    "Bob Tremblai",         // typo'd surname
+    "Robert Tremblai",      // typo + nickname
+    "Tremblay Bob",         // swapped, no comma
+    "Tremblay Robert",      // swapped + nickname, no comma
+    "Tremblay, Robert",     // comma form
+  ];
+  for (const variant of variants) {
+    it(`64. unresolved "Bob Tremblay" case blocks matter for "${variant}"`, () => {
+      const s = seeded();
+      flaggedCase(s);
+      expect(() => assertNoUnresolvedConflict(s, ORG, variant)).toThrow(/Hard block/);
+    });
+  }
+  it("65. cleared case does not block any variant", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    for (const m of c.matches) dispositionMatch(s, ORG, lawyer, c.id, m.id, "dismissed", "Verified different.");
+    decideCase(s, ORG, lawyer, c.id, "cleared", "All matches dismissed after verification.");
+    for (const variant of variants) {
+      expect(() => assertNoUnresolvedConflict(s, ORG, variant)).not.toThrow();
+    }
+  });
+  it("66. unrelated names are not blocked by an unresolved case", () => {
+    const s = seeded();
+    flaggedCase(s);
+    for (const name of ["Zelda Unrelatedperson", "Someone Else", "Mary Smith", "Bob Smith", "Alice Tremblay"]) {
+      expect(() => assertNoUnresolvedConflict(s, ORG, name)).not.toThrow();
+    }
+  });
+  it("67. confirmed-conflict case blocks variants too", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    decideCase(s, ORG, lawyer, c.id, "confirmed_conflict", "Adverse former client; declined.");
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Robert Tremblay")).toThrow(/confirmed conflict/);
+  });
+  it("68. variant gate is firm-isolated", () => {
+    const s = seeded();
+    flaggedCase(s);
+    expect(() => assertNoUnresolvedConflict(s, OTHER, "Robert Tremblay")).not.toThrow();
+  });
+  it("69. real-path gate block appends to the audit hash chain", () => {
+    const s = seeded();
+    flaggedCase(s);
+    const before = s.audit.length;
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Robert Tremblay", paralegal)).toThrow(/Hard block/);
+    expect(s.audit.length).toBe(before + 1);
+    const event = s.audit[s.audit.length - 1];
+    expect(event.action).toBe("case.matter_open_blocked");
+    expect(event.detail.via).toBe("real_matter_path");
+    expect(event.detail.matchedName).toBe("Bob Tremblay");
+    expect(verifyAuditChain(s).ok).toBe(true);
+  });
+  it("70. Jane Smith is not blocked by an unresolved John Smith case (calibration)", () => {
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, { kind: "person", displayName: "John Smith", relationship: "opposing" });
+    createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — John Smith", prospectiveClientName: "John Smith",
+    });
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Jane Smith")).not.toThrow();
+    expect(() => assertNoUnresolvedConflict(s, ORG, "John Smyth")).toThrow(/Hard block/);
+  });
+});
+
+describe("QA fix round — search false negatives + calibration (MEDIUM/LOW)", () => {
+  it("71. swapped no-comma search flags (Tremblay Robert)", () => {
+    const s = seeded();
+    const m = searchConflicts(s, ORG, paralegal, { name: "Tremblay Robert", role: "prospective client" });
+    expect(m.length).toBeGreaterThan(0);
+    expect(m[0].partyName).toContain("Tremblay");
+    expect(m[0].score).toBeGreaterThanOrEqual(75);
+    expect(m[0].reasons.join(" ")).toMatch(/different order|variant/);
+  });
+  it("72. hyphen partial: Mary Smith flags Mary Smith-Jones and reverse", () => {
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, { kind: "person", displayName: "Mary Smith-Jones", relationship: "client" });
+    const m = searchConflicts(s, ORG, paralegal, { name: "Mary Smith", role: "prospective client" });
+    expect(m.length).toBeGreaterThan(0);
+    expect(m[0].score).toBeGreaterThanOrEqual(75);
+    expect(m[0].reasons.join(" ")).toMatch(/compound|hyphenated/);
+    const s2 = emptyConflictState();
+    addParty(s2, ORG, lawyer, { kind: "person", displayName: "Mary Smith", relationship: "client" });
+    const m2 = searchConflicts(s2, ORG, paralegal, { name: "Mary Smith-Jones", role: "prospective client" });
+    expect(m2.length).toBeGreaterThan(0);
+    expect(m2[0].score).toBeGreaterThanOrEqual(75);
+  });
+  it("73. nameVariants cover swapped nickname + compound partials", () => {
+    expect(nameVariants("Tremblay Bob")).toContain("robert tremblay");
+    expect(nameVariants("Mary Smith-Jones")).toContain("mary smith");
+    expect(nameVariants("Mary Smith-Jones")).toContain("mary jones");
+    expect(normalizeName("Bob Tremblay Jr.")).toBe("bob tremblay");
+  });
+  it("74. Jane Smith vs John Smith is possible at most, never strong", () => {
+    const s = emptyConflictState();
+    const { party } = addParty(s, ORG, lawyer, { kind: "person", displayName: "John Smith", relationship: "opposing" });
+    const hit = scorePartyMatch({ name: "Jane Smith", role: "x" }, party);
+    expect(hit === null || hit.score < 75).toBe(true);
+    expect(hit === null || hit.band === "possible").toBe(true);
+    // ...while a true spelling variant of the same person stays strong.
+    const variant = scorePartyMatch({ name: "John Smyth", role: "x" }, party)!;
+    expect(variant.score).toBeGreaterThanOrEqual(75);
+  });
+});
+
+describe("QA fix round — audit integrity (MEDIUM/LOW)", () => {
+  it("75. alias merge does not mutate the earlier audit detail or break the chain", () => {
+    const s = seeded();
+    const created = s.audit.find((e) => e.action === "party.created"
+      && (e.detail as { displayName?: string }).displayName?.includes("Tremblay"))!;
+    const aliasesAtCreation = [...(created.detail.aliases as string[])];
+    addParty(s, ORG, paralegal, {
+      kind: "person", displayName: "Robert Tremblay", aliases: ["Rob Tremblay", "R. Tremblay"],
+      dob: "1978-03-04", relationship: "former_client", matterRefs: ["SYN-2026-001"],
+    });
+    expect(created.detail.aliases).toEqual(aliasesAtCreation);
+    expect(verifyAuditChain(s).ok).toBe(true);
+  });
+  it("76. tail truncation is detected by the anchor (count + head hash)", () => {
+    const s = seeded();
+    cleanCase(s);
+    expect(verifyAuditChain(s).ok).toBe(true);
+    const copy: ConflictState = JSON.parse(JSON.stringify(s));
+    copy.audit.pop();
+    const result = verifyAuditChain(copy);
+    expect(result.ok).toBe(false);
+    expect(result.truncated).toBe(true);
+    expect(result.expectedEvents).toBe(s.audit.length);
+    const copy2: ConflictState = JSON.parse(JSON.stringify(s));
+    copy2.audit.splice(copy2.audit.length - 3);
+    expect(verifyAuditChain(copy2).ok).toBe(false);
+  });
+  it("77. anchor tracks every append", () => {
+    const s = seeded();
+    expect(s.auditAnchor?.count).toBe(s.audit.length);
+    expect(s.auditAnchor?.headHash).toBe(s.audit[s.audit.length - 1].hash);
+  });
+});
+
+describe("QA fix round — shared store fail-closed + service gate audit (LOW)", () => {
+  function sharedFakeDb() {
+    const store: { row: { responseBody: unknown; updatedAt: Date } | null } = { row: null };
+    const db = {
+      idempotencyKey: {
+        findUnique: async () => store.row,
+        create: async (a: { data: { responseBody: unknown } }) => {
+          store.row = { responseBody: a.data.responseBody, updatedAt: new Date() };
+          return store.row;
+        },
+        updateMany: async (a: { data: { responseBody: unknown; updatedAt: Date } }) => {
+          if (!store.row) return { count: 0 };
+          store.row = { responseBody: a.data.responseBody, updatedAt: a.data.updatedAt };
+          return { count: 1 };
+        },
+      },
+    };
+    return { db: db as never, store };
+  }
+  const svcLawyer2 = { userId: "svc-lawyer-2", organizationId: "svc-org-shared", roles: ["Lawyer"] };
+  const svcPara2 = { userId: "svc-para-2", organizationId: "svc-org-shared", roles: ["Paralegal"] };
+
+  it("78. corrupt shared store fails closed and is never silently reset/overwritten", async () => {
+    resetConflictMemoryStore();
+    let writes = 0;
+    const corruptDb = {
+      idempotencyKey: {
+        findUnique: async () => ({
+          responseBody: { state: { parties: "corrupt", cases: [], audit: [] } },
+          updatedAt: new Date(),
+        }),
+        create: async () => { writes++; },
+        updateMany: async () => { writes++; return { count: 1 }; },
+      },
+    } as never;
+    await expect(getConflictOverview(corruptDb, svcLawyer2)).rejects.toThrow(/corrupt|failing closed/);
+    await expect(assertConflictGateForClient(corruptDb, svcLawyer2, "Anyone"))
+      .rejects.toThrow(/corrupt|failing closed/);
+    expect(writes).toBe(0);
+  });
+  it("79. truncated shared audit (anchor mismatch) fails closed", async () => {
+    resetConflictMemoryStore();
+    const s = seeded();
+    const anchor = { ...s.auditAnchor! };
+    s.audit.pop(); // truncate tail; anchor outside state still expects it
+    const truncatedDb = {
+      idempotencyKey: {
+        findUnique: async () => ({
+          responseBody: { synthetic: true, auditAnchor: anchor, state: s },
+          updatedAt: new Date(),
+        }),
+        create: async () => undefined,
+        updateMany: async () => ({ count: 1 }),
+      },
+    } as never;
+    await expect(getConflictOverview(truncatedDb, svcLawyer2)).rejects.toThrow(/anchor|truncation|failing closed/);
+    await expect(assertConflictGateForClient(truncatedDb, svcLawyer2, "Robert Tremblay"))
+      .rejects.toThrow(/anchor|truncation|failing closed/);
+  });
+  it("80. service real-path gate blocks variants, persists block audit, passes after clearance", async () => {
+    resetConflictMemoryStore();
+    const { db, store } = sharedFakeDb();
+    const { conflictCase } = await createIntakeConflictCase(db, svcPara2, {
+      title: "Synthetic intake — Bob Tremblay", prospectiveClientName: "Bob Tremblay",
+    });
+    await expect(assertConflictGateForClient(db, svcPara2, "Robert Tremblay"))
+      .rejects.toThrow(/Hard block/);
+    await expect(assertConflictGateForClient(db, svcPara2, "Zelda Unrelatedperson"))
+      .resolves.toBeUndefined();
+    const saved = (store.row!.responseBody as { state: ConflictState }).state;
+    expect(saved.audit.some((e) => e.action === "case.matter_open_blocked"
+      && e.detail.via === "real_matter_path")).toBe(true);
+    expect(verifyAuditChain(saved).ok).toBe(true);
+    await decideConflictCase(db, svcLawyer2, conflictCase.id, "cleared",
+      "Lawyer reviewed; no conflict on these facts.");
+    await expect(assertConflictGateForClient(db, svcPara2, "Robert Tremblay"))
+      .resolves.toBeUndefined();
+  });
+  it("81. paralegal/staff are not shown the lawyer decision or reopen forms (UI guard)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const page = readFileSync("src/app/app/conflicts/page.tsx", "utf8");
+    // Decision form rendered only inside the isLawyer branch; staff
+    // get explanatory text instead. Reopen likewise lawyer-only.
+    expect(page).toMatch(/overview\.isLawyer \? \([\s\S]*?decideAction/);
+    expect(page).toMatch(/Lawyer only — your role cannot clear/);
+    expect(page).toMatch(/overview\.isLawyer && \(c\.status === "cleared"/);
+  });
+});

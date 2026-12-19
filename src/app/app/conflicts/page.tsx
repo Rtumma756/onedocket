@@ -74,8 +74,10 @@ async function ConflictsContent() {
       </div>
       <p className="mt-3 break-words text-[13px] text-[#5b6577]">
         Audit hash chain: {overview.chain.ok
-          ? `verified (${overview.chain.events} append-only events)`
-          : `BROKEN at event ${overview.chain.brokenAtSeq}`} ·
+          ? `verified (${overview.chain.events} append-only events, anchor count/head hash match)`
+          : overview.chain.truncated
+            ? `TRUNCATED — anchor expects ${overview.chain.expectedEvents} events, found ${overview.chain.events}`
+            : `BROKEN at event ${overview.chain.brokenAtSeq}`} ·
         Reconstruction from audit: {overview.reconstruction.complete
           ? "complete (100%)"
           : `incomplete — ${overview.reconstruction.mismatches.length} mismatch(es)`} ·
@@ -268,10 +270,9 @@ async function ConflictsContent() {
                         </Field>
                       </ActionForm>
                     </div>
+                    {overview.isLawyer ? (
                     <div>
-                      <h4 className="text-[14px] font-semibold">
-                        Lawyer decision {overview.isLawyer ? "" : "(lawyer only — your role cannot clear)"}
-                      </h4>
+                      <h4 className="text-[14px] font-semibold">Lawyer decision</h4>
                       <ActionForm action={decideAction} submitLabel="Record lawyer decision">
                         <input type="hidden" name="caseId" value={c.id} />
                         <Field label="Decision" htmlFor={`dec-${c.id}`}>
@@ -288,9 +289,19 @@ async function ConflictsContent() {
                         </Field>
                       </ActionForm>
                     </div>
+                    ) : (
+                      <div>
+                        <h4 className="text-[14px] font-semibold">Lawyer decision</h4>
+                        <p className="mt-1 text-[13px] text-[#5b6577]">
+                          Lawyer only — your role cannot clear or confirm a
+                          conflict. Request a review and a lawyer records
+                          the decision here.
+                        </p>
+                      </div>
+                    )}
                   </>
                 )}
-                {(c.status === "cleared" || c.status === "confirmed_conflict") && (
+                {overview.isLawyer && (c.status === "cleared" || c.status === "confirmed_conflict") && (
                   <div>
                     <h4 className="text-[14px] font-semibold">Reopen (lawyer, new information)</h4>
                     <ActionForm action={reopenAction} submitLabel="Reopen case" buttonVariant="secondary">

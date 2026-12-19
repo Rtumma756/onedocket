@@ -70,6 +70,9 @@ function requireLawyer(actor: ConflictActor, what: string): void {
 const ORG_SUFFIXES = new Set([
   "inc", "ltd", "corp", "corporation", "llc", "llp", "plc", "co", "company",
   "limited", "incorporated", "ulc", "lp", "gp", "pc", "pa", "esq",
+  // Generational / honorific suffixes: "Bob Tremblay Jr." is the same
+  // name for flagging purposes as "Bob Tremblay" (QA fix round).
+  "jr", "sr", "junior", "senior", "ii", "iii", "iv",
 ]);
 const NICKNAMES: Record<string, string[]> = {
   robert: ["bob", "rob", "bobby", "bert"], bob: ["robert"], rob: ["robert"],
@@ -162,8 +165,14 @@ export function nameTokens(normalized: string): string[] {
   return normalized.split(/\s+/).filter(Boolean);
 }
 
-/** All comparison variants of a name: normalised, token-sorted,
- *  nickname-expanded first name, first-initial + rest. */
+/** All comparison variants of a name: normalised, token-sorted
+ *  (surname-first without a comma, e.g. "Tremblay Robert"),
+ *  nickname-expanded at ANY token position (so a swapped
+ *  "Tremblay Bob" still expands to Robert), compound-surname
+ *  partials (dropping one non-first token: "Mary Smith-Jones" ->
+ *  "mary smith" / "mary jones"), first-initial + rest. Scoring
+ *  (scorePartyMatch) actually consumes these variants — they are
+ *  not decorative (QA fix round: swapped/hyphen false negatives). */
 export function nameVariants(raw: string): string[] {
   const norm = normalizeName(raw);
   const tokens = nameTokens(norm);
@@ -171,8 +180,18 @@ export function nameVariants(raw: string): string[] {
   if (tokens.length > 1) {
     out.add([...tokens].sort().join(" "));
     out.add([tokens[0][0], ...tokens.slice(1)].join(" "));
-    for (const nick of NICKNAMES[tokens[0]] ?? []) {
-      out.add([nick, ...tokens.slice(1)].join(" "));
+    tokens.forEach((token, i) => {
+      for (const nick of NICKNAMES[token] ?? []) {
+        const swapped = [...tokens];
+        swapped[i] = nick;
+        out.add(swapped.join(" "));
+        out.add([...swapped].sort().join(" "));
+      }
+    });
+    if (tokens.length > 2) {
+      for (let i = 0; i < tokens.length; i++) {
+        out.add(tokens.filter((_, j) => j !== i).join(" "));
+      }
     }
   }
   return [...out].filter(Boolean);
@@ -218,7 +237,12 @@ function tokenSimilarity(a: string, b: string): number {
   if (a.length === 1 || b.length === 1) return a[0] === b[0] ? 0.6 : 0;
   const dist = levenshtein(a, b);
   const sim = 1 - dist / Math.max(a.length, b.length);
-  if (soundex(a) === soundex(b)) return Math.max(sim, 0.8);
+  // Phonetic boost only when the spellings are already close.
+  // Soundex alone equates Jane/John (both J500, edit similarity
+  // 0.25) and previously scored Jane Smith vs John Smith 83%
+  // "strong" — different people with a common surname must stay
+  // below strong (QA calibration fix).
+  if (sim >= 0.6 && soundex(a) === soundex(b)) return Math.max(sim, 0.8);
   return sim;
 }
 
@@ -317,13 +341,24 @@ export interface ConflictState {
   parties: PartyIdentity[];
   cases: ConflictCase[];
   audit: ConflictAuditEvent[];
-}
-
-export function emptyConflictState(): ConflictState {
-  return { seeded: false, parties: [], cases: [], audit: [] };
+  /** Tail-truncation anchor: event count + head hash, updated on
+   *  every append. Deleting events from the END of the log leaves a
+   *  self-consistent prefix chain, so the chain alone cannot detect
+   *  it — the anchor can (QA fix round). Optional only so Preview
+   *  state written before the anchor existed still loads; it is
+   *  backfilled from the loaded log on first read (trust on first
+   *  load, labelled in the delivery doc). */
+  auditAnchor?: { count: number; headHash: string };
 }
 
 const GENESIS = "0".repeat(64);
+
+export function emptyConflictState(): ConflictState {
+  return {
+    seeded: false, parties: [], cases: [], audit: [],
+    auditAnchor: { count: 0, headHash: GENESIS },
+  };
+}
 function auditHash(e: Omit<ConflictAuditEvent, "hash">): string {
   return createHash("sha256")
     .update(JSON.stringify([
@@ -344,25 +379,49 @@ function appendAudit(
     at: now.toISOString(),
     actorId: actor.userId,
     actorRoles: [...actor.roles],
-    action, entityType, entityId, detail,
+    action, entityType, entityId,
+    // Deep-copy the detail: callers pass live arrays (e.g. a party's
+    // aliases) that later merges mutate in place, which would
+    // silently rewrite this event and break its hash (QA fix round).
+    detail: JSON.parse(JSON.stringify(detail)) as Record<string, unknown>,
     prevHash: prev?.hash ?? GENESIS,
   };
   const event = { ...base, hash: auditHash(base) };
   state.audit.push(event);
+  state.auditAnchor = { count: state.audit.length, headHash: event.hash };
   return event;
 }
 
-/** Verify the append-only hash chain. Any edit, deletion or reorder
- *  of a past event breaks the chain from that point on. */
-export function verifyAuditChain(state: ConflictState): { ok: boolean; events: number; brokenAtSeq: number | null } {
+/** Verify the append-only hash chain plus the tail anchor. Any
+ *  edit, deletion or reorder of a past event breaks the chain;
+ *  truncating events off the end (a valid prefix) is caught by the
+ *  anchor count/head-hash mismatch. */
+export function verifyAuditChain(state: ConflictState): {
+  ok: boolean; events: number; brokenAtSeq: number | null;
+  truncated: boolean; expectedEvents: number | null;
+} {
   let prevHash = GENESIS;
-  for (const e of state.audit) {
-    if (e.prevHash !== prevHash) return { ok: false, events: state.audit.length, brokenAtSeq: e.seq };
+  for (let i = 0; i < state.audit.length; i++) {
+    const e = state.audit[i];
+    if (e.seq !== i + 1 || e.prevHash !== prevHash) {
+      return { ok: false, events: state.audit.length, brokenAtSeq: e.seq, truncated: false, expectedEvents: state.auditAnchor?.count ?? null };
+    }
     const { hash, ...rest } = e;
-    if (auditHash(rest) !== hash) return { ok: false, events: state.audit.length, brokenAtSeq: e.seq };
+    if (auditHash(rest) !== hash) {
+      return { ok: false, events: state.audit.length, brokenAtSeq: e.seq, truncated: false, expectedEvents: state.auditAnchor?.count ?? null };
+    }
     prevHash = hash;
   }
-  return { ok: true, events: state.audit.length, brokenAtSeq: null };
+  const anchor = state.auditAnchor;
+  if (anchor && (anchor.count !== state.audit.length || anchor.headHash !== prevHash)) {
+    return {
+      ok: false, events: state.audit.length,
+      brokenAtSeq: state.audit.length + 1,
+      truncated: anchor.count > state.audit.length,
+      expectedEvents: anchor.count,
+    };
+  }
+  return { ok: true, events: state.audit.length, brokenAtSeq: null, truncated: false, expectedEvents: anchor?.count ?? null };
 }
 
 /** Reconstruct case statuses and counts from the audit log alone and
@@ -404,6 +463,62 @@ export interface PartyQuery {
   orgIdentifier?: string | null;
 }
 
+/** One alignment of two token lists (surname = last token). */
+function alignTokens(
+  qT: string[], cT: string[], queryName: string, partyName: string,
+): { s: number; why: string } {
+  const surnameSim = tokenSimilarity(qT[qT.length - 1], cT[cT.length - 1]);
+  const firstSim = tokenSimilarity(qT[0], cT[0]);
+  const shared = qT.filter((t) => cT.some((c) => tokenSimilarity(t, c) >= 0.85)).length;
+  const tokenSetSim = shared / Math.max(qT.length, cT.length);
+  let s = Math.round(100 * (0.45 * surnameSim + 0.35 * firstSim + 0.2 * tokenSetSim));
+  let why = "";
+  if (surnameSim === 1 && firstSim >= 0.9 && qT[0] !== cT[0]) {
+    why = `Same surname; “${qT[0]}” is a known variant of “${cT[0]}”`;
+    s = Math.max(s, 90);
+  } else if (surnameSim === 1 && firstSim >= 0.6 && qT[0].length === 1) {
+    why = `Same surname; first initial “${qT[0].toUpperCase()}.” matches “${cT[0]}”`;
+    s = Math.max(s, 78);
+  } else if (surnameSim >= 0.8 && surnameSim < 1 && firstSim >= 0.85) {
+    why = `Similar names (“${queryName}” vs “${partyName}”) — possible spelling variant`;
+    s = Math.max(s, 82);
+  } else if (soundex(qT[qT.length - 1]) === soundex(cT[cT.length - 1])
+      && firstSim >= 0.85 && surnameSim >= 0.6) {
+    why = "Names sound alike (phonetic surname match) with matching first name";
+    s = Math.max(s, 74);
+  } else if (tokenSetSim >= 0.66 && surnameSim >= 0.85) {
+    why = "Most name tokens match, including the surname";
+  }
+  return { s, why };
+}
+
+/** Comparison forms of a normalised name, derived from
+ *  nameVariants, each with a score cap reflecting how much the
+ *  transformation itself proves: exact order 94 (fuzzy path never
+ *  claims exact), token-reordered 92, nickname-expanded 90,
+ *  compound-name partial (one token dropped) 86. Initial-only
+ *  variants are excluded here — an initial is scored by the
+ *  alignment branch (78), never as an exact form match. */
+function variantForms(normalized: string): { form: string; cap: number; why: string }[] {
+  const tokens = nameTokens(normalized);
+  const hasInitial = tokens.some((t) => t.length === 1);
+  const forms: { form: string; cap: number; why: string }[] = [];
+  for (const form of nameVariants(normalized)) {
+    const fT = nameTokens(form);
+    if (!hasInitial && fT.some((t) => t.length === 1)) continue;
+    if (form === normalized) {
+      forms.push({ form, cap: 94, why: "" });
+    } else if (fT.length < tokens.length) {
+      forms.push({ form, cap: 86, why: "Matches part of a compound/hyphenated name" });
+    } else if ([...fT].sort().join(" ") === [...tokens].sort().join(" ")) {
+      forms.push({ form, cap: 92, why: "Name tokens match in a different order (surname first, no comma?)" });
+    } else {
+      forms.push({ form, cap: 90, why: "Nickname/variant form of the name matches" });
+    }
+  }
+  return forms;
+}
+
 export function scorePartyMatch(
   query: PartyQuery, party: PartyIdentity,
 ): { score: number; band: MatchBand; reasons: string[] } | null {
@@ -424,39 +539,45 @@ export function scorePartyMatch(
     score = Math.max(score, 97);
     reasons.push(`Matches a recorded alias (“${party.aliases[party.normalizedAliases.indexOf(qNorm)]}”)`);
   } else {
-    // Variant / fuzzy comparison against name and aliases.
+    // Variant / fuzzy comparison against name and aliases. Every
+    // nameVariants form of the query (token-sorted for surname-first
+    // without a comma, nickname-expanded at any position,
+    // compound-surname partials) is aligned against every form of
+    // the candidate, capped by what the transformation proves.
+    // This closes the swapped-order and hyphen-partial false
+    // negatives (QA fix round).
     const candidates = [party.normalizedName, ...party.normalizedAliases];
     let best = 0;
     let bestWhy = "";
+    const qForms = variantForms(qNorm);
     for (const cand of candidates) {
-      const qT = nameTokens(qNorm);
       const cT = nameTokens(cand);
-      if (!qT.length || !cT.length) continue;
-      // Align on surname (last token) + best first-name similarity.
-      const surnameSim = tokenSimilarity(qT[qT.length - 1], cT[cT.length - 1]);
-      const firstSim = tokenSimilarity(qT[0], cT[0]);
-      const tokenSetSim = (() => {
-        const shared = qT.filter((t) => cT.some((c) => tokenSimilarity(t, c) >= 0.85)).length;
-        return shared / Math.max(qT.length, cT.length);
-      })();
-      let s = Math.round(100 * (0.45 * surnameSim + 0.35 * firstSim + 0.2 * tokenSetSim));
-      let why = "";
-      if (surnameSim === 1 && firstSim >= 0.9 && qT[0] !== cT[0]) {
-        why = `Same surname; “${qT[0]}” is a known variant of “${cT[0]}”`;
-        s = Math.max(s, 90);
-      } else if (surnameSim === 1 && firstSim >= 0.6 && qT[0].length === 1) {
-        why = `Same surname; first initial “${qT[0].toUpperCase()}.” matches “${cT[0]}”`;
-        s = Math.max(s, 78);
-      } else if (surnameSim >= 0.8 && surnameSim < 1 && firstSim >= 0.85) {
-        why = `Similar names (“${query.name}” vs “${party.displayName}”) — possible spelling variant`;
-        s = Math.max(s, 82);
-      } else if (soundex(qT[qT.length - 1]) === soundex(cT[cT.length - 1]) && firstSim >= 0.85 && surnameSim >= 0.6) {
-        why = "Names sound alike (phonetic surname match) with matching first name";
-        s = Math.max(s, 74);
-      } else if (tokenSetSim >= 0.66 && surnameSim >= 0.85) {
-        why = "Most name tokens match, including the surname";
+      if (!cT.length) continue;
+      for (const qf of qForms) {
+        for (const cf of variantForms(cand)) {
+          const aligned = alignTokens(
+            nameTokens(qf.form), nameTokens(cf.form), query.name, party.displayName,
+          );
+          const cap = Math.min(qf.cap, cf.cap);
+          const s = Math.min(aligned.s, cap);
+          if (s > best) {
+            best = s;
+            bestWhy = aligned.s <= cap && aligned.why
+              ? aligned.why
+              : (qf.why || cf.why || aligned.why);
+          }
+        }
       }
-      if (s > best) { best = s; bestWhy = why; }
+      // Exact token subset with 2+ tokens (compound/hyphenated name
+      // used in part, possibly with more than one extra token):
+      // "Mary Smith" vs "Mary Smith-Jones" and the reverse.
+      const qT = nameTokens(qNorm);
+      const [small, large] = qT.length <= cT.length ? [qT, cT] : [cT, qT];
+      if (small.length >= 2 && large.length > small.length
+          && small.every((t) => large.includes(t)) && best < 86) {
+        best = 86;
+        bestWhy = "Matches part of a compound/hyphenated name";
+      }
     }
     if (best >= 50) {
       score = Math.max(score, best);
@@ -574,7 +695,7 @@ export function addParty(
   };
   state.parties.push(party);
   appendAudit(state, orgId, actor, "party.created", "PartyIdentity", party.id,
-    { displayName, kind: input.kind, relationship: input.relationship, aliases }, now);
+    { displayName, kind: input.kind, relationship: input.relationship, aliases: [...aliases] }, now);
   return { party, created: true };
 }
 
@@ -838,25 +959,59 @@ export function openMatterFromCase(
 }
 
 /** Gate for the real matter-creation path: if this firm has an
- *  unresolved conflict case for a prospective client with this name,
- *  matter creation is hard-blocked. No case / cleared case = no
- *  block from the engine (the legacy client conflict gate still
- *  applies on its own). */
+ *  unresolved conflict case whose prospective client (or a named
+ *  party) is a strong-or-better match for this client name, matter
+ *  creation is hard-blocked. Variant/nickname-aware (QA HIGH fix):
+ *  the comparison reuses scorePartyMatch, so "Robert Tremblay",
+ *  "B. Tremblay", "Bob-Tremblay", "Bob Tremblay Jr." and a typo'd
+ *  "Bob Tremblai" all block against an unresolved "Bob Tremblay"
+ *  case — exact-normalised-name equality was bypassable by any
+ *  name variant. Only strong+ (>=75) blocks: a merely possible
+ *  match (e.g. Jane Smith vs an unresolved John Smith case, 73%)
+ *  and cleared/matter-opened cases do not block, and neither do
+ *  unrelated names. No case = no block from the engine (the legacy
+ *  client conflict gate still applies on its own). A block appends
+ *  to the audit hash chain when an actor is supplied (the real
+ *  matter/intake paths always supply one). */
 export function assertNoUnresolvedConflict(
   state: ConflictState, orgId: string, clientName: string,
+  actor?: ConflictActor, now = new Date(),
 ): void {
-  const norm = normalizeName(clientName);
-  const blocking = state.cases.find(
-    (c) => c.organizationId === orgId
-      && normalizeName(c.prospectiveClientName) === norm
-      && (c.status === "awaiting_review" || c.status === "confirmed_conflict"),
-  );
-  if (blocking) {
-    throw new ConflictBlockError(
-      blocking.status === "confirmed_conflict"
-        ? `Hard block: the conflict engine has a confirmed conflict for ${clientName} (“${blocking.title}”). No matter can be opened.`
-        : `Hard block: the conflict engine case “${blocking.title}” for ${clientName} is awaiting lawyer clearance. Clear it in Conflicts before opening a matter.`,
-    );
+  if (!normalizeName(clientName)) return;
+  for (const c of state.cases) {
+    if (c.organizationId !== orgId) continue;
+    if (c.status !== "awaiting_review" && c.status !== "confirmed_conflict") continue;
+    const names = [
+      { name: c.prospectiveClientName, role: "prospective client" },
+      ...c.parties.map((p) => ({ name: p.name, role: p.role })),
+    ];
+    for (const named of names) {
+      const hit = scorePartyMatch(
+        { name: clientName, role: "matter client" },
+        {
+          id: c.id, organizationId: orgId, kind: "person",
+          displayName: named.name, normalizedName: normalizeName(named.name),
+          aliases: [], normalizedAliases: [], dob: null, orgIdentifier: null,
+          relationship: "other", matterRefs: [], source: "conflict-case",
+          dedupeKey: c.dedupeKey, synthetic: true,
+          createdById: c.createdById, createdAt: c.createdAt,
+        },
+      );
+      if (!hit || hit.score < 75) continue; // strong+ only
+      if (actor) {
+        appendAudit(state, orgId, actor, "case.matter_open_blocked", "ConflictCase",
+          c.id, {
+            via: "real_matter_path", clientName, matchedName: named.name,
+            matchedRole: named.role, score: hit.score, band: hit.band,
+            status: c.status,
+          }, now);
+      }
+      throw new ConflictBlockError(
+        c.status === "confirmed_conflict"
+          ? `Hard block: the conflict engine has a confirmed conflict matching ${clientName} (“${c.title}”, ${hit.band} match ${hit.score}% to ${named.name}). No matter can be opened.`
+          : `Hard block: the conflict engine case “${c.title}” matching ${clientName} (${hit.band} match ${hit.score}% to ${named.name}) is awaiting lawyer clearance. Clear it in Conflicts before opening a matter.`,
+      );
+    }
   }
 }
 
