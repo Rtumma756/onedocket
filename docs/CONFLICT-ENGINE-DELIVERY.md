@@ -16,7 +16,17 @@ a legal opinion. Synthetic identities only.
   (person) / synthetic org identifier, relationship
   (client/former client/opposing/related/witness/other), matter refs.
 - **Conflict search**: exact, alias, nickname-variant
-  (Bob↔Robert, Peggy↔Margaret…), first-initial, spelling-variant
+  (Bob↔Robert, Peggy↔Margaret, Sally↔Sarah, Molly/Polly↔Mary,
+  Daisy↔Margaret, Tess↔Theresa, Nan↔Nancy/Ann, Hal↔Henry/Harold,
+  Ted↔Theodore, Abby↔Abigail, Liv↔Olivia, Bella↔Isabella,
+  Charlie/Lottie↔Charlotte, Josie↔Josephine, Evie↔Evelyn,
+  Jackie↔Jacqueline, Cindy↔Cynthia, Leo↔Leonard, Penny↔Penelope,
+  Ginny↔Virginia, plus the wider standard nickname dictionary and
+  diminutive-stem truncation), first-initial, org acronym/initials
+  (NS↔Northern Shield, HV↔Harbourview, JP↔Jean Pierre,
+  MJ↔Mary Jane, initials-only B.T.↔Bob Tremblay), surname
+  particles (van der Berg / Vanderberg / Berg), distinctive
+  single-token org names (Harbourview, Northern), spelling-variant
   (Levenshtein), phonetic (Soundex), DOB and org-identifier signals.
   Every match is explainable: score, band (exact/strong/possible) and
   plain-words reasons. The system only flags.
@@ -33,25 +43,55 @@ a legal opinion. Synthetic identities only.
   lawyer-cleared; confirmed-conflict cases can never open. The real
   `createMatter` and `acceptIntake` paths also hard-block when the
   engine holds an unresolved case matching that client name in that
-  firm — variant/nickname-aware via `scorePartyMatch` at strong+
-  (>=75), so Robert/B./R./hyphen/Jr/typo/swapped forms of an
+  firm — variant/nickname-aware via `scorePartyMatch`, so Robert/B./R./hyphen/Jr/typo/swapped forms of an
   unresolved "Bob Tremblay" case all block (QA HIGH fix; exact-name
-  equality was bypassable), while cleared cases, merely-possible
-  matches (Jane Smith vs John Smith, 73%) and unrelated names do
-  not. Real-path blocks append to the audit hash chain and persist.
-  Diminutive forms block too (QA fix round 2): surname-exact
+  equality was bypassable). Diminutive forms block too (QA fix round 2): surname-exact
   diminutive handling is morphological, not a spelling list —
   suffix-stripping with undoubling (Robbie/Robby/Bobbie/Bertie ->
   Rob/Bob/Bert), shared-canonical nicknames, and prefix/suffix
   truncation (Topher/Christopher, Rita/Margaret) — plus surname
   initials ("Bob T") and organisation abbreviations ("Harbourview
   Dev" vs "Harbourview Developments"). The gate also consults
-  recorded party identities: a party strongly matching a case name
+  recorded party identities: a party gate-matching a case name
   brings its display name and recorded aliases into the gate, so a
   client name matching only a recorded alias still blocks. Reason
   labels name the actual relation found (diminutive, surname
-  initial, abbreviation, spelling, phonetic, plain fuzzy) — never
+  initial, abbreviation, acronym/initials, surname particles,
+  distinctive token, spelling, phonetic, plain fuzzy) — never
   a transformation that did not happen.
+  **Fail-safe gate predicate (QA fix round 3, principled fix after
+  three dictionary-chasing rounds):** search bands are unchanged
+  (Jane Smith vs John Smith is still a 73% "possible" search match,
+  never strong), but the real-path gate blocks on (1) any strong+
+  match (>=75), OR (2) a possible match scoring >=60 WITH a
+  surname/distinctive anchor (same/near surname, or shared
+  distinctive org token — sharing only a generic token like
+  "Developments" never anchors), OR (3) a near/exact surname anchor
+  with a possible given-name relation on the original tokens even
+  below 60 ("Jane Smyth" vs "John Smith"). Surname-exact/near plus
+  a possible given-name relation therefore requires lawyer review.
+  This deliberately over-blocks: Jane Smith IS blocked by an
+  unresolved John Smith case, and other same-surname possible
+  matches may block too (documented, acceptable — a lawyer clears
+  it; the cost of over-blocking is a review, the cost of
+  under-blocking is a conflict bypass). Cleared cases, unrelated
+  names (different surname, no distinctive anchor) and other
+  firms' records do not block. Gate blocks record the basis
+  (strong / surname_possible / surname_near_given_possible) and
+  anchor in the audit event. Round 3 also expands the standard
+  nickname dictionary (Sally/Sarah, Molly/Polly, Daisy, Tess, Nan,
+  Hal, Theodore/Ted, Abigail, Olivia, Isabella, Charlotte,
+  Josephine, Evelyn, Jacqueline, Cynthia, Leonard, Penelope,
+  Virginia, etc.), diminutive-stem truncation (Charlie→Charl→
+  Charlotte, Josie→Jos→Josephine, Lottie/Ginny/Livvy interior
+  stems; Mary/Marie never stem into Margaret, and shared short
+  nicknames never merge two canonical names — Patricia/Patrick,
+  Christopher/Christina, Edward/Theodore, Charles/Charlotte stay
+  unrelated), org acronym/initials (NS/HV/JP/MJ, initials-only
+  B.T.), surname-particle joining (van der Berg / Vanderberg /
+  Berg, de la Cruz / Delacruz / Cruz) and distinctive
+  single-token org names (Harbourview, Northern, Shield, Acme;
+  generic "Insurance"/"Developments" alone do not block).
 - **Role authorization**: lawyer roles (Lawyer/Firm Owner/Managing
   Partner) clear/confirm/disposition/reopen; paralegal/staff add
   parties, search, open cases, request review, and may open the
@@ -80,6 +120,14 @@ a legal opinion. Synthetic identities only.
   mutating it. Audit-detail fields added in round 2 (case parties,
   match snapshots, party DOB/org identifier) are checked only when
   present, so state written by earlier Preview builds still loads.
+  Round 3 extends the snapshots to match reasons/relationship/
+  matter refs/query role, search summary and timestamp, decision
+  roles and timestamp (a decision by non-lawyer roles, or roles/
+  timestamp edited in the blob, fails closed), disposition
+  timestamp and lawyer role, review-request roles/note/timestamp,
+  matter-stub id/timestamp, and party/case creator, creation
+  timestamp, source and dedupe key — tampering with any of them
+  fails reconstruction with zero writes and the gate blocked.
 - **Firm isolation**: every read/write is org-scoped; cross-firm
   parties/cases are invisible and refused as not-in-firm.
 - **Idempotent duplicates**: same party (normalised name + DOB, or
@@ -106,26 +154,26 @@ matter stub** (`SYN-M-####`), not a real Matter record.
 
 ## Tests
 
-`tests/conflict-engine.test.ts` — 121 automated scenarios: 8
+`tests/conflict-engine.test.ts` — 159 automated scenarios: 8
 normalisation, 12 search, 10 clearance, 8 gate/bypass, 6 roles, 5
 firm isolation, 6 idempotency, 5 audit/reconstruction, 3 service,
-29 QA-fix-round regressions (12 gate name variants vs the Bob
-Tremblay case, cleared/unrelated/Jane-vs-John non-blocks, gate-block
-audit append, swapped no-comma + hyphen-partial search, alias-merge
-chain integrity, tail-truncation anchor, corrupt/truncated store
-fail-closed with zero writes, service gate audit persistence,
-paralegal lawyer-form hidden), plus 29 QA-fix-round-2 regressions
-(Robbie/Robby/Bobbie/Bertie/Bob T/Robbie T/T Bob vs the Bob
-Tremblay case, Topher/Christopher and Rita/Margaret both
-directions, Harbourview Dev abbreviation both directions,
-morphological diminutive relation incl. Jane/John, Patricia/
-Patrick and Mary/Margaret non-relations, cleared/cross-firm/
-unrelated non-blocks, accurate reason labels, recorded-alias gate
-consultation incl. Jane/John non-link and cleared-case pass, and
-tampered-blob fail-closed: deleted cases, status flip bare and
-forged, renamed prospective, bogus status, null elements, deleted
-parties/matches, renamed records — each labelled `ValidationError`,
-zero writes, gate blocked). Full regression: 465 passed / 221
+29 QA-fix-round regressions, 29 QA-fix-round-2 regressions, plus
+38 QA-fix-round-3 regressions (29 nickname-family pairs blocked in
+both directions — Sally/Sarah, Molly/Polly/Mary, Daisy/Margaret,
+Tess/Theresa, Nan, Hal, Theodore/Ted, Abigail, Olivia, Isabella,
+Charlotte, Josephine, Evelyn, Jacqueline, Cynthia, Leonard,
+Penelope, Virginia; fail-safe surname gate incl. Jane/John
+possible-band-unchanged-but-gate-blocked with audit basis,
+Jane Smyth near-surname block, documented same-surname
+over-block, cleared/unrelated-different-surname/cross-firm pass;
+org acronym/initials NS/NSI/HV/JP/MJ/B.T. both directions with
+generic-token non-blocks; surname particles van der
+Berg/Vanderberg/Berg and de la Cruz; distinctive single-token org
+Harbourview/Northern/Acme with generic-token pass; snapshot
+integrity tampering of match reasons/query role, search
+summary/timestamp, decision roles (Paralegal and wrong-lawyer)
+and timestamp, disposition/review/stub/creation timestamps and
+roles, party source — each fails closed). Full regression: 503 passed / 221
 skipped (36 files). `tsc --noEmit` clean. Local `next build` fails in this VM even on the unmodified
 production-base worktree (Turbopack cannot resolve `next/package.json`
 from the copied node_modules) — the Vercel Preview build is the build
@@ -154,7 +202,14 @@ and signed-in flows.
   Tremblay who is not the Bob Tremblay on the unresolved case)
   until a lawyer clears the case — the cost of over-blocking is a
   lawyer review, the cost of under-blocking is a conflict bypass.
-  Unrelated names, merely-possible matches, cleared cases and
+  Since round 3 the real-path gate also blocks surname-anchored
+  possible matches (score >=60 with a surname/distinctive anchor,
+  or near surname + possible given name): Jane Smith is blocked by
+  an unresolved John Smith case even though search still bands it
+  "possible", and other same-surname possible matches may block
+  too. That over-blocking is accepted and documented; a lawyer
+  clears it. Unrelated names (different surname, no distinctive
+  anchor), generic-token-only org sharing, cleared cases and
   other firms' records do not block (tested).
 - The audit anchor lives in the same Preview store row as the state
   (duplicated outside the state blob): it detects truncation that
@@ -192,3 +247,25 @@ handling is morphological (stem/truncation/shared-canonical), not
 a per-spelling list patch; unrelated, cleared and cross-firm
 names still pass. Preview only, target null; no migration, no
 promotion, synthetic/Beta unchanged.
+
+## QA fix round 3 (2026-12-19, re-QA2 NO SHIP -> fix; loop flagged at 3 rounds)
+
+Principled fix instead of endless dictionary chasing: the
+real-path gate now blocks surname-exact/near + possible given-name
+relation (score >=60 with a surname/distinctive anchor, or near
+surname + possible given name below 60) fail-safe for lawyer
+review, with Jane/John-style over-blocking documented as
+acceptable (lawyer clears; search band unchanged). Plus the
+standard common nickname dictionary expansion (Sally/Sarah,
+Molly/Polly, Daisy, Tess, Nan, Hal, Theodore/Ted, Abigail,
+Olivia, Isabella, Charlotte, Josephine, Evelyn, Jacqueline,
+Cynthia, Leonard, Penelope, Virginia, etc.), diminutive-stem
+truncation, org acronym/initials (NS/HV/JP/MJ, initials-only
+B.T.), surname-particle joining (van der Berg / Vanderberg /
+Berg), distinctive single-token org names, and snapshot
+integrity for match reasons, decision roles/timestamps,
+disposition/review/stub/creation timestamps and roles.
+Regression QA pairs block in both directions;
+cleared/unrelated (different surname)/cross-firm pass. Preview
+only, target null; no migration, no promotion, synthetic/Beta
+unchanged.

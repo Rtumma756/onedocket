@@ -76,34 +76,34 @@ const ORG_SUFFIXES = new Set([
 ]);
 const NICKNAMES: Record<string, string[]> = {
   robert: ["bob", "rob", "bobby", "bert"], bob: ["robert"], rob: ["robert"],
-  margaret: ["peggy", "maggie", "meg", "rita"], peggy: ["margaret"], maggie: ["margaret"],
+  margaret: ["peggy", "maggie", "meg", "rita", "daisy", "peg", "marge", "greta"], peggy: ["margaret"], maggie: ["margaret"],
   rita: ["margaret", "margarita"], margarita: ["rita"],
-  william: ["bill", "will", "willie", "liam"], bill: ["william"], will: ["william"],
-  richard: ["rick", "dick", "rich"], rick: ["richard"],
-  james: ["jim", "jamie"], jim: ["james"],
+  william: ["bill", "will", "willie", "liam", "billy"], bill: ["william"], will: ["william"],
+  richard: ["rick", "dick", "rich", "ricky", "richie"], rick: ["richard"],
+  james: ["jim", "jamie", "jimmy"], jim: ["james"],
   john: ["jack", "johnny"], jack: ["john"],
-  michael: ["mike", "mick"], mike: ["michael"],
-  elizabeth: ["liz", "beth", "betty", "eliza"], liz: ["elizabeth"], beth: ["elizabeth"],
-  katherine: ["kate", "kathy", "kat", "catherine"], catherine: ["kate", "kathy", "katherine"],
+  michael: ["mike", "mick", "mickey"], mike: ["michael"],
+  elizabeth: ["liz", "beth", "betty", "eliza", "lisa", "bess", "betsy", "libby", "elsie"], liz: ["elizabeth"], beth: ["elizabeth"],
+  katherine: ["kate", "kathy", "kat", "catherine", "kitty", "kay", "katie"], catherine: ["kate", "kathy", "katherine", "kitty", "kay", "katie"],
   kate: ["katherine", "catherine"],
   jennifer: ["jen", "jenny"], jen: ["jennifer"],
-  patricia: ["pat", "tricia"], pat: ["patricia", "patrick"],
+  patricia: ["pat", "tricia", "patti", "trish"], pat: ["patricia", "patrick"],
   patrick: ["pat", "paddy"],
   thomas: ["tom", "tommy"], tom: ["thomas"],
   charles: ["chuck", "charlie", "chas"], chuck: ["charles"],
-  edward: ["ed", "ted", "eddie"], ted: ["edward"],
+  edward: ["ed", "ted", "eddie", "ned", "teddy"], ted: ["edward"],
   joseph: ["joe", "joey"], joe: ["joseph"],
   daniel: ["dan", "danny"], dan: ["daniel"],
   matthew: ["matt"], matt: ["matthew"],
   nicholas: ["nick"], nick: ["nicholas"],
   andrew: ["andy", "drew"], andy: ["andrew"],
   anthony: ["tony"], tony: ["anthony"],
-  donald: ["don"], don: ["donald"],
-  ronald: ["ron"], ron: ["ronald"],
-  kenneth: ["ken"], ken: ["kenneth"],
+  donald: ["don", "donnie"], don: ["donald"],
+  ronald: ["ron", "ronnie"], ron: ["ronald"],
+  kenneth: ["ken", "kenny"], ken: ["kenneth"],
   steven: ["steve"], stephen: ["steve"], steve: ["steven", "stephen"],
-  deborah: ["deb"], deb: ["deborah"],
-  susan: ["sue", "suzy"], sue: ["susan"],
+  deborah: ["deb", "debbie"], deb: ["deborah"],
+  susan: ["sue", "suzy", "susie"], sue: ["susan"],
   david: ["dave"], dave: ["david"],
   christopher: ["chris", "topher"], christina: ["chris", "tina"], chris: ["christopher", "christina"],
   topher: ["christopher"],
@@ -111,9 +111,9 @@ const NICKNAMES: Record<string, string[]> = {
   samuel: ["sam"], samantha: ["sam"], sam: ["samuel", "samantha"],
   benjamin: ["ben"], ben: ["benjamin"],
   frederick: ["fred"], fred: ["frederick"],
-  henry: ["harry", "hank"], harry: ["henry"],
+  henry: ["harry", "hank", "hal"], harry: ["henry"],
   albert: ["al", "bert"], alfred: ["al", "fred"], al: ["albert", "alfred"],
-  eleanor: ["ellie", "nora"], ellie: ["eleanor"],
+  eleanor: ["ellie", "nora", "nell", "nellie", "lenore"], ellie: ["eleanor"],
   victoria: ["vicky", "tori"], vicky: ["victoria"],
   rebecca: ["becky"], becky: ["rebecca"],
   jessica: ["jess"], jess: ["jessica"],
@@ -125,17 +125,119 @@ const NICKNAMES: Record<string, string[]> = {
   timothy: ["tim"], tim: ["timothy"],
   gregory: ["greg"], greg: ["gregory"],
   jeffrey: ["jeff"], jeff: ["jeffrey"],
-  lawrence: ["larry"], larry: ["lawrence"],
-  gerald: ["jerry", "gerry"], jerry: ["gerald"],
+  lawrence: ["larry", "law"], larry: ["lawrence"],
+  gerald: ["jerry", "gerry", "gerrie"], jerry: ["gerald"],
   walter: ["walt"], walt: ["walter"],
   arthur: ["art"], art: ["arthur"],
   eugene: ["gene"], gene: ["eugene"],
   russell: ["rusty"], douglas: ["doug"], doug: ["douglas"],
-  francis: ["frank"], frank: ["francis"],
+  francis: ["frank", "fran"], frank: ["francis"],
   raymond: ["ray"], ray: ["raymond"],
-  harold: ["harry"], peter: ["pete"], pete: ["peter"],
-  paul: [], mark: [], luke: [], adam: [], sarah: [], anna: [], mary: [],
+  harold: ["harry", "hal"], peter: ["pete"], pete: ["peter"],
+  paul: [], mark: [], luke: [], adam: [], marie: [], julie: ["julia"],
+  // Standard common nickname families (QA fix round 3). Canonical ->
+  // nicknames only; reverse lookup goes through the nickname index
+  // below, so a nickname is never mistaken for a canonical name.
+  sarah: ["sally", "sadie"],
+  mary: ["molly", "polly", "mamie"],
+  theresa: ["tess", "terry", "tessa"], teresa: ["tess", "terry", "theresa"],
+  nancy: ["nan"], ann: ["nan", "annie", "anne", "anna"],
+  anne: ["nan", "annie", "ann", "anna"], anna: ["ann", "anne", "annie"],
+  theodore: ["ted", "theo", "teddy"],
+  abigail: ["abby", "gail"],
+  olivia: ["liv", "livvy", "ollie"], oliver: ["ollie", "liv"],
+  isabella: ["bella", "isa", "izzy", "isabelle"], isabelle: ["bella", "isa", "izzy", "isabella"],
+  charlotte: ["charlie", "lottie", "char"],
+  josephine: ["josie", "jo"],
+  evelyn: ["eve", "evie", "lyn", "lynn"],
+  jacqueline: ["jackie", "jacqui"],
+  cynthia: ["cindy", "cyndi"],
+  leonard: ["leo", "len", "lenny"],
+  penelope: ["penny"],
+  virginia: ["ginny", "ginger", "virgie"],
+  dorothy: ["dot", "dottie"],
+  helen: ["nell", "nellie"],
+  frances: ["fran", "fanny"],
+  barbara: ["barb", "barbie"],
+  kimberly: ["kim"], michelle: ["shelly", "michele"], michele: ["shelly", "michelle"],
+  angela: ["angie", "angel"], melissa: ["mel", "missy"],
+  julia: ["julie"], diana: ["di", "diane"], diane: ["di", "diana"],
+  natalie: ["nat"], sophia: ["sophie"], sophie: ["sophia"],
+  alexis: ["lexie", "lexi"],
+  caroline: ["carrie", "carol", "lyn"], carolyn: ["carol", "carrie", "lyn"],
+  constance: ["connie"], geraldine: ["geri", "gerry"],
+  harriet: ["hattie"], henrietta: ["hettie", "etta"],
+  mildred: ["millie"], millicent: ["millie"],
+  beatrice: ["bea", "tris"], beatrix: ["bea"],
+  genevieve: ["gen", "jenny"], guinevere: ["gwen"], gwendolyn: ["gwen"],
+  priscilla: ["prissy", "cilla"], veronica: ["ronnie", "vera"],
+  winifred: ["winnie", "freda"], wilhelmina: ["willie", "mina"],
+  antoinette: ["toni"], antonia: ["toni"],
+  gabrielle: ["gabby", "ella"], gabriella: ["gabby", "ella"],
+  isabel: ["bella", "isa", "izzy"], rosemary: ["rose", "rosie"],
+  marguerite: ["margaret", "daisy", "rita"],
+  philip: ["phil"], phillip: ["phil"],
+  gabriel: ["gabe"], vincent: ["vince", "vinny"],
+  randall: ["randy"], bradley: ["brad"], curtis: ["curt"],
+  elijah: ["eli"], louis: ["lou", "lewis"], lewis: ["lou", "louis"],
+  franklin: ["frank"], stanley: ["stan"], sidney: ["sid"], sydney: ["sid"],
+  bernard: ["bernie"], bernice: ["bernie"],
+  clarence: ["clare"], clifford: ["cliff"], clifton: ["cliff"],
+  edmund: ["ed", "ned"], edwin: ["ed"], edgar: ["ed"],
+  theobald: ["theo"], leopold: ["leo"], leonardo: ["leo"],
+  maximilian: ["max"], maxwell: ["max"],
+  tobias: ["toby"], zachariah: ["zach", "zack"],
+  isaac: ["ike", "zac"], ishmael: ["ish"],
+  abraham: ["abe"],
+  reginald: ["reg", "reggie"], archibald: ["archie"],
+  bartholomew: ["bart"], cornelius: ["neil", "con"],
+  dominic: ["dom", "nick"], dominick: ["dom", "nick"],
+  emanuel: ["manny"], manuel: ["manny"],
+  ferdinand: ["fred", "ferdie"], frederica: ["freda"],
+  ignatius: ["iggy", "nate"], jeremiah: ["jerry", "jeremy"],
+  jeremy: ["jerry"],
+  montgomery: ["monty"], napoleon: ["nap", "leon"],
+  obadiah: ["obie"], percival: ["percy"], perseus: ["percy"],
+  quentin: ["quent"], raphael: ["ralph", "rafe"],
+  ralph: ["rafe"], rudolph: ["rudy", "dolph"],
+  sebastian: ["seb"], solomon: ["sol", "saul"],
+  thaddeus: ["thad"], ulysses: ["uly", "lysses"],
+  valentine: ["val"], valerie: ["val"], valeria: ["val"],
+  wallace: ["wally"],
+  xavier: ["xavi"],
 };
+
+/** Reverse nickname index: nickname -> canonical names that list it
+ *  (sally -> [sarah], molly/polly -> [mary], daisy -> [margaret,
+ *  marguerite], ted -> [edward, theodore]). Built once so relation
+ *  checks are map lookups, not a scan of the whole dictionary. */
+const NICKNAME_CANONICALS = new Map<string, string[]>();
+for (const [canonical, nicknames] of Object.entries(NICKNAMES)) {
+  for (const nick of nicknames) {
+    const list = NICKNAME_CANONICALS.get(nick) ?? [];
+    if (!list.includes(canonical)) list.push(canonical);
+    NICKNAME_CANONICALS.set(nick, list);
+  }
+}
+
+/** Is this token a canonical (full) given name, as opposed to a
+ *  nickname form? A canonical name is recorded with nicknames
+ *  shorter than itself (robert -> bob) or as a full name with no
+ *  shorter form (mary, marie). A nickname that happens to have a
+ *  reverse entry (bob -> [robert], peggy -> [margaret]) is not
+ *  canonical: its only neighbours are longer than it. This is the
+ *  guard that lets molly/polly relate via mary while
+ *  patricia/patrick (both canonical) never relate via pat. */
+function isCanonicalGiven(token: string): boolean {
+  const nicknames = NICKNAMES[token];
+  if (!nicknames) return false;
+  if (nicknames.some((n) => n.length < token.length)) return true;
+  // Full names whose nicknames are no shorter (mary -> molly,
+  // sarah -> sally) are canonical unless they are themselves
+  // listed as a nickname of a longer canonical name (bob under
+  // robert, peggy under margaret, rita under margaret).
+  return !(NICKNAME_CANONICALS.get(token) ?? []).some((c) => c.length > token.length);
+}
 
 /** Diminutive stems of a given name, by morphology rather than by
  *  enumerating every pet form: strip a diminutive suffix
@@ -179,17 +281,33 @@ function diminutiveForms(token: string): string[] {
  *  Principled relation, not a spelling list:
  *  - identical, or identical diminutive stems (robbie/robby);
  *  - a stem (or the token) is a recorded nickname of the other
- *    (debbie -> deb -> deborah; katie -> kat -> katherine);
- *  - both are recorded nicknames of one longer canonical name
- *    (bob and bert via robert; peggy and rita via margaret) — the
- *    shared neighbour must be at least as long as both, so a shared
- *    short nickname never merges two canonical names
- *    (patricia/patrick via pat, christopher/christina via chris,
- *    albert/alfred via al are NOT related);
+ *    (debbie -> deb -> deborah; katie -> kat -> katherine;
+ *    sally -> sarah, molly/polly -> mary, daisy -> margaret,
+ *    tess -> theresa, nan -> nancy/ann, hal -> henry/harold,
+ *    ted -> theodore as well as edward);
+ *  - both are recorded nicknames of one canonical name (bob and
+ *    bert via robert; molly and polly via mary; daisy and peggy
+ *    via margaret) — allowed when the canonical is at least as
+ *    long as both, or when neither endpoint is itself a canonical
+ *    name. A shared short nickname never merges two canonical
+ *    names (patricia/patrick via pat, christopher/christina via
+ *    chris, albert/alfred via al, edward/theodore via ted,
+ *    charles/charlotte via charlie are NOT related);
  *  - truncation: one is a prefix (>= 3 chars, rob/robert,
  *    chris/christopher) or a suffix (>= 4 chars, topher/christopher,
- *    xander/alexander, beth/elizabeth) of the other.
- *  Jane/John satisfies none of these and stays merely possible. */
+ *    xander/alexander, beth/elizabeth) of the other;
+ *  - diminutive-stem truncation: the stem of a pet form is a
+ *    prefix (>= 3, charlie -> charl -> charlotte, josie -> jos ->
+ *    josephine, penny -> pen -> penelope), a suffix (>= 4,
+ *    bertie -> bert -> robert) or an interior stem (>= 3,
+ *    lottie -> lott in charlotte, ginny -> gin in virginia,
+ *    livvy -> liv in olivia) of the canonical name. The pet-form
+ *    endpoint must not itself be a canonical name, so "mary"
+ *    (stem "mar") is not a diminutive of Margaret and "marie"
+ *    (stem "mar") is not either.
+ *  Jane/John satisfies none of these and stays merely possible in
+ *  search scoring (the real-path gate still blocks it fail-safe —
+ *  see assertNoUnresolvedConflict). */
 export function givenNameRelation(a: string, b: string): boolean {
   if (!a || !b) return false;
   if (a === b) return true;
@@ -201,25 +319,38 @@ export function givenNameRelation(a: string, b: string): boolean {
       if ((NICKNAMES[x] ?? []).includes(y) || (NICKNAMES[y] ?? []).includes(x)) return true;
     }
   }
-  // Truncation is checked on the tokens themselves, never on stems:
-  // "mary" stems to "mar", but Mary is not a diminutive of Margaret.
   const [short, long] = a.length <= b.length ? [a, b] : [b, a];
   if (short.length >= 3 && long.startsWith(short)) return true;
   if (short.length >= 4 && long.endsWith(short)) return true;
+  // Diminutive-stem truncation (pet form -> canonical), guarded so
+  // a canonical name ending in -y/-ie (mary, marie) never stems
+  // into a longer canonical name.
+  for (const [token, other] of [[a, b], [b, a]] as const) {
+    if (isCanonicalGiven(token)) continue;
+    for (const stem of diminutiveStems(token)) {
+      if (stem.length >= 3 && other.length > stem.length && other.includes(stem)) {
+        return true;
+      }
+    }
+  }
+  const neitherCanonical = !isCanonicalGiven(a) && !isCanonicalGiven(b);
+  const sharedOk = (canonical: string) =>
+    canonical.length >= Math.max(a.length, b.length) || neitherCanonical;
   const neighboursA = new Set(formsA.flatMap((x) => NICKNAMES[x] ?? []));
   for (const y of formsB) {
     for (const canonical of NICKNAMES[y] ?? []) {
-      if (neighboursA.has(canonical)
-          && canonical.length >= Math.max(a.length, b.length)) return true;
+      if (neighboursA.has(canonical) && sharedOk(canonical)) return true;
     }
   }
-  // Both recorded as nicknames of one longer canonical name, even
-  // when a nickname has no reverse entry of its own (bert and bob
-  // are both listed under robert; dick and rick under richard).
-  for (const [canonical, nicknames] of Object.entries(NICKNAMES)) {
-    if (canonical.length < Math.max(a.length, b.length)) continue;
-    if (formsA.some((x) => nicknames.includes(x))
-        && formsB.some((y) => nicknames.includes(y))) return true;
+  // Both recorded as nicknames of one canonical name, even when a
+  // nickname has no reverse entry of its own (bert and bob are
+  // both listed under robert; molly and polly under mary; dick
+  // and rick under richard).
+  const canonicalsA = new Set(formsA.flatMap((x) => NICKNAME_CANONICALS.get(x) ?? []));
+  for (const y of formsB) {
+    for (const canonical of NICKNAME_CANONICALS.get(y) ?? []) {
+      if (canonicalsA.has(canonical) && sharedOk(canonical)) return true;
+    }
   }
   return false;
 }
@@ -274,9 +405,23 @@ const KNOWN_GIVEN_NAMES = new Set([
  *  "smithie") only inflates fuzzy scores and mislabels reasons. */
 function tokenAlternatives(token: string): string[] {
   const stems = diminutiveStems(token).filter((s) => KNOWN_GIVEN_NAMES.has(s));
-  const canonicals = Object.keys(NICKNAMES).filter(
-    (c) => c !== token && c.length > token.length && givenNameRelation(token, c),
-  );
+  // Canonical names this token is a nickname/stem/truncation of,
+  // via the reverse index plus cheap string checks (no full
+  // dictionary scan with relation calls per token).
+  const canonicalSet = new Set<string>();
+  for (const seed of [token, ...diminutiveStems(token)]) {
+    for (const c of NICKNAME_CANONICALS.get(seed) ?? []) canonicalSet.add(c);
+  }
+  for (const c of Object.keys(NICKNAMES)) {
+    if (c === token || c.length <= token.length) continue;
+    if ((token.length >= 3 && c.startsWith(token))
+        || (token.length >= 4 && c.endsWith(token))
+        || (!isCanonicalGiven(token)
+          && diminutiveStems(token).some((stem) => stem.length >= 3 && c.includes(stem)))) {
+      canonicalSet.add(c);
+    }
+  }
+  const canonicals = [...canonicalSet].filter((c) => c !== token);
   if (!KNOWN_GIVEN_NAMES.has(token) && !stems.length && !canonicals.length) return [];
   const out = new Set<string>([...stems, ...canonicals]);
   for (const seed of [token, ...stems]) {
@@ -322,29 +467,100 @@ export function nameTokens(normalized: string): string[] {
   return normalized.split(/\s+/).filter(Boolean);
 }
 
+/** Surname particles (van der, de la, von, di, dos...). The same
+ *  surname is written joined ("Vanderberg"), spaced ("van der
+ *  Berg") and particle-dropped ("Berg") — all three must flag
+ *  each other (QA fix round 3). Normalisation itself is unchanged
+ *  (stored normalised names and dedupe keys stay stable); the
+ *  joined/stripped forms are comparison variants. */
+const SURNAME_PARTICLES = new Set([
+  "van", "von", "der", "den", "ter", "ten", "het", "de", "del", "della",
+  "delle", "di", "da", "das", "dos", "do", "du", "des", "le", "la", "les",
+  "lo", "al", "el", "bin", "ibn", "st", "saint", "san", "santa",
+]);
+// Only longer joined prefixes are stripped back to a core: short
+// prefixes (de/di/la/le) begin too many ordinary surnames
+// (Delaney, Leclerc) to strip safely. The spaced form still joins
+// ("di Carlo" -> "dicarlo"), so joined-vs-spaced matches exactly;
+// joined-vs-core for short particles scores as a near surname.
+const JOINED_PARTICLE_PREFIXES = [
+  "vanden", "vander", "vande", "della", "delle", "dela",
+  "van", "von", "des", "dos", "das",
+];
+
+/** Join a trailing particle sequence to the surname token:
+ *  [jan, van, der, berg] -> [jan, vanderberg]. Also splits a
+ *  joined particle surname back out for comparison:
+ *  [jan, vanderberg] -> [jan, van, der, berg] is NOT produced
+ *  (the joined form is the canonical comparison form); the
+ *  particle-stripped core [jan, berg] is. */
+export function particleJoinedTokens(tokens: string[]): string[] {
+  if (tokens.length < 3) return tokens;
+  let i = tokens.length - 1;
+  // Surname core is the last token; particles precede it.
+  let j = i - 1;
+  while (j >= 1 && SURNAME_PARTICLES.has(tokens[j])) j--;
+  if (j === i - 1) return tokens; // no particles
+  const particles = tokens.slice(j + 1, i);
+  // "st"/"saint" only join when they are the whole particle run
+  // ("St John" -> "stjohn"); "van der" joins as one surname.
+  return [...tokens.slice(0, j + 1), [...particles, tokens[i]].join("")];
+}
+
+/** Surname core with particles removed, from either the spaced
+ *  form ([jan, van, der, berg] -> [jan, berg]) or the joined form
+ *  ([jan, vanderberg] -> [jan, berg]). Null when no particle. */
+export function particleStrippedTokens(tokens: string[]): string[] | null {
+  const joined = particleJoinedTokens(tokens);
+  if (joined.length !== tokens.length) {
+    return [...joined.slice(0, -1), tokens[tokens.length - 1]];
+  }
+  if (tokens.length >= 2) {
+    const surname = tokens[tokens.length - 1];
+    for (const prefix of JOINED_PARTICLE_PREFIXES) {
+      if (surname.startsWith(prefix) && surname.length - prefix.length >= 3
+          && !KNOWN_GIVEN_NAMES.has(surname)) {
+        return [...tokens.slice(0, -1), surname.slice(prefix.length)];
+      }
+    }
+  }
+  return null;
+}
+
 /** All comparison variants of a name: normalised, token-sorted
  *  (surname-first without a comma, e.g. "Tremblay Robert"),
  *  nickname-expanded at ANY token position (so a swapped
  *  "Tremblay Bob" still expands to Robert), compound-surname
- *  partials (dropping one non-first token: "Mary Smith-Jones" ->
- *  "mary smith" / "mary jones"), first-initial + rest. Scoring
- *  (scorePartyMatch) actually consumes these variants — they are
- *  not decorative (QA fix round: swapped/hyphen false negatives). */
+ *  partials (dropping one token: "Mary Smith-Jones" ->
+ *  "mary smith" / "mary jones"), first-initial + rest, and
+ *  surname-particle forms ("Jan van der Berg" -> joined
+ *  "jan vanderberg" and core "jan berg", each also
+ *  nickname-expanded). Scoring (scorePartyMatch) actually
+ *  consumes these variants — they are not decorative (QA fix
+ *  round: swapped/hyphen false negatives; round 3: particles). */
 export function nameVariants(raw: string): string[] {
   const norm = normalizeName(raw);
   const tokens = nameTokens(norm);
   const out = new Set<string>([norm]);
   if (tokens.length > 1) {
-    out.add([...tokens].sort().join(" "));
-    out.add([tokens[0][0], ...tokens.slice(1)].join(" "));
-    tokens.forEach((token, i) => {
-      for (const nick of tokenAlternatives(token)) {
-        const swapped = [...tokens];
-        swapped[i] = nick;
-        out.add(swapped.join(" "));
-        out.add([...swapped].sort().join(" "));
-      }
-    });
+    const baseForms: string[][] = [tokens];
+    const joined = particleJoinedTokens(tokens);
+    if (joined.join(" ") !== norm) baseForms.push(joined);
+    const stripped = particleStrippedTokens(tokens);
+    if (stripped && stripped.join(" ") !== norm) baseForms.push(stripped);
+    for (const form of baseForms) {
+      out.add(form.join(" "));
+      out.add([...form].sort().join(" "));
+      out.add([form[0][0], ...form.slice(1)].join(" "));
+      form.forEach((token, i) => {
+        for (const nick of tokenAlternatives(token)) {
+          const swapped = [...form];
+          swapped[i] = nick;
+          out.add(swapped.join(" "));
+          out.add([...swapped].sort().join(" "));
+        }
+      });
+    }
     if (tokens.length > 2) {
       for (let i = 0; i < tokens.length; i++) {
         out.add(tokens.filter((_, j) => j !== i).join(" "));
@@ -762,7 +978,11 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
           problems.push(`${at}.decision.decision is not a known decision`);
         }
         if (!isNonEmptyStr(c.decision.byId)) problems.push(`${at}.decision.byId is not a non-empty string`);
-        if (!isStrArray(c.decision.byRoles)) problems.push(`${at}.decision.byRoles is not an array of strings`);
+        if (!isStrArray(c.decision.byRoles)) {
+          problems.push(`${at}.decision.byRoles is not an array of strings`);
+        } else if (!c.decision.byRoles.some((r) => LAWYER_ROLES.includes(r))) {
+          problems.push(`${at}.decision.byRoles does not include a lawyer role`);
+        }
         if (!isTimestamp(c.decision.at)) problems.push(`${at}.decision.at is not a timestamp`);
         if (!isStr(c.decision.rationale) || c.decision.rationale.trim().length < 10) {
           problems.push(`${at}.decision.rationale is missing or too short`);
@@ -927,6 +1147,9 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
       continue;
     }
     const d = created[0].detail;
+    if (created[0].actorId !== p.createdById) problems.push(`party ${p.id} creator does not match its creation event`);
+    if (created[0].at !== p.createdAt) problems.push(`party ${p.id} creation timestamp does not match its creation event`);
+    if ("source" in d && d.source !== p.source) problems.push(`party ${p.id} source does not match its creation event`);
     if (d.displayName !== p.displayName) problems.push(`party ${p.id} display name does not match its creation event`);
     if (d.kind !== p.kind) problems.push(`party ${p.id} kind does not match its creation event`);
     if (d.relationship !== p.relationship) problems.push(`party ${p.id} relationship does not match its creation event`);
@@ -961,6 +1184,9 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
       problems.push(`case ${c.id} has ${created.length} case.created audit events, expected 1`);
     } else {
       const d = created[0].detail;
+      if (created[0].actorId !== c.createdById) problems.push(`case ${c.id} creator does not match its creation event`);
+      if (created[0].at !== c.createdAt) problems.push(`case ${c.id} creation timestamp does not match its creation event`);
+      if ("dedupeKey" in d && d.dedupeKey !== c.dedupeKey) problems.push(`case ${c.id} dedupe key does not match its creation event`);
       if (d.title !== c.title) problems.push(`case ${c.id} title does not match its creation event`);
       if (d.prospectiveClientName !== c.prospectiveClientName) {
         problems.push(`case ${c.id} prospective client name does not match its creation event`);
@@ -978,6 +1204,10 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
       problems.push(`case ${c.id} has ${searches.length} case search audit events, expected 1`);
     } else {
       const d = searches[0].detail;
+      if (searches[0].at !== c.searchRunAt) problems.push(`case ${c.id} search timestamp does not match its search event`);
+      if ("searchSummary" in d && d.searchSummary !== c.searchSummary) {
+        problems.push(`case ${c.id} search summary does not match its search event`);
+      }
       if (d.matchCount !== c.matches.length) {
         problems.push(`case ${c.id} match count does not match its search event`);
       }
@@ -987,12 +1217,22 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
       }
       if (Array.isArray(d.matches)) {
         const snapshot = d.matches as Record<string, unknown>[];
-        const live = c.matches.map((m) => ({
+        // Full snapshot (round 3+) compares reasons/relationship/
+        // matter refs/query role too; earlier Preview snapshots
+        // compare the fields they recorded.
+        const full = snapshot.length > 0 && "reasons" in snapshot[0];
+        const live = c.matches.map((m) => full ? {
+          id: m.id, partyId: m.partyId, partyName: m.partyName,
+          partyRelationship: m.partyRelationship,
+          matterRefs: [...m.matterRefs],
+          queryName: m.queryName, queryRole: m.queryRole,
+          score: m.score, band: m.band, reasons: [...m.reasons],
+        } : {
           id: m.id, partyId: m.partyId, partyName: m.partyName,
           queryName: m.queryName, score: m.score, band: m.band,
-        }));
+        });
         if (JSON.stringify(snapshot) !== JSON.stringify(live)) {
-          problems.push(`case ${c.id} matches do not match its search snapshot`);
+          problems.push(`case ${c.id} matches do not match its search snapshot (including reasons)`);
         }
       }
     }
@@ -1030,8 +1270,13 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
       if (m.disposition && lastDisposition
           && (lastDisposition.detail.status !== m.disposition.status
             || lastDisposition.detail.note !== m.disposition.note
-            || lastDisposition.actorId !== m.disposition.byId)) {
-        problems.push(`case ${c.id} match ${m.id} disposition does not match its audit event`);
+            || lastDisposition.actorId !== m.disposition.byId
+            || lastDisposition.at !== m.disposition.at
+            || !lastDisposition.actorRoles.some((r) => LAWYER_ROLES.includes(r)))) {
+        problems.push(`case ${c.id} match ${m.id} disposition (status/note/actor/roles/timestamp) does not match its audit event`);
+      }
+      if (m.disposition && Date.parse(m.disposition.at) < Date.parse(c.searchRunAt)) {
+        problems.push(`case ${c.id} match ${m.id} disposition predates the search`);
       }
     }
     if (c.decision) {
@@ -1041,9 +1286,14 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
       if (!last) {
         problems.push(`case ${c.id} carries a lawyer decision with no audit event`);
       } else if (last.actorId !== c.decision.byId
+          || last.at !== c.decision.at
+          || JSON.stringify(last.actorRoles) !== JSON.stringify(c.decision.byRoles)
           || last.detail.rationale !== c.decision.rationale
           || (last.detail.conditions ?? null) !== c.decision.conditions) {
-        problems.push(`case ${c.id} lawyer decision does not match its audit event`);
+        problems.push(`case ${c.id} lawyer decision (actor/roles/timestamp/rationale/conditions) does not match its audit event`);
+      }
+      if (Date.parse(c.decision.at) < Date.parse(c.createdAt)) {
+        problems.push(`case ${c.id} decision predates the case`);
       }
     }
     const reviewEvents = eventsFor(c.organizationId, c.id, "case.review_requested");
@@ -1052,9 +1302,15 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
     } else {
       c.reviewRequests.forEach((r, i) => {
         const e = reviewEvents[i];
+        // Earlier Preview builds recorded an empty audit note when
+        // the default note was stored live; accept only that exact
+        // default in that case, never an arbitrary edited note.
+        const noteOk = e.detail.note === r.note
+          || (e.detail.note === "" && r.note === "Please review this conflict check.");
         if (e.actorId !== r.byId || e.at !== r.at
-            || (typeof e.detail.note === "string" && e.detail.note !== "" && e.detail.note !== r.note)) {
-          problems.push(`case ${c.id} review request ${i} does not match its audit event`);
+            || JSON.stringify(e.actorRoles) !== JSON.stringify(r.byRoles)
+            || !noteOk) {
+          problems.push(`case ${c.id} review request ${i} (actor/roles/timestamp/note) does not match its audit event`);
         }
       });
     }
@@ -1064,8 +1320,13 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
       if (!last) {
         problems.push(`case ${c.id} carries a matter stub with no audit event`);
       } else if (last.detail.reference !== c.matterStub.reference
-          || last.actorId !== c.matterStub.openedById) {
-        problems.push(`case ${c.id} matter stub does not match its audit event`);
+          || last.actorId !== c.matterStub.openedById
+          || last.at !== c.matterStub.at
+          || ("stubId" in last.detail && last.detail.stubId !== c.matterStub.id)) {
+        problems.push(`case ${c.id} matter stub (reference/actor/timestamp/id) does not match its audit event`);
+      }
+      if (c.decision && Date.parse(c.matterStub.at) < Date.parse(c.decision.at)) {
+        problems.push(`case ${c.id} matter stub predates the clearance decision`);
       }
     }
   }
@@ -1124,6 +1385,22 @@ function alignTokens(
       abbrevIsOrg = short in ORG_ABBREVIATIONS || ORG_WORDS.has(long);
     }
   }
+  // Extra tokens that are only surname particles: "Jan Berg" vs
+  // "Jan van der Berg" is a particle-dropped surname, not a
+  // phonetic match.
+  const particleExtra = (() => {
+    const [small, large] = qT.length <= cT.length ? [qT, cT] : [cT, qT];
+    if (small.length < 2 || large.length === small.length) return false;
+    const extra = large.filter((t) => !small.includes(t));
+    return extra.length > 0 && extra.every((t) => SURNAME_PARTICLES.has(t))
+      && small.every((t) => large.includes(t));
+  })();
+  // Spaced vs joined compound token: "Harbour View" vs
+  // "Harbourview" is not a given-name diminutive.
+  const compoundSpaced = qT[0] !== cT[0]
+    && (qT[0].startsWith(cT[0]) || cT[0].startsWith(qT[0]))
+    && (compoundInitials(qT[0]) !== null || compoundInitials(cT[0]) !== null
+      || COMPOUND_PARTS.has(qT[0]) || COMPOUND_PARTS.has(cT[0]));
   const surnameInitial = (qSurname.length === 1) !== (cSurname.length === 1)
     && qSurname[0] === cSurname[0];
   const firstInitial = (qT[0].length === 1) !== (cT[0].length === 1)
@@ -1131,6 +1408,12 @@ function alignTokens(
   if (abbrevScore > 0 && abbrevIsOrg) {
     why = abbrevWhy;
     s = Math.max(s, abbrevScore);
+  } else if (particleExtra) {
+    why = "Surname core matches with particles dropped (e.g. “Berg” / “van der Berg”)";
+    s = Math.max(s, 90);
+  } else if (surnameSim === 1 && compoundSpaced) {
+    why = `Same surname; “${qT[0]}” and “${cT[0]}” may be spaced/joined forms of one compound token`;
+    s = Math.max(s, 90);
   } else if (surnameSim === 1 && givenRelated) {
     why = `Same surname; ${givenWhy}`;
     s = Math.max(s, 90);
@@ -1154,14 +1437,14 @@ function alignTokens(
   } else if (surnameSim >= 0.8 && surnameSim < 1 && firstSim >= 0.85) {
     why = `Similar names (“${queryName}” vs “${partyName}”) — possible spelling variant`;
     s = Math.max(s, 82);
+  } else if (tokenSetSim >= 0.66 && surnameSim >= 0.85) {
+    why = "Most name tokens match, including the surname";
   } else if (soundex(qSurname) === soundex(cSurname) && surnameSim >= 0.6
-      && (firstSim >= 0.85 || givenRelated)) {
+      && surnameSim < 1 && (firstSim >= 0.85 || givenRelated)) {
     why = givenRelated
       ? `Surnames sound alike (phonetic match); ${givenWhy}`
       : "Names sound alike (phonetic surname match) with matching first name";
     s = Math.max(s, givenRelated ? 78 : 74);
-  } else if (tokenSetSim >= 0.66 && surnameSim >= 0.85) {
-    why = "Most name tokens match, including the surname";
   }
   return { s, why };
 }
@@ -1170,18 +1453,34 @@ function alignTokens(
  *  nameVariants, each with a score cap reflecting how much the
  *  transformation itself proves: exact order 94 (fuzzy path never
  *  claims exact), token-reordered 92, nickname-expanded 90,
- *  compound-name partial (one token dropped) 86. Initial-only
- *  variants are excluded here — an initial is scored by the
- *  alignment branch (78), never as an exact form match. */
+ *  surname-particle joined 90 / particle core 86, compound-name
+ *  partial (one token dropped) 86. Initial-only variants are
+ *  excluded here — an initial is scored by the alignment branch,
+ *  never as an exact form match. Reason labels name the actual
+ *  transformation (particle forms are never labelled nickname). */
 function variantForms(normalized: string): { form: string; cap: number; why: string }[] {
   const tokens = nameTokens(normalized);
   const hasInitial = tokens.some((t) => t.length === 1);
+  const joinedForm = particleJoinedTokens(tokens).join(" ");
+  const strippedForm = particleStrippedTokens(tokens)?.join(" ") ?? null;
+  const joinedSurname = particleJoinedTokens(tokens).at(-1);
+  const coreSurname = particleStrippedTokens(tokens)?.at(-1) ?? null;
   const forms: { form: string; cap: number; why: string }[] = [];
   for (const form of nameVariants(normalized)) {
     const fT = nameTokens(form);
     if (!hasInitial && fT.some((t) => t.length === 1)) continue;
     if (form === normalized) {
       forms.push({ form, cap: 94, why: "" });
+    } else if (form === joinedForm) {
+      forms.push({ form, cap: 90, why: "Surname particles joined (e.g. “van der Berg” / “Vanderberg”) match" });
+    } else if (strippedForm && form === strippedForm) {
+      forms.push({ form, cap: 86, why: "Surname core matches with particles dropped (e.g. “Berg” / “van der Berg”)" });
+    } else if (fT.length < tokens.length && joinedSurname && fT.at(-1) === joinedSurname
+        && joinedForm !== normalized) {
+      forms.push({ form, cap: 90, why: "Nickname/variant form with surname particles joined matches" });
+    } else if (fT.length < tokens.length && coreSurname && fT.at(-1) === coreSurname
+        && strippedForm && strippedForm !== normalized) {
+      forms.push({ form, cap: 86, why: "Nickname/variant form of the surname core (particles dropped) matches" });
     } else if (fT.length < tokens.length) {
       forms.push({ form, cap: 86, why: "Matches part of a compound/hyphenated or multi-token name" });
     } else if ([...fT].sort().join(" ") === [...tokens].sort().join(" ")) {
@@ -1191,6 +1490,267 @@ function variantForms(normalized: string): { form: string; cap: number; why: str
     }
   }
   return forms;
+}
+
+/** Generic organisation tokens: sharing one of these alone never
+ *  anchors a match (every second firm is "... Developments"). */
+const GENERIC_ORG_TOKENS = new Set([
+  ...ORG_WORDS, "group", "global", "national", "canadian", "canada",
+  "united", "general", "royal", "premier", "prime", "financial",
+  "securities", "investments", "investment", "realty", "mortgage",
+  "legal", "associates", "advisors", "advisers", "consultants",
+  "resources", "energy", "health", "medical", "dental", "clinic",
+  "centre", "center", "institute", "foundation", "trust", "bank",
+  "credit", "union", "mutual", "life", "fire", "casualty",
+]);
+
+const COMPOUND_PARTS = new Set([
+  "harbour", "harbor", "view", "river", "side", "lake", "shore",
+  "wood", "bridge", "stone", "field", "mount", "mountain", "pine",
+  "maple", "cedar", "oak", "bay", "port", "fort", "grand", "royal",
+  "north", "south", "east", "west", "northern", "southern",
+  "eastern", "western", "shield", "crest", "ville", "town", "city",
+  "park", "hill", "dale", "glen", "brook", "falls", "point",
+  "beach", "island", "forest", "valley", "ridge", "cliff", "haven",
+  "gate", "gate", "mark", "land", "gardens", "garden", "court",
+  "place", "square", "tower", "plaza", "centre", "center",
+]);
+
+/** Initials of a compound token split into two known parts
+ *  ("harbourview" -> "hv", "riverside" -> "rs",
+ *  "northernshield" -> "ns"). Null when no clean split. */
+function compoundInitials(token: string): string | null {
+  for (let i = 3; i < token.length - 2; i++) {
+    const left = token.slice(0, i);
+    const right = token.slice(i);
+    if (COMPOUND_PARTS.has(left) && COMPOUND_PARTS.has(right)) {
+      return left[0] + right[0];
+    }
+  }
+  return null;
+}
+
+const COMMON_SHORT_WORDS = new Set([
+  "as", "at", "be", "by", "do", "go", "he", "if", "in", "is", "it",
+  "me", "my", "no", "of", "on", "or", "so", "to", "up", "us", "we",
+  "am", "an", "and", "the", "for", "are", "was", "has", "had",
+  "its", "our", "per", "via", "new", "old", "all", "any",
+]);
+
+/** A token that can stand as an acronym/initials block: 2-4
+ *  letters, not a known given name ("Al", "Ed", "Jo" are people,
+ *  not acronyms), not a common word, not an organisation
+ *  abbreviation ("dev"/"ins" expand as abbreviations, not as
+ *  initials), not a surname particle. "NS", "HV", "JP", "MJ",
+ *  "BT" qualify (QA fix round 3). */
+function isAcronymToken(token: string): boolean {
+  return /^[a-z]{2,4}$/.test(token)
+    && !KNOWN_GIVEN_NAMES.has(token)
+    && !COMMON_SHORT_WORDS.has(token)
+    && !(token in ORG_ABBREVIATIONS)
+    && !SURNAME_PARTICLES.has(token);
+}
+
+interface AcronymHit { s: number; why: string }
+
+/** Acronym/initials alignment (QA fix round 3): "NS Insurance" vs
+ *  "Northern Shield Insurance", "HV Developments" vs
+ *  "Harbourview Developments" (compound initials), "JP Smith" vs
+ *  "Jean Pierre Smith", "MJ Smith" vs "Mary Jane Smith",
+ *  initials-only "B.T." / "BT" vs "Bob Tremblay". Dynamic
+ *  programming over token sequences: a token may match exactly,
+ *  as an abbreviation/nickname/near spelling, as a single
+ *  initial, or as an acronym block consuming that many
+ *  consecutive tokens by their initials (or one compound token
+ *  by its compound initials). Surname particles are ignored for
+ *  initials purposes ("BT" matches "Bob van der Tremblay").
+ *  Every token of the shorter side must be consumed; unmatched
+ *  tokens on the longer side must be generic organisation words
+ *  ("NS" vs "Northern Shield Insurance" — the unmatched
+ *  "insurance" is generic, so it still flags). */
+function acronymAlignment(qTIn: string[], cTIn: string[]): AcronymHit | null {
+  const strip = (tokens: string[]) =>
+    tokens.filter((t, i) => i === 0 || !SURNAME_PARTICLES.has(t));
+  const qT = strip(qTIn);
+  const cT = strip(cTIn);
+  if (!qT.length || !cT.length) return null;
+  const hasAcronymOrInitial = [...qT, ...cT].some(
+    (t) => t.length === 1 || isAcronymToken(t),
+  );
+  if (!hasAcronymOrInitial) return null;
+
+  interface Step {
+    quality: number; acronym: boolean; initial: boolean;
+    exactish: boolean; label: string;
+  }
+  // transitions from (i, j): list of [nextI, nextJ, step]
+  const transitions = (i: number, j: number): [number, number, Step][] => {
+    const out: [number, number, Step][] = [];
+    if (i >= qT.length || j >= cT.length) return out;
+    const a = qT[i];
+    const b = cT[j];
+    if (a === b) {
+      out.push([i + 1, j + 1, { quality: 1, acronym: false, initial: false, exactish: true, label: "" }]);
+    } else if (a.length === 1 && b.length > 1 && b[0] === a) {
+      const kind = i === qT.length - 1 && j === cT.length - 1 && qT.length > 1
+        ? "surname initial" : i === 0 && j === 0 ? "given-name initial" : "initial";
+      out.push([i + 1, j + 1, { quality: 0.78, acronym: false, initial: true, exactish: false, label: `${kind} “${a.toUpperCase()}.” matches “${b}”` }]);
+    } else if (b.length === 1 && a.length > 1 && a[0] === b) {
+      const kind = i === qT.length - 1 && j === cT.length - 1 && cT.length > 1
+        ? "surname initial" : i === 0 && j === 0 ? "given-name initial" : "initial";
+      out.push([i + 1, j + 1, { quality: 0.78, acronym: false, initial: true, exactish: false, label: `${kind} “${b.toUpperCase()}.” matches “${a}”` }]);
+    } else if (abbreviationRelation(a, b)) {
+      const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+      out.push([i + 1, j + 1, { quality: 0.9, acronym: false, initial: false, exactish: true, label: `“${short}” is an abbreviation of “${long}”` }]);
+    } else if (givenNameRelation(a, b)) {
+      out.push([i + 1, j + 1, { quality: 0.9, acronym: false, initial: false, exactish: true, label: `“${a}” and “${b}” may be diminutive/variant forms of the same given name` }]);
+    } else if (tokenSimilarity(a, b) >= 0.85) {
+      out.push([i + 1, j + 1, { quality: tokenSimilarity(a, b), acronym: false, initial: false, exactish: true, label: `“${a}” and “${b}” are similar spellings` }]);
+    }
+    // Acronym block on either side.
+    for (const [token, other, flip] of [[a, cT, false], [b, qT, true]] as const) {
+      if (!isAcronymToken(token)) continue;
+      const start = flip ? i : j;
+      const k = token.length;
+      if (start + k <= other.length
+          && other.slice(start, start + k).map((t) => t[0]).join("") === token) {
+        const expanded = other.slice(start, start + k).join(" ");
+        const step: Step = {
+          quality: 0.88 * k, acronym: true, initial: false, exactish: false,
+          label: `acronym/initials “${token.toUpperCase()}” match “${expanded}”`,
+        };
+        out.push(flip ? [i + k, j + 1, step] : [i + 1, j + k, step]);
+      }
+      const single = flip ? a : b;
+      if (compoundInitials(single) === token) {
+        const step: Step = {
+          quality: 0.88, acronym: true, initial: false, exactish: false,
+          label: `acronym/initials “${token.toUpperCase()}” match “${single}”`,
+        };
+        out.push([i + 1, j + 1, step]);
+      }
+    }
+    return out;
+  };
+
+  interface Node {
+    quality: number; acronym: boolean; initial: boolean;
+    exactish: boolean; labels: string[];
+  }
+  const memo = new Map<string, Node | null>();
+  const solve = (i: number, j: number): Node | null => {
+    const key = `${i},${j}`;
+    if (memo.has(key)) return memo.get(key) ?? null;
+    let best: Node | null = null;
+    if (i === qT.length && j === cT.length) {
+      best = { quality: 0, acronym: false, initial: false, exactish: false, labels: [] };
+    } else if (i === qT.length || j === cT.length) {
+      // One side exhausted: the rest must be generic org words.
+      const rest = i === qT.length ? cT.slice(j) : qT.slice(i);
+      if (rest.every((t) => GENERIC_ORG_TOKENS.has(t) || t in ORG_ABBREVIATIONS)) {
+        best = { quality: 0, acronym: false, initial: false, exactish: false, labels: [] };
+      }
+    } else {
+      for (const [ni, nj, step] of transitions(i, j)) {
+        const rest = solve(ni, nj);
+        if (!rest) continue;
+        const candidate: Node = {
+          quality: step.quality + rest.quality,
+          acronym: step.acronym || rest.acronym,
+          initial: step.initial || rest.initial,
+          exactish: step.exactish || rest.exactish,
+          labels: [...(step.label ? [step.label] : []), ...rest.labels],
+        };
+        if (!best || candidate.quality > best.quality) best = candidate;
+      }
+    }
+    memo.set(key, best);
+    return best;
+  };
+  const node = solve(0, 0);
+  if (!node || (!node.acronym && !node.initial)) return null;
+  const partial = qT.length !== cT.length
+    && Math.abs(qT.length - cT.length) > 0
+    && node.quality < Math.max(qT.length, cT.length) - 0.5;
+  let s: number;
+  if (node.acronym && node.exactish) s = 88;
+  else if (node.acronym && partial) s = 82;
+  else if (node.acronym) s = 84;
+  else if (node.initial && node.exactish) s = 82;
+  else if (node.initial && partial) s = 78;
+  else s = 80;
+  const why = node.labels.length
+    ? node.labels.join("; ").replace(/^./, (ch) => ch.toUpperCase())
+      + (node.exactish ? "; the other name token(s) match" : "")
+    : "Initials match the name";
+  return { s, why };
+}
+
+/** Distinctive single-token name (QA fix round 3): one side is a
+ *  single distinctive token ("Harbourview", "Northern", "Shield",
+ *  "Tremblay") that appears in the other side's multi-token name.
+ *  Generic organisation words and known given names never count,
+ *  so "Insurance" alone or "Margaret" alone gets no boost here
+ *  (a given-name partial is scored by the variant path). */
+function distinctiveSingleToken(qT: string[], cT: string[]): AcronymHit | null {
+  const [single, multi] = qT.length === 1 && cT.length > 1
+    ? [qT[0], cT] : cT.length === 1 && qT.length > 1 ? [cT[0], qT] : [null, null];
+  if (!single || !multi) return null;
+  if (single.length < 4 || GENERIC_ORG_TOKENS.has(single)
+      || KNOWN_GIVEN_NAMES.has(single) || SURNAME_PARTICLES.has(single)) {
+    return null;
+  }
+  // A short brand token ("Acme") counts only when the rest of the
+  // multi-token name is generic organisation words ("Acme
+  // Developments"); a longer distinctive token ("Harbourview",
+  // "Northern", "Tremblay") counts in any multi-token name.
+  const matched = multi.find((t) => t === single || tokenSimilarity(single, t) >= 0.85);
+  if (single.length < 6 && matched
+      && !multi.filter((t) => t !== matched)
+        .every((t) => GENERIC_ORG_TOKENS.has(t) || t in ORG_ABBREVIATIONS)) {
+    return null;
+  }
+  if (multi.includes(single)) {
+    return {
+      s: 82,
+      why: `Distinctive name token “${single}” matches part of “${multi.join(" ")}”`,
+    };
+  }
+  const near = multi.find((t) => tokenSimilarity(single, t) >= 0.85);
+  if (near) {
+    return {
+      s: 80,
+      why: `Distinctive name token “${single}” is a similar spelling of “${near}” in “${multi.join(" ")}”`,
+    };
+  }
+  return null;
+}
+
+/** Shared distinctive token with generic organisation words around
+ *  it: "Northern Shield" vs "Northern Insurance",
+ *  "Harbourview Properties" vs "Harbourview Developments". The
+ *  shared token must be distinctive (not generic, not a given
+ *  name); sharing only a generic token ("Smith Developments" vs
+ *  "Harbourview Developments") never counts. */
+function sharedDistinctiveToken(qT: string[], cT: string[]): AcronymHit | null {
+  if (qT.length < 2 || cT.length < 2) return null;
+  for (const token of qT) {
+    if (!cT.includes(token) || token.length < 4
+        || GENERIC_ORG_TOKENS.has(token) || KNOWN_GIVEN_NAMES.has(token)
+        || SURNAME_PARTICLES.has(token)) continue;
+    const qOther = qT.filter((t) => t !== token);
+    const cOther = cT.filter((t) => t !== token);
+    const generic = (t: string) => GENERIC_ORG_TOKENS.has(t) || t in ORG_ABBREVIATIONS;
+    if ((qOther.every(generic) && cOther.every(generic))
+        || (token.length >= 6 && qT[0] === token && cT[0] === token
+          && (qOther.some(generic) || cOther.some(generic)))) {
+      return {
+        s: 80,
+        why: `Distinctive name token “${token}” matches; the remaining token(s) are generic organisation words`,
+      };
+    }
+  }
+  return null;
 }
 
 export function scorePartyMatch(
@@ -1270,6 +1830,19 @@ export function scorePartyMatch(
           && small.every((t) => large.includes(t)) && best < 86) {
         best = 86;
         bestWhy = "Matches part of a compound/hyphenated or multi-token name";
+      }
+      // Acronym/initials forms ("NS Insurance", "HV Developments",
+      // "JP Smith", "MJ Smith", initials-only "B.T.") and
+      // distinctive single-token names ("Harbourview", "Northern")
+      // — QA fix round 3. Compared on the original tokens and on
+      // the surname-particle-joined forms.
+      for (const hit of [
+        acronymAlignment(qT, cT),
+        acronymAlignment(particleJoinedTokens(qT), particleJoinedTokens(cT)),
+        distinctiveSingleToken(qT, cT),
+        sharedDistinctiveToken(qT, cT),
+      ]) {
+        if (hit && hit.s > best) { best = hit.s; bestWhy = hit.why; }
       }
     }
     if (best >= 50) {
@@ -1395,7 +1968,8 @@ export function addParty(
   appendAudit(state, orgId, actor, "party.created", "PartyIdentity", party.id,
     { displayName, kind: input.kind, relationship: input.relationship,
       aliases: [...aliases], matterRefs: [...party.matterRefs],
-      dob: party.dob, orgIdentifier: party.orgIdentifier }, now);
+      dob: party.dob, orgIdentifier: party.orgIdentifier,
+      source: party.source }, now);
   return { party, created: true };
 }
 
@@ -1487,15 +2061,24 @@ export function createConflictCase(
   state.cases.push(conflictCase);
   appendAudit(state, orgId, actor, "case.created", "ConflictCase", conflictCase.id,
     { title, prospectiveClientName: prospective, partyCount: parties.length,
+      dedupeKey,
       // Named parties snapshot so reconstruction can detect a
       // renamed prospective client or case party in the blob.
       parties: parties.map((p) => ({ ...p })) }, now);
   appendAudit(state, orgId, actor, "case.search_run", "ConflictCase", conflictCase.id,
     { matchCount: matches.length, topScore: matches[0]?.score ?? null,
       bands: matches.map((m) => m.band),
+      searchSummary: conflictCase.searchSummary,
+      // Full match snapshot (QA fix round 3): reasons, relationship,
+      // matter refs and query role are part of the record a lawyer
+      // dispositions, so tampering with any of them in the blob
+      // must fail reconstruction, not just score/band/name edits.
       matches: matches.map((m) => ({
         id: m.id, partyId: m.partyId, partyName: m.partyName,
-        queryName: m.queryName, score: m.score, band: m.band,
+        partyRelationship: m.partyRelationship,
+        matterRefs: [...m.matterRefs],
+        queryName: m.queryName, queryRole: m.queryRole,
+        score: m.score, band: m.band, reasons: [...m.reasons],
       })) }, now);
   return { conflictCase, created: true };
 }
@@ -1531,12 +2114,13 @@ export function requestReview(
   if (conflictCase.reviewRequests.some((r) => r.byId === actor.userId)) {
     return conflictCase;
   }
+  const storedNote = note.trim() || "Please review this conflict check.";
   conflictCase.reviewRequests.push({
     byId: actor.userId, byRoles: [...actor.roles], at: now.toISOString(),
-    note: note.trim() || "Please review this conflict check.",
+    note: storedNote,
   });
   appendAudit(state, orgId, actor, "case.review_requested", "ConflictCase",
-    conflictCase.id, { note: note.trim() }, now);
+    conflictCase.id, { note: storedNote }, now);
   return conflictCase;
 }
 
@@ -1670,37 +2254,198 @@ export function openMatterFromCase(
   conflictCase.status = "matter_opened";
   appendAudit(state, orgId, actor, "case.matter_opened", "ConflictCase",
     conflictCase.id, { reference: conflictCase.matterStub.reference,
+      stubId: conflictCase.matterStub.id,
       clearedById: conflictCase.decision?.byId ?? null }, now);
   return conflictCase;
 }
 
+/** Surname / distinctive-token anchor between two normalised
+ *  names, for the fail-safe real-path gate (QA fix round 3).
+ *  Person names anchor on the surname: exact, near (spelling
+ *  similarity >= 0.8, Smyth/Smith), particle-joined/core equal
+ *  (Vanderberg / van der Berg / Berg), surname token present in
+ *  the other name (swapped order), or a surname initial with a
+ *  compatible given name. Organisation names anchor on a shared
+ *  distinctive token (Harbourview, Northern) — sharing only a
+ *  generic token (Developments, Insurance) never anchors, so
+ *  "Smith Developments" does not anchor to "Harbourview
+ *  Developments". Also reports the best given-name similarity on
+ *  the original (unexpanded) tokens. */
+function nameAnchor(
+  qNorm: string, cNorm: string, candidateKind: PartyKind,
+): { description: string; surnameSim: number; givenSim: number } | null {
+  const qT = nameTokens(qNorm);
+  const cT = nameTokens(cNorm);
+  if (!qT.length || !cT.length) return null;
+  const orgLike = candidateKind === "organization"
+    || [...qT, ...cT].some((t) => GENERIC_ORG_TOKENS.has(t) || t in ORG_ABBREVIATIONS);
+  if (orgLike) {
+    for (const token of qT) {
+      if (token.length < 4 || GENERIC_ORG_TOKENS.has(token)
+          || KNOWN_GIVEN_NAMES.has(token) || SURNAME_PARTICLES.has(token)) continue;
+      const near = cT.find((t) => t === token
+        || (token.length >= 6 && tokenSimilarity(token, t) >= 0.85));
+      if (near) {
+        return {
+          description: `shared distinctive token “${token}”`,
+          surnameSim: tokenSimilarity(token, near), givenSim: 1,
+        };
+      }
+    }
+    return null;
+  }
+  const qSurname = qT[qT.length - 1];
+  const cSurname = cT[cT.length - 1];
+  const qJoined = particleJoinedTokens(qT).at(-1) ?? qSurname;
+  const cJoined = particleJoinedTokens(cT).at(-1) ?? cSurname;
+  const qCore = particleStrippedTokens(qT)?.at(-1) ?? qSurname;
+  const cCore = particleStrippedTokens(cT)?.at(-1) ?? cSurname;
+  // Given-name similarity on original tokens, excluding the
+  // surname tokens themselves (swapped order included).
+  let givenSim = 0;
+  for (const qt of qT) {
+    if (qt === qSurname || qt.length === 1) continue;
+    for (const ct of cT) {
+      if (ct === cSurname || ct.length === 1) continue;
+      givenSim = Math.max(givenSim, tokenSimilarity(qt, ct));
+    }
+  }
+  if (qT.length === 1 || cT.length === 1) {
+    const single = qT.length === 1 ? qSurname : cSurname;
+    const otherSurname = qT.length === 1 ? cSurname : qSurname;
+    if (single === otherSurname && single.length >= 6) {
+      return { description: `surname “${single}”`, surnameSim: 1, givenSim: 0 };
+    }
+    return null;
+  }
+  if (qSurname === cSurname || qJoined === cJoined || qCore === cCore
+      || qJoined === cCore || qCore === cJoined) {
+    return {
+      description: `same surname “${qSurname === cSurname ? qSurname : qJoined}”`,
+      surnameSim: 1, givenSim,
+    };
+  }
+  const surnameSim = Math.max(
+    tokenSimilarity(qSurname, cSurname),
+    tokenSimilarity(qJoined, cJoined),
+  );
+  if (surnameSim >= 0.8) {
+    return {
+      description: `similar surname “${qSurname}” / “${cSurname}”`,
+      surnameSim, givenSim,
+    };
+  }
+  // Swapped order: one side's surname token appears in the other.
+  if (cT.includes(qSurname) || qT.includes(cSurname)) {
+    return {
+      description: `surname token “${cT.includes(qSurname) ? qSurname : cSurname}” present in both names`,
+      surnameSim: 1, givenSim,
+    };
+  }
+  const surnameInitial = (qSurname.length === 1) !== (cSurname.length === 1)
+    && qSurname[0] === cSurname[0];
+  if (surnameInitial && (givenSim >= 0.2
+      || givenNameRelation(qT[0], cT[0]) || qT[0] === cT[0])) {
+    return {
+      description: `surname initial “${(qSurname.length === 1 ? qSurname : cSurname).toUpperCase()}.”`,
+      surnameSim: 0.6, givenSim,
+    };
+  }
+  return null;
+}
+
+export type GateBasis =
+  | "strong" | "surname_possible" | "surname_near_given_possible";
+
+/** The fail-safe gate predicate (QA fix round 3, principled fix
+ *  after three dictionary-chasing rounds). Search bands are
+ *  unchanged — Jane Smith vs John Smith is still a 73% "possible"
+ *  search match, never strong — but the REAL-PATH gate blocks on:
+ *  1. any strong+ match (>= 75), as before; OR
+ *  2. a possible match scoring >= 60 WITH a surname/distinctive
+ *     anchor (same/near surname, or shared distinctive org
+ *     token): surname-exact/near + a possible given-name relation
+ *     is enough to require lawyer review; OR
+ *  3. a near/exact surname anchor with a possible given-name
+ *     relation on the original tokens (similarity >= 0.2) even
+ *     when the blended score dips below 60 ("Jane Smyth" vs
+ *     "John Smith", 54%).
+ *  This deliberately over-blocks: Jane Smith is blocked by an
+ *  unresolved John Smith case, and other same-surname possible
+ *  matches may block too. That is acceptable and documented —
+ *  the cost of over-blocking is a lawyer review that clears it;
+ *  the cost of under-blocking is a conflict bypass. Names with a
+ *  different surname and no distinctive-token anchor, cleared
+ *  cases, and other firms' records still pass. */
+export function gateMatch(
+  query: PartyQuery, party: PartyIdentity,
+): { score: number; band: MatchBand; reasons: string[]; basis: GateBasis; anchor: string | null } | null {
+  const hit = scorePartyMatch(query, party);
+  if (hit && hit.score >= 75) {
+    return { ...hit, basis: "strong", anchor: null };
+  }
+  const qNorm = normalizeName(query.name);
+  const candidates = [party.normalizedName, ...party.normalizedAliases];
+  let anchor: ReturnType<typeof nameAnchor> = null;
+  for (const cand of candidates) {
+    anchor = nameAnchor(qNorm, cand, party.kind);
+    if (anchor) break;
+  }
+  if (!anchor) return null;
+  if (hit && hit.score >= 60) {
+    return { ...hit, basis: "surname_possible", anchor: anchor.description };
+  }
+  if (anchor.surnameSim >= 0.8 && anchor.givenSim >= 0.2) {
+    const score = hit?.score ?? 54;
+    return {
+      score, band: "possible",
+      reasons: hit?.reasons ?? [`Fuzzy name similarity ${score}%`],
+      basis: "surname_near_given_possible", anchor: anchor.description,
+    };
+  }
+  return null;
+}
+
 /** Gate for the real matter-creation path: if this firm has an
  *  unresolved conflict case whose prospective client (or a named
- *  party) is a strong-or-better match for this client name, matter
- *  creation is hard-blocked. Variant/nickname-aware (QA HIGH fix):
- *  the comparison reuses scorePartyMatch, so "Robert Tremblay",
+ *  party) gate-matches this client name, matter creation is
+ *  hard-blocked. Variant/nickname-aware (QA HIGH fix): the
+ *  comparison reuses scorePartyMatch, so "Robert Tremblay",
  *  "B. Tremblay", "Bob-Tremblay", "Bob Tremblay Jr." and a typo'd
  *  "Bob Tremblai" all block against an unresolved "Bob Tremblay"
  *  case — exact-normalised-name equality was bypassable by any
  *  name variant. Diminutive forms (Robbie/Robby/Bobbie/Bertie,
  *  Topher, Rita), surname initials ("Bob T") and organisation
- *  abbreviations ("Harbourview Dev") block too (QA fix round 2).
+ *  abbreviations ("Harbourview Dev") block too (QA fix round 2),
+ *  as do the standard nickname families (Sally/Sarah,
+ *  Molly/Polly, Daisy/Margaret, Tess/Theresa, Nan, Hal,
+ *  Theodore/Ted, Abigail, Olivia, Isabella, Charlotte,
+ *  Josephine, Evelyn, Jacqueline, Cynthia, Leonard, Penelope,
+ *  Virginia...), org acronyms/initials (NS/HV/JP/MJ, initials-only
+ *  B.T.), surname particles (van der Berg / Vanderberg / Berg)
+ *  and distinctive single-token org names (Harbourview, Northern)
+ *  (QA fix round 3).
  *  The gate also consults recorded party identities: a party in
- *  this firm that strongly matches a case name (by display name,
+ *  this firm that gate-matches a case name (by display name,
  *  recorded alias, DOB or org identifier) brings its display name
  *  AND its recorded aliases into the gate, so a client name that
  *  only matches a recorded alias of the case's party still blocks.
- *  Only strong+ (>=75) blocks, at both the case-to-party link and
- *  the client-to-candidate step: a merely possible match (e.g.
- *  Jane Smith vs an unresolved John Smith case, 73%, and Jane
- *  Smith recorded as a party) and cleared/matter-opened cases do
- *  not block, and neither do unrelated names or another firm's
- *  parties/cases. No case = no block from the engine (the legacy
- *  client conflict gate still applies on its own). A block appends
- *  to the audit hash chain when an actor is supplied (the real
- *  matter/intake paths always supply one). Tampered state (shape
- *  or reconstruction mismatch) fails closed here too, without
- *  mutating the tampered state. */
+ *  The gate predicate is fail-safe (see gateMatch): strong+
+ *  (>=75) blocks, and so does a possible match scoring >=60 with
+ *  a surname/distinctive anchor, or a near/exact surname with a
+ *  possible given-name relation. Search bands are unchanged
+ *  (Jane/John stays "possible" in search), but Jane Smith IS
+ *  blocked by an unresolved John Smith case on the real path —
+ *  documented over-blocking, cleared by lawyer review. Cleared/
+ *  matter-opened cases do not block, and neither do unrelated
+ *  names (different surname, no distinctive anchor) or another
+ *  firm's parties/cases. No case = no block from the engine (the
+ *  legacy client conflict gate still applies on its own). A block
+ *  appends to the audit hash chain when an actor is supplied (the
+ *  real matter/intake paths always supply one), recording the
+ *  gate basis and anchor. Tampered state (shape or reconstruction
+ *  mismatch) fails closed here too, without mutating the
+ *  tampered state. */
 export function assertNoUnresolvedConflict(
   state: ConflictState, orgId: string, clientName: string,
   actor?: ConflictActor, now = new Date(),
@@ -1745,11 +2490,11 @@ export function assertNoUnresolvedConflict(
       });
       for (const party of state.parties) {
         if (party.organizationId !== orgId || linkedPartyIds.has(party.id)) continue;
-        const link = scorePartyMatch(
+        const link = gateMatch(
           { name: named.name, role: named.role, dob: named.dob, orgIdentifier: named.orgIdentifier },
           party,
         );
-        if (!link || link.score < 75) continue; // strong+ link only
+        if (!link) continue; // fail-safe gate predicate (gateMatch)
         linkedPartyIds.add(party.id);
         candidates.push({
           party, matchedName: party.displayName, matchedRole: named.role,
@@ -1757,11 +2502,26 @@ export function assertNoUnresolvedConflict(
         });
       }
     }
+    // Evaluate every candidate and report the strongest basis:
+    // a strong recorded-alias hit outranks a merely-possible
+    // surname-anchor hit on the case name, so the audit names the
+    // actual recorded alias that matched (QA fix round 3).
+    const basisRank = { strong: 0, surname_possible: 1, surname_near_given_possible: 2 } as const;
+    let bestHit: ReturnType<typeof gateMatch> = null;
+    let bestCandidate: GateCandidate | null = null;
     for (const candidate of candidates) {
-      const hit = scorePartyMatch(
+      const hit = gateMatch(
         { name: clientName, role: "matter client" }, candidate.party,
       );
-      if (!hit || hit.score < 75) continue; // strong+ only
+      if (!hit) continue;
+      if (!bestHit || basisRank[hit.basis] < basisRank[bestHit.basis]) {
+        bestHit = hit;
+        bestCandidate = candidate;
+      }
+    }
+    if (bestHit && bestCandidate) {
+      const hit = bestHit;
+      const candidate = bestCandidate;
       const aliasIndex = candidate.party.normalizedAliases.indexOf(clientNorm);
       const matchedName = aliasIndex >= 0
         ? candidate.party.aliases[aliasIndex] : candidate.matchedName;
@@ -1775,6 +2535,7 @@ export function assertNoUnresolvedConflict(
             matchedPartyId: candidate.via === "recorded_party" ? candidate.party.id : null,
             caseName: candidate.caseName,
             score: hit.score, band: hit.band, status: c.status,
+            gateBasis: hit.basis, anchor: hit.anchor,
           }, now);
       }
       throw new ConflictBlockError(
