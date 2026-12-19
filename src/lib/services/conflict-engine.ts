@@ -18,7 +18,7 @@ import {
   decideCase, dispositionMatch, emptyConflictState, isConflictLawyer,
   isConflictStaff, listCases, listParties, openMatterFromCase,
   reconstructFromAudit, reopenCase, requestReview, searchConflicts,
-  verifyAuditChain, ConflictBlockError,
+  validateConflictStateIntegrity, verifyAuditChain, ConflictBlockError,
   type AddPartyInput, type ConflictActor, type ConflictState,
   type CreateCaseInput, type PartyQuery,
 } from "./conflict-engine-core";
@@ -144,12 +144,30 @@ async function loadSharedState(db: Db, orgId: string): Promise<SharedRef> {
     );
   }
   const state = body.state as ConflictState;
+  // Fail closed on ANY integrity problem (QA fix round 2): element
+  // shapes (cases:[null], parties:[null], case.parties:null, bogus
+  // status), audit chain/anchor, and reconstruction of live state
+  // from the audit log (deleted cases, status flipped to cleared,
+  // renamed prospective client). This runs before seeding or any
+  // write, so a tampered/truncated blob is never served as truth,
+  // never silently reset, and never overwritten — zero writes, and
+  // the matter gate stays blocked because every path loads first.
+  const problems = validateConflictStateIntegrity(state);
+  if (problems.length) {
+    throw new ValidationError(
+      "The Preview conflict store is corrupt or tampered and does not verify " +
+      `against its audit log (${problems[0]}${problems.length > 1 ? `; +${problems.length - 1} more` : ""}) ` +
+      "— failing closed. Nothing was changed or reset; conflict checks and " +
+      "matter opening stay blocked until it is repaired.",
+    );
+  }
   // Tail-truncation anchor kept OUTSIDE the state blob as well as
   // inside it: truncating the audit array without also rewriting
   // this anchor is detected here and fails closed.
   const headHash = state.audit[state.audit.length - 1]?.hash ?? "0".repeat(64);
   const anchor = body.auditAnchor ?? state.auditAnchor;
-  if (anchor && (anchor.count !== state.audit.length || anchor.headHash !== headHash)) {
+  if (anchor && (typeof anchor !== "object" || anchor.count !== state.audit.length
+      || anchor.headHash !== headHash)) {
     throw new ValidationError(
       "The Preview conflict audit log does not match its anchor (possible truncation) — failing closed. " +
       "Nothing was changed; matter opening stays blocked until it is repaired.",

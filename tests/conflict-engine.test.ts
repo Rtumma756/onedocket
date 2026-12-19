@@ -8,9 +8,10 @@ import { describe, expect, it } from "vitest";
 import {
   addParty, assertNoUnresolvedConflict, caseHistory, createConflictCase,
   decideCase, dispositionMatch, emptyConflictState, getCaseForActor,
-  listCases, listParties, nameVariants, normalizeName, openMatterFromCase,
-  reconstructFromAudit, reopenCase, requestReview, scorePartyMatch,
-  searchConflicts, soundex, verifyAuditChain,
+  givenNameRelation, listCases, listParties, nameVariants, normalizeName,
+  openMatterFromCase, reconstructFromAudit, reopenCase, requestReview,
+  scorePartyMatch, searchConflicts, soundex,
+  validateConflictStateIntegrity, verifyAuditChain,
   type ConflictActor, type ConflictState,
 } from "@/lib/services/conflict-engine-core";
 import {
@@ -749,5 +750,332 @@ describe("QA fix round — shared store fail-closed + service gate audit (LOW)",
     expect(page).toMatch(/overview\.isLawyer \? \([\s\S]*?decideAction/);
     expect(page).toMatch(/Lawyer only — your role cannot clear/);
     expect(page).toMatch(/overview\.isLawyer && \(c\.status === "cleared"/);
+  });
+});
+
+describe("QA fix round 2 — diminutive / surname-initial / abbreviation gate", () => {
+  const diminutives = [
+    "Robbie Tremblay", "Robby Tremblay", "Bobbie Tremblay",
+    "Bertie Tremblay", "Bob T", "Bob T.", "Robbie T", "T Bob",
+  ];
+  for (const variant of diminutives) {
+    it(`82. unresolved "Bob Tremblay" case blocks matter for "${variant}"`, () => {
+      const s = seeded();
+      flaggedCase(s);
+      expect(() => assertNoUnresolvedConflict(s, ORG, variant)).toThrow(/Hard block/);
+    });
+  }
+  it("83. Topher/Christopher block in both directions", () => {
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, { kind: "person", displayName: "Christopher Smith", relationship: "opposing" });
+    createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — Christopher Smith", prospectiveClientName: "Christopher Smith",
+    });
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Topher Smith")).toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Chrissy Smith")).toThrow(/Hard block/);
+    const s2 = emptyConflictState();
+    createConflictCase(s2, ORG, paralegal, {
+      title: "Synthetic intake — Topher Smith", prospectiveClientName: "Topher Smith",
+    });
+    expect(() => assertNoUnresolvedConflict(s2, ORG, "Christopher Smith")).toThrow(/Hard block/);
+  });
+  it("84. Rita/Margaret block in both directions", () => {
+    const s = seeded(); // Margaret Chen, alias Peggy Chen
+    createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — Margaret Chen", prospectiveClientName: "Margaret Chen",
+    });
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Rita Chen")).toThrow(/Hard block/);
+    const s2 = emptyConflictState();
+    createConflictCase(s2, ORG, paralegal, {
+      title: "Synthetic intake — Rita Chen", prospectiveClientName: "Rita Chen",
+    });
+    expect(() => assertNoUnresolvedConflict(s2, ORG, "Margaret Chen")).toThrow(/Hard block/);
+  });
+  it("85. org abbreviation blocks in both directions (Harbourview Dev)", () => {
+    const s = seeded();
+    flaggedCase(s); // opposing party: Harbourview Developments
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Harbourview Dev")).toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Harbourview Developments")).toThrow(/Hard block/);
+    const s2 = emptyConflictState();
+    createConflictCase(s2, ORG, paralegal, {
+      title: "Synthetic intake — Harbourview Dev", prospectiveClientName: "Harbourview Dev",
+    });
+    expect(() => assertNoUnresolvedConflict(s2, ORG, "Harbourview Developments Inc.")).toThrow(/Hard block/);
+  });
+  it("86. diminutive relation is morphological, not a spelling list", () => {
+    expect(givenNameRelation("robbie", "bob")).toBe(true);
+    expect(givenNameRelation("bertie", "bob")).toBe(true);
+    expect(givenNameRelation("topher", "christopher")).toBe(true);
+    expect(givenNameRelation("rita", "margaret")).toBe(true);
+    expect(givenNameRelation("debbie", "deborah")).toBe(true);
+    expect(givenNameRelation("xander", "alexander")).toBe(true);
+    expect(givenNameRelation("jane", "john")).toBe(false);
+    expect(givenNameRelation("patricia", "patrick")).toBe(false);
+    expect(givenNameRelation("mary", "margaret")).toBe(false);
+    expect(givenNameRelation("alice", "bob")).toBe(false);
+  });
+  it("87. cleared case does not block diminutive variants", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    for (const m of c.matches) dispositionMatch(s, ORG, lawyer, c.id, m.id, "dismissed", "Verified different.");
+    decideCase(s, ORG, lawyer, c.id, "cleared", "All matches dismissed after verification.");
+    for (const variant of [...diminutives, "Harbourview Dev", "Rita Chen"]) {
+      expect(() => assertNoUnresolvedConflict(s, ORG, variant)).not.toThrow();
+    }
+  });
+  it("88. diminutive gate is firm-isolated and unrelated names pass", () => {
+    const s = seeded();
+    flaggedCase(s);
+    for (const variant of diminutives) {
+      expect(() => assertNoUnresolvedConflict(s, OTHER, variant)).not.toThrow();
+    }
+    for (const name of ["Alice Tremblay", "Bob Smith", "Robbie Smith", "Bob X", "Alice T"]) {
+      expect(() => assertNoUnresolvedConflict(s, ORG, name)).not.toThrow();
+    }
+  });
+  it("89. search flags diminutives strong with accurate reason labels", () => {
+    const s = seeded();
+    const robbie = searchConflicts(s, ORG, paralegal, { name: "Robbie Tremblay", role: "prospective client" });
+    expect(robbie[0].score).toBeGreaterThanOrEqual(75);
+    expect(robbie[0].reasons.join(" ")).toMatch(/diminutive\/variant/);
+    const bobT = searchConflicts(s, ORG, paralegal, { name: "Bob T", role: "prospective client" });
+    expect(bobT[0].score).toBeGreaterThanOrEqual(75);
+    expect(bobT[0].reasons.join(" ")).toMatch(/surname initial “T\.”/);
+    const dev = searchConflicts(s, ORG, paralegal, { name: "Harbourview Dev", role: "opposing party" });
+    expect(dev[0].score).toBeGreaterThanOrEqual(75);
+    expect(dev[0].reasons.join(" ")).toMatch(/recorded alias|abbreviation of “developments”/);
+    const s2 = emptyConflictState();
+    addParty(s2, ORG, lawyer, { kind: "organization", displayName: "Harbourview Developments", relationship: "client" });
+    const dev2 = searchConflicts(s2, ORG, paralegal, { name: "Harbourview Dev", role: "opposing party" });
+    expect(dev2[0].reasons.join(" ")).toMatch(/abbreviation of “developments”/);
+    expect(dev2[0].reasons.join(" ")).not.toMatch(/different order/);
+  });
+  it("90. reason labels never claim a transformation that did not happen", () => {
+    const s = emptyConflictState();
+    const { party } = addParty(s, ORG, lawyer, { kind: "person", displayName: "John Smith", relationship: "opposing" });
+    const jane = scorePartyMatch({ name: "Jane Smith", role: "x" }, party)!;
+    expect(jane.score).toBeLessThan(75);
+    expect(jane.reasons.join(" ")).toMatch(/Fuzzy name similarity/);
+    expect(jane.reasons.join(" ")).not.toMatch(/Nickname|different order|diminutive/);
+    const s2 = emptyConflictState();
+    addParty(s2, ORG, lawyer, { kind: "organization", displayName: "Northern Shield Insurance", relationship: "opposing" });
+    const ins = searchConflicts(s2, ORG, paralegal, { name: "Northern Shield Ins", role: "opposing party" });
+    expect(ins[0].score).toBeGreaterThanOrEqual(75);
+    expect(ins[0].reasons.join(" ")).toMatch(/abbreviation of “insurance”/);
+    expect(ins[0].reasons.join(" ")).not.toMatch(/compound|hyphenated/);
+  });
+});
+
+describe("QA fix round 2 — gate consults recorded party aliases", () => {
+  it("91. client matching only a recorded alias of the case party blocks", () => {
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, {
+      kind: "person", displayName: "Robert Tremblay",
+      aliases: ["Bob Tremblay", "Skeeter Tremblay"], relationship: "former_client",
+    });
+    createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — Bob Tremblay", prospectiveClientName: "Bob Tremblay",
+    });
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Skeeter Tremblay", paralegal)).toThrow(/Hard block/);
+    const event = s.audit[s.audit.length - 1];
+    expect(event.action).toBe("case.matter_open_blocked");
+    expect(event.detail.matchedVia).toBe("recorded_party_alias");
+    expect(event.detail.matchedName).toBe("Skeeter Tremblay");
+    expect(verifyAuditChain(s).ok).toBe(true);
+  });
+  it("92. case named by alias blocks the recorded display name", () => {
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, {
+      kind: "person", displayName: "Robert Tremblay",
+      aliases: ["Bubba Tremblay"], relationship: "former_client",
+    });
+    createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — Bubba Tremblay", prospectiveClientName: "Bubba Tremblay",
+    });
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Robert Tremblay")).toThrow(/Hard block/);
+  });
+  it("93. org recorded alias blocks through the case party link", () => {
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, {
+      kind: "organization", displayName: "Harbourview Developments Inc.",
+      aliases: ["HV Developments"], orgIdentifier: "SYN-CORP-1001", relationship: "client",
+    });
+    createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — opposing Harbourview",
+      prospectiveClientName: "Zelda Unrelatedperson",
+      parties: [{ name: "Harbourview Developments", role: "opposing party" }],
+    });
+    expect(() => assertNoUnresolvedConflict(s, ORG, "HV Developments")).toThrow(/Hard block/);
+  });
+  it("94. merely-possible recorded party does not link into the gate (Jane/John)", () => {
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, { kind: "person", displayName: "Jane Smith", relationship: "client" });
+    addParty(s, ORG, lawyer, { kind: "person", displayName: "John Smith", relationship: "opposing" });
+    createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — John Smith", prospectiveClientName: "John Smith",
+    });
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Jane Smith")).not.toThrow();
+    expect(() => assertNoUnresolvedConflict(s, OTHER, "John Smith")).not.toThrow();
+  });
+  it("95. recorded aliases do not block once the case is cleared", () => {
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, {
+      kind: "person", displayName: "Robert Tremblay",
+      aliases: ["Bob Tremblay", "Skeeter Tremblay"], relationship: "former_client",
+    });
+    const c = createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — Bob Tremblay", prospectiveClientName: "Bob Tremblay",
+    }).conflictCase;
+    for (const m of c.matches) dispositionMatch(s, ORG, lawyer, c.id, m.id, "dismissed", "Verified different person.");
+    decideCase(s, ORG, lawyer, c.id, "cleared", "Match dismissed after verification by lawyer.");
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Skeeter Tremblay")).not.toThrow();
+  });
+});
+
+describe("QA fix round 2 — tampered/truncated state blob fails closed", () => {
+  const svcActor = { userId: "svc-lawyer-3", organizationId: ORG, roles: ["Lawyer"] };
+  function legitimateState(): ConflictState {
+    const s = seeded();
+    flaggedCase(s);
+    return JSON.parse(JSON.stringify(s)) as ConflictState;
+  }
+  function tamperedDb(state: unknown) {
+    let writes = 0;
+    const anchor = (state as ConflictState)?.auditAnchor;
+    const store: { row: { responseBody: unknown; updatedAt: Date } } = {
+      row: {
+        responseBody: { synthetic: true, auditAnchor: anchor, state },
+        updatedAt: new Date(),
+      },
+    };
+    const db = {
+      idempotencyKey: {
+        findUnique: async () => store.row,
+        create: async (a: { data: { responseBody: unknown } }) => {
+          writes++;
+          store.row = { responseBody: a.data.responseBody, updatedAt: new Date() };
+        },
+        updateMany: async (a: { data: { responseBody: unknown; updatedAt: Date } }) => {
+          writes++;
+          store.row = { responseBody: a.data.responseBody, updatedAt: a.data.updatedAt };
+          return { count: 1 };
+        },
+      },
+    };
+    return { db: db as never, writes: () => writes };
+  }
+  async function expectFailClosed(state: unknown) {
+    resetConflictMemoryStore();
+    const { db, writes } = tamperedDb(state);
+    const overviewError = await getConflictOverview(db, svcActor).catch((e: unknown) => e);
+    expect(overviewError).toBeInstanceOf(Error);
+    expect((overviewError as Error).name).toBe("ValidationError");
+    expect((overviewError as Error).message).toMatch(/failing closed/);
+    const gateError = await assertConflictGateForClient(db, svcActor, "Robbie Tremblay")
+      .catch((e: unknown) => e);
+    expect(gateError).toBeInstanceOf(Error);
+    expect((gateError as Error).name).toBe("ValidationError");
+    expect((gateError as Error).message).toMatch(/failing closed/);
+    expect(writes()).toBe(0);
+  }
+
+  it("96. legitimate stored state validates and loads; gate still blocks", async () => {
+    const state = legitimateState();
+    expect(validateConflictStateIntegrity(state)).toEqual([]);
+    resetConflictMemoryStore();
+    const { db, writes } = tamperedDb(state);
+    const overview = await getConflictOverview(db, svcActor);
+    expect(overview.cases).toHaveLength(1);
+    await expect(assertConflictGateForClient(db, svcActor, "Robbie Tremblay"))
+      .rejects.toThrow(/Hard block/);
+    await expect(assertConflictGateForClient(db, svcActor, "Zelda Unrelatedperson"))
+      .resolves.toBeUndefined();
+    expect(writes()).toBeGreaterThanOrEqual(0);
+  });
+  it("97. deleting cases from the blob fails closed, zero writes, gate blocked", async () => {
+    const state = legitimateState();
+    state.cases = [];
+    expect(validateConflictStateIntegrity(state).join(" ")).toMatch(/reconstruction mismatch/);
+    await expectFailClosed(state);
+  });
+  it("98. flipping status to cleared fails closed (bare and forged decision)", async () => {
+    const bare = legitimateState();
+    bare.cases[0].status = "cleared";
+    await expectFailClosed(bare);
+    const forged = legitimateState();
+    forged.cases[0].status = "cleared";
+    forged.cases[0].decision = {
+      decision: "cleared", byId: "forger", byRoles: ["Lawyer"],
+      at: new Date().toISOString(), rationale: "Forged clearance rationale.",
+      conditions: null,
+    };
+    expect(validateConflictStateIntegrity(forged).join(" ")).toMatch(/reconstruction mismatch|no audit event/);
+    await expectFailClosed(forged);
+  });
+  it("99. renaming the prospective client fails closed", async () => {
+    const state = legitimateState();
+    state.cases[0].prospectiveClientName = "Zelda Unrelatedperson";
+    expect(validateConflictStateIntegrity(state).join(" "))
+      .toMatch(/prospective client name does not match/);
+    await expectFailClosed(state);
+  });
+  it("100. bogus status fails closed as a labelled ValidationError", async () => {
+    const state = legitimateState();
+    (state.cases[0] as { status: string }).status = "whatever";
+    expect(validateConflictStateIntegrity(state).join(" ")).toMatch(/not a known case status/);
+    await expectFailClosed(state);
+  });
+  it("101. null elements are labelled shape problems, never TypeErrors", async () => {
+    const nullCase = legitimateState();
+    (nullCase as { cases: unknown[] }).cases = [null];
+    expect(validateConflictStateIntegrity(nullCase)).toContain("cases[0] is not an object");
+    await expectFailClosed(nullCase);
+    const nullParty = legitimateState();
+    (nullParty as { parties: unknown[] }).parties = [null];
+    expect(validateConflictStateIntegrity(nullParty)).toContain("parties[0] is not an object");
+    await expectFailClosed(nullParty);
+    const nullCaseParties = legitimateState();
+    (nullCaseParties.cases[0] as { parties: unknown }).parties = null;
+    expect(validateConflictStateIntegrity(nullCaseParties)).toContain("cases[0].parties is not an array");
+    await expectFailClosed(nullCaseParties);
+    const nullAudit = legitimateState();
+    (nullAudit as { audit: unknown[] }).audit = [null];
+    expect(validateConflictStateIntegrity(nullAudit)).toContain("audit[0] is not an object");
+    await expectFailClosed(nullAudit);
+    const nullMatch = legitimateState();
+    (nullMatch.cases[0] as { matches: unknown[] }).matches = [null];
+    expect(validateConflictStateIntegrity(nullMatch)).toContain("cases[0].matches[0] is not an object");
+    await expectFailClosed(nullMatch);
+  });
+  it("102. deleting parties/matches or renaming records fails closed", async () => {
+    const noParties = legitimateState();
+    noParties.parties = [];
+    await expectFailClosed(noParties);
+    const noMatches = legitimateState();
+    noMatches.cases[0].matches = [];
+    await expectFailClosed(noMatches);
+    const renamedParty = legitimateState();
+    renamedParty.parties[0].displayName = "Someone Else";
+    await expectFailClosed(renamedParty);
+    const renamedCaseParty = legitimateState();
+    renamedCaseParty.cases[0].parties[0].name = "Unrelated Org";
+    await expectFailClosed(renamedCaseParty);
+  });
+  it("103. core gate and matter-open fail closed on tampered in-memory state", () => {
+    const s = seeded();
+    const c = flaggedCase(s);
+    const tampered: ConflictState = JSON.parse(JSON.stringify(s));
+    tampered.cases[0].status = "cleared";
+    tampered.cases[0].decision = {
+      decision: "cleared", byId: "forger", byRoles: ["Lawyer"],
+      at: new Date().toISOString(), rationale: "Forged clearance rationale.",
+      conditions: null,
+    };
+    const auditBefore = tampered.audit.length;
+    expect(() => assertNoUnresolvedConflict(tampered, ORG, "Anyone Atall"))
+      .toThrow(/failing closed/);
+    expect(() => openMatterFromCase(tampered, ORG, lawyer, c.id))
+      .toThrow(/failing closed/);
+    expect(tampered.audit.length).toBe(auditBefore); // tampered state not mutated
   });
 });

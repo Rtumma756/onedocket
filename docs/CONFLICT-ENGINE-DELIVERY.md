@@ -39,6 +39,19 @@ a legal opinion. Synthetic identities only.
   equality was bypassable), while cleared cases, merely-possible
   matches (Jane Smith vs John Smith, 73%) and unrelated names do
   not. Real-path blocks append to the audit hash chain and persist.
+  Diminutive forms block too (QA fix round 2): surname-exact
+  diminutive handling is morphological, not a spelling list —
+  suffix-stripping with undoubling (Robbie/Robby/Bobbie/Bertie ->
+  Rob/Bob/Bert), shared-canonical nicknames, and prefix/suffix
+  truncation (Topher/Christopher, Rita/Margaret) — plus surname
+  initials ("Bob T") and organisation abbreviations ("Harbourview
+  Dev" vs "Harbourview Developments"). The gate also consults
+  recorded party identities: a party strongly matching a case name
+  brings its display name and recorded aliases into the gate, so a
+  client name matching only a recorded alias still blocks. Reason
+  labels name the actual relation found (diminutive, surname
+  initial, abbreviation, spelling, phonetic, plain fuzzy) — never
+  a transformation that did not happen.
 - **Role authorization**: lawyer roles (Lawyer/Firm Owner/Managing
   Partner) clear/confirm/disposition/reopen; paralegal/staff add
   parties, search, open cases, request review, and may open the
@@ -53,7 +66,20 @@ a legal opinion. Synthetic identities only.
   shared store fails closed (never silently reset/overwritten).
   Audit detail is deep-copied on append, so alias merges cannot
   rewrite earlier events. Case statuses and counts reconstruct
-  from the audit alone (tested 100%).
+  from the audit alone (tested 100%). Loading the shared store
+  enforces that reconstruction (QA fix round 2): element-shape
+  validation of every party/case/match/audit record plus
+  reconstruction of live state from the audit log in
+  `loadSharedState` — deleting cases, flipping a status to
+  cleared (bare or with a forged decision), renaming the
+  prospective client, a bogus status, or null elements
+  (`cases: [null]`, `parties: [null]`, `case.parties: null`) all
+  fail closed as a labelled `ValidationError` with zero writes,
+  and the matter gate stays blocked. The core gate and
+  matter-open paths fail closed on tampered state too, without
+  mutating it. Audit-detail fields added in round 2 (case parties,
+  match snapshots, party DOB/org identifier) are checked only when
+  present, so state written by earlier Preview builds still loads.
 - **Firm isolation**: every read/write is org-scoped; cross-firm
   parties/cases are invisible and refused as not-in-firm.
 - **Idempotent duplicates**: same party (normalised name + DOB, or
@@ -80,15 +106,26 @@ matter stub** (`SYN-M-####`), not a real Matter record.
 
 ## Tests
 
-`tests/conflict-engine.test.ts` — 92 automated scenarios: 8
+`tests/conflict-engine.test.ts` — 121 automated scenarios: 8
 normalisation, 12 search, 10 clearance, 8 gate/bypass, 6 roles, 5
 firm isolation, 6 idempotency, 5 audit/reconstruction, 3 service,
-plus 29 QA-fix-round regressions (12 gate name variants vs the Bob
+29 QA-fix-round regressions (12 gate name variants vs the Bob
 Tremblay case, cleared/unrelated/Jane-vs-John non-blocks, gate-block
 audit append, swapped no-comma + hyphen-partial search, alias-merge
 chain integrity, tail-truncation anchor, corrupt/truncated store
 fail-closed with zero writes, service gate audit persistence,
-paralegal lawyer-form hidden). Full regression: 436 passed / 221
+paralegal lawyer-form hidden), plus 29 QA-fix-round-2 regressions
+(Robbie/Robby/Bobbie/Bertie/Bob T/Robbie T/T Bob vs the Bob
+Tremblay case, Topher/Christopher and Rita/Margaret both
+directions, Harbourview Dev abbreviation both directions,
+morphological diminutive relation incl. Jane/John, Patricia/
+Patrick and Mary/Margaret non-relations, cleared/cross-firm/
+unrelated non-blocks, accurate reason labels, recorded-alias gate
+consultation incl. Jane/John non-link and cleared-case pass, and
+tampered-blob fail-closed: deleted cases, status flip bare and
+forged, renamed prospective, bogus status, null elements, deleted
+parties/matches, renamed records — each labelled `ValidationError`,
+zero writes, gate blocked). Full regression: 465 passed / 221
 skipped (36 files). `tsc --noEmit` clean. Local `next build` fails in this VM even on the unmodified
 production-base worktree (Turbopack cannot resolve `next/package.json`
 from the copied node_modules) — the Vercel Preview build is the build
@@ -108,10 +145,17 @@ and signed-in flows.
 - No email notifications (no provider) — review requests are in-app.
 - Nickname/phonetic matching is a flagging aid, not identity proof;
   a lawyer decides every match. Search now consumes `nameVariants`
-  (token-sorted, nickname at any position, compound-name partials)
-  with per-transformation score caps; the phonetic boost requires
-  already-close spellings, so Jane Smith vs John Smith is 73%
-  possible, not strong.
+  (token-sorted, nickname/diminutive at any position, compound-name
+  partials) with per-transformation score caps; the phonetic boost
+  requires already-close spellings, so Jane Smith vs John Smith is
+  73% possible, not strong. Calibration is deliberately fail-safe:
+  surname-exact diminutive/variant matching may block distinct
+  people who share a surname and related given names (a Robbie
+  Tremblay who is not the Bob Tremblay on the unresolved case)
+  until a lawyer clears the case — the cost of over-blocking is a
+  lawyer review, the cost of under-blocking is a conflict bypass.
+  Unrelated names, merely-possible matches, cleared cases and
+  other firms' records do not block (tested).
 - The audit anchor lives in the same Preview store row as the state
   (duplicated outside the state blob): it detects truncation that
   does not also rewrite the anchor, not a full-store rewrite by
@@ -134,3 +178,17 @@ calibration, real-path block audit append, corrupt-store
 fail-closed, tail-truncation anchor, paralegal lawyer-form hidden —
 all fixed above with regression tests 64-81. Preview only, target
 null; no migration, no promotion, synthetic/Beta unchanged.
+
+## QA fix round 2 (2026-12-19, re-QA NO SHIP -> fix)
+
+Diminutive bypass (Robbie/Robby/Bobbie/Bertie Tremblay,
+Topher/Christopher, Rita/Margaret), surname-initial ("Bob T") and
+org-abbreviation ("Harbourview Dev") bypasses, gate not consulting
+recorded party aliases, tampered/truncated state blob fail-open
+(deleted cases, status flip to cleared, renamed prospective,
+bogus status, null elements), and inaccurate reason labels — all
+fixed above with regression tests 82-103. Surname-exact diminutive
+handling is morphological (stem/truncation/shared-canonical), not
+a per-spelling list patch; unrelated, cleared and cross-firm
+names still pass. Preview only, target null; no migration, no
+promotion, synthetic/Beta unchanged.

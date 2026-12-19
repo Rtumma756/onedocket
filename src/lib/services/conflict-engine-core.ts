@@ -76,7 +76,8 @@ const ORG_SUFFIXES = new Set([
 ]);
 const NICKNAMES: Record<string, string[]> = {
   robert: ["bob", "rob", "bobby", "bert"], bob: ["robert"], rob: ["robert"],
-  margaret: ["peggy", "maggie", "meg"], peggy: ["margaret"], maggie: ["margaret"],
+  margaret: ["peggy", "maggie", "meg", "rita"], peggy: ["margaret"], maggie: ["margaret"],
+  rita: ["margaret", "margarita"], margarita: ["rita"],
   william: ["bill", "will", "willie", "liam"], bill: ["william"], will: ["william"],
   richard: ["rick", "dick", "rich"], rick: ["richard"],
   james: ["jim", "jamie"], jim: ["james"],
@@ -104,7 +105,8 @@ const NICKNAMES: Record<string, string[]> = {
   deborah: ["deb"], deb: ["deborah"],
   susan: ["sue", "suzy"], sue: ["susan"],
   david: ["dave"], dave: ["david"],
-  christopher: ["chris"], christina: ["chris", "tina"], chris: ["christopher", "christina"],
+  christopher: ["chris", "topher"], christina: ["chris", "tina"], chris: ["christopher", "christina"],
+  topher: ["christopher"],
   alexander: ["alex"], alexandra: ["alex"], alex: ["alexander", "alexandra"],
   samuel: ["sam"], samantha: ["sam"], sam: ["samuel", "samantha"],
   benjamin: ["ben"], ben: ["benjamin"],
@@ -134,6 +136,161 @@ const NICKNAMES: Record<string, string[]> = {
   harold: ["harry"], peter: ["pete"], pete: ["peter"],
   paul: [], mark: [], luke: [], adam: [], sarah: [], anna: [], mary: [],
 };
+
+/** Diminutive stems of a given name, by morphology rather than by
+ *  enumerating every pet form: strip a diminutive suffix
+ *  (-ie/-y/-ey/-i) and undouble a final consonant the suffix caused
+ *  ("robbie" -> "rob", "bobbie" -> "bob", "bertie" -> "bert",
+ *  "debbie" -> "deb", "chrissy" -> "chris", "katie" -> "kat"/"kate").
+ *  This is what makes Robbie/Robby/Bobbie/Bertie resolve to the
+ *  Robert family without a list entry per spelling (QA fix round 2:
+ *  diminutive bypass). */
+export function diminutiveStems(token: string): string[] {
+  const t = token.toLowerCase();
+  const out = new Set<string>();
+  const suffix = /(ie|ey|y|i)$/.exec(t);
+  if (suffix && t.length - suffix[0].length >= 2) {
+    let base = t.slice(0, t.length - suffix[0].length);
+    if (base.length >= 3 && base[base.length - 1] === base[base.length - 2]
+        && !"aeiou".includes(base[base.length - 1])) {
+      base = base.slice(0, -1);
+    }
+    if (base.length >= 2) { out.add(base); out.add(`${base}e`); }
+  }
+  return [...out];
+}
+
+/** Pet forms generated from a stem ("bob" -> bobbie/bobby,
+ *  "bert" -> bertie, "chris" -> chrissy), doubling a final single
+ *  consonant after a short vowel as English diminutives do. */
+function diminutiveForms(token: string): string[] {
+  const t = token.toLowerCase();
+  // Pet forms are generated from short stems only (bob, bert,
+  // chris, will). Generating them from full canonical names
+  // ("albertie"/"robertie") only inflates fuzzy similarity between
+  // distinct names that share a suffix.
+  if (t.length < 2 || t.length > 5 || /(ie|ey|y)$/.test(t)) return [];
+  const doubled = /[^aeiou][aeiou][^aeiouwxy]$/.test(t) && t.length <= 4
+    ? t + t[t.length - 1] : t;
+  return [`${doubled}ie`, `${doubled}y`];
+}
+
+/** Are two given-name tokens diminutive/variant forms of one name?
+ *  Principled relation, not a spelling list:
+ *  - identical, or identical diminutive stems (robbie/robby);
+ *  - a stem (or the token) is a recorded nickname of the other
+ *    (debbie -> deb -> deborah; katie -> kat -> katherine);
+ *  - both are recorded nicknames of one longer canonical name
+ *    (bob and bert via robert; peggy and rita via margaret) — the
+ *    shared neighbour must be at least as long as both, so a shared
+ *    short nickname never merges two canonical names
+ *    (patricia/patrick via pat, christopher/christina via chris,
+ *    albert/alfred via al are NOT related);
+ *  - truncation: one is a prefix (>= 3 chars, rob/robert,
+ *    chris/christopher) or a suffix (>= 4 chars, topher/christopher,
+ *    xander/alexander, beth/elizabeth) of the other.
+ *  Jane/John satisfies none of these and stays merely possible. */
+export function givenNameRelation(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const formsA = [a, ...diminutiveStems(a)];
+  const formsB = [b, ...diminutiveStems(b)];
+  for (const x of formsA) {
+    for (const y of formsB) {
+      if (x === y) return true;
+      if ((NICKNAMES[x] ?? []).includes(y) || (NICKNAMES[y] ?? []).includes(x)) return true;
+    }
+  }
+  // Truncation is checked on the tokens themselves, never on stems:
+  // "mary" stems to "mar", but Mary is not a diminutive of Margaret.
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length >= 3 && long.startsWith(short)) return true;
+  if (short.length >= 4 && long.endsWith(short)) return true;
+  const neighboursA = new Set(formsA.flatMap((x) => NICKNAMES[x] ?? []));
+  for (const y of formsB) {
+    for (const canonical of NICKNAMES[y] ?? []) {
+      if (neighboursA.has(canonical)
+          && canonical.length >= Math.max(a.length, b.length)) return true;
+    }
+  }
+  // Both recorded as nicknames of one longer canonical name, even
+  // when a nickname has no reverse entry of its own (bert and bob
+  // are both listed under robert; dick and rick under richard).
+  for (const [canonical, nicknames] of Object.entries(NICKNAMES)) {
+    if (canonical.length < Math.max(a.length, b.length)) continue;
+    if (formsA.some((x) => nicknames.includes(x))
+        && formsB.some((y) => nicknames.includes(y))) return true;
+  }
+  return false;
+}
+
+/** Organisation-token abbreviations that are not plain prefixes. */
+const ORG_ABBREVIATIONS: Record<string, string[]> = {
+  intl: ["international"], natl: ["national"], bros: ["brothers"],
+  mgmt: ["management"], svcs: ["services"], dept: ["department"],
+  assn: ["association"], grp: ["group"], hldgs: ["holdings"],
+  props: ["properties"], mfg: ["manufacturing"], dist: ["distribution"],
+  dev: ["development", "developments"], ins: ["insurance"],
+  tech: ["technology"], univ: ["university"], hosp: ["hospital"],
+  constr: ["construction"], eng: ["engineering"],
+};
+
+/** Organisation nouns an abbreviation may expand to. Used to label
+ *  "dev/developments" an abbreviation rather than a given-name
+ *  diminutive when token sorting puts it in given-name position. */
+const ORG_WORDS = new Set([
+  ...Object.values(ORG_ABBREVIATIONS).flat(),
+  "solutions", "systems", "consulting", "capital", "partners",
+  "industries", "enterprises", "ventures", "logistics", "holdings",
+  "properties", "developments", "development", "insurance",
+  "international", "management", "services", "department",
+  "association", "technology", "university", "hospital",
+  "construction", "engineering", "manufacturing", "distribution",
+]);
+
+/** Is one token an abbreviation of the other ("dev" of
+ *  "developments", "ins" of "insurance", "intl" of
+ *  "international")? Prefix abbreviations need >= 3 chars so a
+ *  two-letter fragment never equates two organisation tokens. */
+export function abbreviationRelation(a: string, b: string): boolean {
+  if (!a || !b || a === b) return false;
+  if ((ORG_ABBREVIATIONS[a] ?? []).includes(b)
+      || (ORG_ABBREVIATIONS[b] ?? []).includes(a)) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return short.length >= 3 && long.length > short.length && long.startsWith(short);
+}
+
+const KNOWN_GIVEN_NAMES = new Set([
+  ...Object.keys(NICKNAMES), ...Object.values(NICKNAMES).flat(),
+]);
+
+/** All recorded/generated alternative forms of one given-name
+ *  token: nickname-graph neighbours, diminutive stems and their
+ *  neighbours, generated pet forms, and canonical names this token
+ *  truncates (topher -> christopher). Used by nameVariants.
+ *  Restricted to tokens that are known given names, stems of known
+ *  given names, or truncations of a canonical name — generating
+ *  pet forms for surname/organisation tokens ("tremblaie",
+ *  "smithie") only inflates fuzzy scores and mislabels reasons. */
+function tokenAlternatives(token: string): string[] {
+  const stems = diminutiveStems(token).filter((s) => KNOWN_GIVEN_NAMES.has(s));
+  const canonicals = Object.keys(NICKNAMES).filter(
+    (c) => c !== token && c.length > token.length && givenNameRelation(token, c),
+  );
+  if (!KNOWN_GIVEN_NAMES.has(token) && !stems.length && !canonicals.length) return [];
+  const out = new Set<string>([...stems, ...canonicals]);
+  for (const seed of [token, ...stems]) {
+    for (const nick of NICKNAMES[seed] ?? []) {
+      out.add(nick);
+      for (const form of diminutiveForms(nick)) out.add(form);
+    }
+    if (KNOWN_GIVEN_NAMES.has(seed)) {
+      for (const form of diminutiveForms(seed)) out.add(form);
+    }
+  }
+  out.delete(token);
+  return [...out];
+}
 
 /** Normalise a person/org name for comparison: strip accents and
  *  punctuation, drop organisation suffixes and middle initials,
@@ -181,7 +338,7 @@ export function nameVariants(raw: string): string[] {
     out.add([...tokens].sort().join(" "));
     out.add([tokens[0][0], ...tokens.slice(1)].join(" "));
     tokens.forEach((token, i) => {
-      for (const nick of NICKNAMES[token] ?? []) {
+      for (const nick of tokenAlternatives(token)) {
         const swapped = [...tokens];
         swapped[i] = nick;
         out.add(swapped.join(" "));
@@ -454,6 +611,467 @@ export function reconstructFromAudit(state: ConflictState, orgId: string) {
   };
 }
 
+/** Full integrity validation of a loaded state blob (QA fix round
+ *  2: truncated/tampered state fail-open). Returns a list of
+ *  problems; empty means the state is well-formed AND reconstructs
+ *  exactly from its audit log. Two phases:
+ *  1. Element-shape validation — every party/case/match/audit
+ *     element is checked field by field (types, enums, nested
+ *     arrays), so `cases: [null]`, `parties: [null]`,
+ *     `case.parties: null` or a bogus status are labelled problems,
+ *     never a TypeError from dereferencing malformed data.
+ *  2. Reconstruction — audit chain + anchor verify, and live state
+ *     must match what the audit alone reconstructs: party/case
+ *     counts and case statuses (deleting a case or flipping its
+ *     status to cleared mismatches), prospective-client and party
+ *     names against the creation events (renaming mismatches),
+ *     match counts/bands, dispositions, decisions, review requests
+ *     and matter stubs against their events.
+ *  Audit-detail fields added later (case parties, match snapshots,
+ *  party DOB/org identifier) are checked only when present, so
+ *  state written by earlier Preview builds still validates.
+ *  Callers must fail closed on any problem: no reads served as
+ *  truth, no writes, matter gate blocked. */
+export function validateConflictStateIntegrity(state: unknown): string[] {
+  const problems: string[] = [];
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    !!v && typeof v === "object" && !Array.isArray(v);
+  const isStr = (v: unknown): v is string => typeof v === "string";
+  const isNonEmptyStr = (v: unknown): v is string => isStr(v) && v.trim().length > 0;
+  const isStrArray = (v: unknown): v is string[] =>
+    Array.isArray(v) && v.every((x) => isStr(x));
+  const isHex64 = (v: unknown): v is string => isStr(v) && /^[0-9a-f]{64}$/.test(v);
+  const isDob = (v: unknown): boolean =>
+    v === null || (isStr(v) && /^\d{4}-\d{2}-\d{2}$/.test(v));
+  const isTimestamp = (v: unknown): boolean =>
+    isStr(v) && !Number.isNaN(Date.parse(v));
+  const RELATIONSHIPS = ["client", "former_client", "opposing", "related", "witness", "other"];
+  const CASE_STATUSES = ["awaiting_review", "cleared", "confirmed_conflict", "matter_opened"];
+  const BANDS = ["exact", "strong", "possible"];
+  const DISPOSITIONS = ["dismissed", "confirmed", "needs_info"];
+  const ACTIONS = [
+    "party.created", "party.merged", "party.idempotent_replay",
+    "case.created", "case.search_run", "case.idempotent_replay",
+    "case.review_requested", "case.match_dispositioned", "case.cleared",
+    "case.confirmed_conflict", "case.reopened", "case.matter_open_blocked",
+    "case.matter_opened", "case.matter_open_idempotent_replay",
+  ];
+
+  if (!isRecord(state)) return ["state is not an object"];
+  if (typeof state.seeded !== "boolean") problems.push("state.seeded is not a boolean");
+  for (const key of ["parties", "cases", "audit"] as const) {
+    if (!Array.isArray(state[key])) problems.push(`state.${key} is not an array`);
+  }
+  if (problems.length) return problems;
+  const parties = state.parties as unknown[];
+  const cases = state.cases as unknown[];
+  const audit = state.audit as unknown[];
+  // Note: seeded=false with records is legitimate for state built
+  // directly through the core API (only the service seed path sets
+  // the flag), and flipping it in a stored blob only re-runs the
+  // idempotent synthetic seed — it cannot open the gate.
+  if (state.auditAnchor !== undefined) {
+    const anchor = state.auditAnchor;
+    if (!isRecord(anchor) || !Number.isInteger(anchor.count)
+        || (anchor.count as number) < 0 || !isHex64(anchor.headHash)) {
+      problems.push("state.auditAnchor is malformed");
+    }
+  }
+
+  parties.forEach((p, i) => {
+    const at = `parties[${i}]`;
+    if (!isRecord(p)) { problems.push(`${at} is not an object`); return; }
+    if (!isNonEmptyStr(p.id)) problems.push(`${at}.id is not a non-empty string`);
+    if (!isNonEmptyStr(p.organizationId)) problems.push(`${at}.organizationId is not a non-empty string`);
+    if (p.kind !== "person" && p.kind !== "organization") problems.push(`${at}.kind is not a known party kind`);
+    if (!isNonEmptyStr(p.displayName)) problems.push(`${at}.displayName is not a non-empty string`);
+    if (!isNonEmptyStr(p.normalizedName)) problems.push(`${at}.normalizedName is not a non-empty string`);
+    if (!isStrArray(p.aliases)) problems.push(`${at}.aliases is not an array of strings`);
+    if (!isStrArray(p.normalizedAliases)) problems.push(`${at}.normalizedAliases is not an array of strings`);
+    if (!isDob(p.dob)) problems.push(`${at}.dob is not null or YYYY-MM-DD`);
+    if (!(p.orgIdentifier === null || isStr(p.orgIdentifier))) problems.push(`${at}.orgIdentifier is not null or a string`);
+    if (!RELATIONSHIPS.includes(p.relationship as string)) problems.push(`${at}.relationship is not a known relationship`);
+    if (!isStrArray(p.matterRefs)) problems.push(`${at}.matterRefs is not an array of strings`);
+    if (!isStr(p.source)) problems.push(`${at}.source is not a string`);
+    if (!isHex64(p.dedupeKey)) problems.push(`${at}.dedupeKey is not a hash`);
+    if (p.synthetic !== true) problems.push(`${at}.synthetic is not true`);
+    if (!isNonEmptyStr(p.createdById)) problems.push(`${at}.createdById is not a non-empty string`);
+    if (!isTimestamp(p.createdAt)) problems.push(`${at}.createdAt is not a timestamp`);
+  });
+
+  cases.forEach((c, i) => {
+    const at = `cases[${i}]`;
+    if (!isRecord(c)) { problems.push(`${at} is not an object`); return; }
+    if (!isNonEmptyStr(c.id)) problems.push(`${at}.id is not a non-empty string`);
+    if (!isNonEmptyStr(c.organizationId)) problems.push(`${at}.organizationId is not a non-empty string`);
+    if (!isNonEmptyStr(c.title)) problems.push(`${at}.title is not a non-empty string`);
+    if (!isNonEmptyStr(c.prospectiveClientName)) problems.push(`${at}.prospectiveClientName is not a non-empty string`);
+    if (!CASE_STATUSES.includes(c.status as string)) {
+      problems.push(`${at}.status ${JSON.stringify(c.status)} is not a known case status`);
+    }
+    if (!Array.isArray(c.parties)) {
+      problems.push(`${at}.parties is not an array`);
+    } else {
+      c.parties.forEach((p, j) => {
+        if (!isRecord(p)) { problems.push(`${at}.parties[${j}] is not an object`); return; }
+        if (!isNonEmptyStr(p.name)) problems.push(`${at}.parties[${j}].name is not a non-empty string`);
+        if (!isStr(p.role)) problems.push(`${at}.parties[${j}].role is not a string`);
+        if (!isDob(p.dob)) problems.push(`${at}.parties[${j}].dob is not null or YYYY-MM-DD`);
+        if (!(p.orgIdentifier === null || isStr(p.orgIdentifier))) {
+          problems.push(`${at}.parties[${j}].orgIdentifier is not null or a string`);
+        }
+      });
+    }
+    if (!Array.isArray(c.matches)) {
+      problems.push(`${at}.matches is not an array`);
+    } else {
+      c.matches.forEach((m, j) => {
+        const mat = `${at}.matches[${j}]`;
+        if (!isRecord(m)) { problems.push(`${mat} is not an object`); return; }
+        if (!isNonEmptyStr(m.id)) problems.push(`${mat}.id is not a non-empty string`);
+        if (!isNonEmptyStr(m.partyId)) problems.push(`${mat}.partyId is not a non-empty string`);
+        if (!isNonEmptyStr(m.partyName)) problems.push(`${mat}.partyName is not a non-empty string`);
+        if (!RELATIONSHIPS.includes(m.partyRelationship as string)) problems.push(`${mat}.partyRelationship is not a known relationship`);
+        if (!isStrArray(m.matterRefs)) problems.push(`${mat}.matterRefs is not an array of strings`);
+        if (!isNonEmptyStr(m.queryName)) problems.push(`${mat}.queryName is not a non-empty string`);
+        if (!isStr(m.queryRole)) problems.push(`${mat}.queryRole is not a string`);
+        if (typeof m.score !== "number" || !Number.isFinite(m.score) || m.score < 0 || m.score > 100) {
+          problems.push(`${mat}.score is not a number between 0 and 100`);
+        }
+        if (!BANDS.includes(m.band as string)) problems.push(`${mat}.band is not a known match band`);
+        if (!isStrArray(m.reasons) || m.reasons.length === 0) problems.push(`${mat}.reasons is not a non-empty array of strings`);
+        if (m.disposition !== null) {
+          if (!isRecord(m.disposition)) {
+            problems.push(`${mat}.disposition is not null or an object`);
+          } else {
+            if (!DISPOSITIONS.includes(m.disposition.status as string)) problems.push(`${mat}.disposition.status is not a known disposition`);
+            if (!isNonEmptyStr(m.disposition.byId)) problems.push(`${mat}.disposition.byId is not a non-empty string`);
+            if (!isTimestamp(m.disposition.at)) problems.push(`${mat}.disposition.at is not a timestamp`);
+            if (!isNonEmptyStr(m.disposition.note)) problems.push(`${mat}.disposition.note is not a non-empty string`);
+          }
+        }
+      });
+    }
+    if (!isTimestamp(c.searchRunAt)) problems.push(`${at}.searchRunAt is not a timestamp`);
+    if (!isStr(c.searchSummary)) problems.push(`${at}.searchSummary is not a string`);
+    if (c.decision !== null) {
+      if (!isRecord(c.decision)) {
+        problems.push(`${at}.decision is not null or an object`);
+      } else {
+        if (c.decision.decision !== "cleared" && c.decision.decision !== "confirmed_conflict") {
+          problems.push(`${at}.decision.decision is not a known decision`);
+        }
+        if (!isNonEmptyStr(c.decision.byId)) problems.push(`${at}.decision.byId is not a non-empty string`);
+        if (!isStrArray(c.decision.byRoles)) problems.push(`${at}.decision.byRoles is not an array of strings`);
+        if (!isTimestamp(c.decision.at)) problems.push(`${at}.decision.at is not a timestamp`);
+        if (!isStr(c.decision.rationale) || c.decision.rationale.trim().length < 10) {
+          problems.push(`${at}.decision.rationale is missing or too short`);
+        }
+        if (!(c.decision.conditions === null || isStr(c.decision.conditions))) {
+          problems.push(`${at}.decision.conditions is not null or a string`);
+        }
+      }
+    }
+    if (!Array.isArray(c.reviewRequests)) {
+      problems.push(`${at}.reviewRequests is not an array`);
+    } else {
+      c.reviewRequests.forEach((r, j) => {
+        if (!isRecord(r)) { problems.push(`${at}.reviewRequests[${j}] is not an object`); return; }
+        if (!isNonEmptyStr(r.byId)) problems.push(`${at}.reviewRequests[${j}].byId is not a non-empty string`);
+        if (!isStrArray(r.byRoles)) problems.push(`${at}.reviewRequests[${j}].byRoles is not an array of strings`);
+        if (!isTimestamp(r.at)) problems.push(`${at}.reviewRequests[${j}].at is not a timestamp`);
+        if (!isStr(r.note)) problems.push(`${at}.reviewRequests[${j}].note is not a string`);
+      });
+    }
+    if (c.matterStub !== null) {
+      if (!isRecord(c.matterStub)) {
+        problems.push(`${at}.matterStub is not null or an object`);
+      } else {
+        if (!isNonEmptyStr(c.matterStub.id)) problems.push(`${at}.matterStub.id is not a non-empty string`);
+        if (!isStr(c.matterStub.reference) || !/^SYN-M-\d{4,}$/.test(c.matterStub.reference)) {
+          problems.push(`${at}.matterStub.reference is not a synthetic matter reference`);
+        }
+        if (!isNonEmptyStr(c.matterStub.openedById)) problems.push(`${at}.matterStub.openedById is not a non-empty string`);
+        if (!isTimestamp(c.matterStub.at)) problems.push(`${at}.matterStub.at is not a timestamp`);
+      }
+    }
+    if (!isHex64(c.dedupeKey)) problems.push(`${at}.dedupeKey is not a hash`);
+    if (c.synthetic !== true) problems.push(`${at}.synthetic is not true`);
+    if (!isNonEmptyStr(c.createdById)) problems.push(`${at}.createdById is not a non-empty string`);
+    if (!isTimestamp(c.createdAt)) problems.push(`${at}.createdAt is not a timestamp`);
+    // Status / decision / stub consistency: a flipped status with
+    // no matching lawyer decision is tampering, not a state the
+    // engine can produce.
+    if (CASE_STATUSES.includes(c.status as string)) {
+      const decision = isRecord(c.decision) ? c.decision.decision : null;
+      if (c.status === "awaiting_review" && c.decision !== null) {
+        problems.push(`${at} is awaiting_review but carries a decision`);
+      }
+      if (c.status === "cleared" && decision !== "cleared") {
+        problems.push(`${at} is cleared but has no cleared lawyer decision`);
+      }
+      if (c.status === "confirmed_conflict" && decision !== "confirmed_conflict") {
+        problems.push(`${at} is confirmed_conflict but has no confirmed lawyer decision`);
+      }
+      if (c.status === "matter_opened" && (decision !== "cleared" || c.matterStub === null)) {
+        problems.push(`${at} is matter_opened but has no cleared decision and matter stub`);
+      }
+      if (c.status !== "matter_opened" && c.matterStub !== null) {
+        problems.push(`${at} carries a matter stub but is not matter_opened`);
+      }
+    }
+  });
+
+  audit.forEach((e, i) => {
+    const at = `audit[${i}]`;
+    if (!isRecord(e)) { problems.push(`${at} is not an object`); return; }
+    if (!Number.isInteger(e.seq) || (e.seq as number) < 1) problems.push(`${at}.seq is not a positive integer`);
+    if (!isNonEmptyStr(e.organizationId)) problems.push(`${at}.organizationId is not a non-empty string`);
+    if (!isTimestamp(e.at)) problems.push(`${at}.at is not a timestamp`);
+    if (!isNonEmptyStr(e.actorId)) problems.push(`${at}.actorId is not a non-empty string`);
+    if (!isStrArray(e.actorRoles)) problems.push(`${at}.actorRoles is not an array of strings`);
+    if (!ACTIONS.includes(e.action as string)) problems.push(`${at}.action ${JSON.stringify(e.action)} is not a known audit action`);
+    if (!["PartyIdentity", "ConflictCase", "ConflictSearch"].includes(e.entityType as string)) {
+      problems.push(`${at}.entityType is not a known entity type`);
+    }
+    if (!(e.entityId === null || isNonEmptyStr(e.entityId))) problems.push(`${at}.entityId is not null or a non-empty string`);
+    if (!isRecord(e.detail)) problems.push(`${at}.detail is not an object`);
+    if (!isHex64(e.prevHash)) problems.push(`${at}.prevHash is not a hash`);
+    if (!isHex64(e.hash)) problems.push(`${at}.hash is not a hash`);
+  });
+
+  if (problems.length) return problems;
+
+  // Shape is sound from here: safe to treat as ConflictState.
+  const s = state as unknown as ConflictState;
+  const chain = verifyAuditChain(s);
+  if (!chain.ok) {
+    problems.push(chain.truncated
+      ? `audit log is truncated: anchor expects ${chain.expectedEvents} events, found ${chain.events}`
+      : `audit hash chain does not verify (broken at seq ${chain.brokenAtSeq})`);
+  }
+
+  const partyById = new Map<string, PartyIdentity>();
+  for (const p of s.parties) {
+    if (partyById.has(p.id)) problems.push(`duplicate party id ${p.id}`);
+    partyById.set(p.id, p);
+    if (p.normalizedName !== normalizeName(p.displayName)) {
+      problems.push(`party ${p.id} normalizedName does not match its display name`);
+    }
+    if (p.normalizedAliases.length !== p.aliases.length
+        || p.aliases.some((a, i) => p.normalizedAliases[i] !== normalizeName(a))) {
+      problems.push(`party ${p.id} normalizedAliases do not match its aliases`);
+    }
+    const expectedKey = partyDedupeKey(p.organizationId, {
+      kind: p.kind, displayName: p.displayName, relationship: p.relationship,
+      dob: p.dob, orgIdentifier: p.orgIdentifier,
+    });
+    if (p.dedupeKey !== expectedKey) {
+      problems.push(`party ${p.id} dedupeKey does not match its identity fields`);
+    }
+  }
+  const caseById = new Map<string, ConflictCase>();
+  for (const c of s.cases) {
+    if (caseById.has(c.id)) problems.push(`duplicate case id ${c.id}`);
+    caseById.set(c.id, c);
+  }
+  const eventsFor = (orgId: string, entityId: string, action?: string) =>
+    s.audit.filter((e) => e.organizationId === orgId && e.entityId === entityId
+      && (!action || e.action === action));
+
+  for (const e of s.audit) {
+    if (e.entityType === "PartyIdentity"
+        && (!e.entityId || partyById.get(e.entityId)?.organizationId !== e.organizationId)) {
+      problems.push(`audit seq ${e.seq} references a party that is not in its firm`);
+    }
+    if (e.entityType === "ConflictCase"
+        && (!e.entityId || caseById.get(e.entityId)?.organizationId !== e.organizationId)) {
+      problems.push(`audit seq ${e.seq} references a case that is not in its firm`);
+    }
+    if (e.entityType === "ConflictSearch" && e.entityId !== null) {
+      problems.push(`audit seq ${e.seq} is a standalone search but references an entity`);
+    }
+  }
+
+  const orgIds = new Set([
+    ...s.parties.map((p) => p.organizationId),
+    ...s.cases.map((c) => c.organizationId),
+    ...s.audit.map((e) => e.organizationId),
+  ]);
+  for (const orgId of orgIds) {
+    const recon = reconstructFromAudit(s, orgId);
+    if (!recon.complete) {
+      problems.push(
+        `reconstruction mismatch in firm ${orgId}: audit reconstructs ` +
+        `${recon.casesReconstructed} case(s) and ${recon.partiesCreated} party creation(s), ` +
+        `live state holds ${recon.liveCases} case(s) and ${recon.liveParties} party record(s)` +
+        (recon.mismatches.length
+          ? `; case status mismatch for ${recon.mismatches.join(", ")}` : ""),
+      );
+    }
+    const liveOpened = s.cases.filter(
+      (c) => c.organizationId === orgId && c.status === "matter_opened",
+    ).length;
+    if (recon.mattersOpened !== liveOpened) {
+      problems.push(
+        `reconstruction mismatch in firm ${orgId}: audit records ${recon.mattersOpened} ` +
+        `matter(s) opened, live state holds ${liveOpened}`,
+      );
+    }
+  }
+
+  for (const p of s.parties) {
+    const created = eventsFor(p.organizationId, p.id, "party.created");
+    if (created.length !== 1) {
+      problems.push(`party ${p.id} has ${created.length} party.created audit events, expected 1`);
+      continue;
+    }
+    const d = created[0].detail;
+    if (d.displayName !== p.displayName) problems.push(`party ${p.id} display name does not match its creation event`);
+    if (d.kind !== p.kind) problems.push(`party ${p.id} kind does not match its creation event`);
+    if (d.relationship !== p.relationship) problems.push(`party ${p.id} relationship does not match its creation event`);
+    if (Array.isArray(d.aliases) && !(d.aliases as unknown[]).every((a) => p.aliases.includes(a as string))) {
+      problems.push(`party ${p.id} aliases no longer include its creation aliases`);
+    }
+    if (Array.isArray(d.matterRefs) && !(d.matterRefs as unknown[]).every((r) => p.matterRefs.includes(r as string))) {
+      problems.push(`party ${p.id} matter refs no longer include its creation refs`);
+    }
+    if ("dob" in d && d.dob !== p.dob) problems.push(`party ${p.id} date of birth does not match its creation event`);
+    if ("orgIdentifier" in d && d.orgIdentifier !== p.orgIdentifier) {
+      problems.push(`party ${p.id} organisation identifier does not match its creation event`);
+    }
+    const snapshots = eventsFor(p.organizationId, p.id)
+      .filter((e) => (e.action === "party.merged" || e.action === "party.idempotent_replay")
+        && Array.isArray(e.detail.aliases));
+    const last = snapshots[snapshots.length - 1];
+    if (last) {
+      if (JSON.stringify(last.detail.aliases) !== JSON.stringify(p.aliases)) {
+        problems.push(`party ${p.id} aliases do not match its last merge snapshot`);
+      }
+      if (Array.isArray(last.detail.matterRefs)
+          && JSON.stringify(last.detail.matterRefs) !== JSON.stringify(p.matterRefs)) {
+        problems.push(`party ${p.id} matter refs do not match its last merge snapshot`);
+      }
+    }
+  }
+
+  for (const c of s.cases) {
+    const created = eventsFor(c.organizationId, c.id, "case.created");
+    if (created.length !== 1) {
+      problems.push(`case ${c.id} has ${created.length} case.created audit events, expected 1`);
+    } else {
+      const d = created[0].detail;
+      if (d.title !== c.title) problems.push(`case ${c.id} title does not match its creation event`);
+      if (d.prospectiveClientName !== c.prospectiveClientName) {
+        problems.push(`case ${c.id} prospective client name does not match its creation event`);
+      }
+      if (d.partyCount !== c.parties.length) {
+        problems.push(`case ${c.id} party count does not match its creation event`);
+      }
+      if (Array.isArray(d.parties)
+          && JSON.stringify(d.parties) !== JSON.stringify(c.parties)) {
+        problems.push(`case ${c.id} named parties do not match its creation event`);
+      }
+    }
+    const searches = eventsFor(c.organizationId, c.id, "case.search_run");
+    if (searches.length !== 1) {
+      problems.push(`case ${c.id} has ${searches.length} case search audit events, expected 1`);
+    } else {
+      const d = searches[0].detail;
+      if (d.matchCount !== c.matches.length) {
+        problems.push(`case ${c.id} match count does not match its search event`);
+      }
+      if (Array.isArray(d.bands)
+          && JSON.stringify(d.bands) !== JSON.stringify(c.matches.map((m) => m.band))) {
+        problems.push(`case ${c.id} match bands do not match its search event`);
+      }
+      if (Array.isArray(d.matches)) {
+        const snapshot = d.matches as Record<string, unknown>[];
+        const live = c.matches.map((m) => ({
+          id: m.id, partyId: m.partyId, partyName: m.partyName,
+          queryName: m.queryName, score: m.score, band: m.band,
+        }));
+        if (JSON.stringify(snapshot) !== JSON.stringify(live)) {
+          problems.push(`case ${c.id} matches do not match its search snapshot`);
+        }
+      }
+    }
+    const matchIds = new Set<string>();
+    for (const m of c.matches) {
+      if (matchIds.has(m.id)) problems.push(`case ${c.id} has duplicate match id ${m.id}`);
+      matchIds.add(m.id);
+      const expectedBand = m.score >= 95 ? "exact" : m.score >= 75 ? "strong" : "possible";
+      if (m.band !== expectedBand) {
+        problems.push(`case ${c.id} match ${m.id} band does not match its score`);
+      }
+      const party = partyById.get(m.partyId);
+      if (!party || party.organizationId !== c.organizationId) {
+        problems.push(`case ${c.id} match ${m.id} references a party that is not in its firm`);
+      } else {
+        if (m.partyName !== party.displayName) {
+          problems.push(`case ${c.id} match ${m.id} party name does not match the recorded party`);
+        }
+        if (m.partyRelationship !== party.relationship) {
+          problems.push(`case ${c.id} match ${m.id} relationship does not match the recorded party`);
+        }
+        if (!m.matterRefs.every((r) => party.matterRefs.includes(r))) {
+          problems.push(`case ${c.id} match ${m.id} matter refs are not on the recorded party`);
+        }
+      }
+      const dispositions = eventsFor(c.organizationId, c.id, "case.match_dispositioned")
+        .filter((e) => e.detail.matchId === m.id);
+      const lastDisposition = dispositions[dispositions.length - 1];
+      if (m.disposition && !lastDisposition) {
+        problems.push(`case ${c.id} match ${m.id} has a disposition with no audit event`);
+      }
+      if (!m.disposition && lastDisposition) {
+        problems.push(`case ${c.id} match ${m.id} disposition was removed after its audit event`);
+      }
+      if (m.disposition && lastDisposition
+          && (lastDisposition.detail.status !== m.disposition.status
+            || lastDisposition.detail.note !== m.disposition.note
+            || lastDisposition.actorId !== m.disposition.byId)) {
+        problems.push(`case ${c.id} match ${m.id} disposition does not match its audit event`);
+      }
+    }
+    if (c.decision) {
+      const action = c.decision.decision === "cleared" ? "case.cleared" : "case.confirmed_conflict";
+      const decisions = eventsFor(c.organizationId, c.id, action);
+      const last = decisions[decisions.length - 1];
+      if (!last) {
+        problems.push(`case ${c.id} carries a lawyer decision with no audit event`);
+      } else if (last.actorId !== c.decision.byId
+          || last.detail.rationale !== c.decision.rationale
+          || (last.detail.conditions ?? null) !== c.decision.conditions) {
+        problems.push(`case ${c.id} lawyer decision does not match its audit event`);
+      }
+    }
+    const reviewEvents = eventsFor(c.organizationId, c.id, "case.review_requested");
+    if (reviewEvents.length !== c.reviewRequests.length) {
+      problems.push(`case ${c.id} review requests do not match its audit events`);
+    } else {
+      c.reviewRequests.forEach((r, i) => {
+        const e = reviewEvents[i];
+        if (e.actorId !== r.byId || e.at !== r.at
+            || (typeof e.detail.note === "string" && e.detail.note !== "" && e.detail.note !== r.note)) {
+          problems.push(`case ${c.id} review request ${i} does not match its audit event`);
+        }
+      });
+    }
+    if (c.matterStub) {
+      const opened = eventsFor(c.organizationId, c.id, "case.matter_opened");
+      const last = opened[opened.length - 1];
+      if (!last) {
+        problems.push(`case ${c.id} carries a matter stub with no audit event`);
+      } else if (last.detail.reference !== c.matterStub.reference
+          || last.actorId !== c.matterStub.openedById) {
+        problems.push(`case ${c.id} matter stub does not match its audit event`);
+      }
+    }
+  }
+  return problems;
+}
+
 // ---------- matching (explainable; flags only, never decides) ----------
 
 export interface PartyQuery {
@@ -463,29 +1081,85 @@ export interface PartyQuery {
   orgIdentifier?: string | null;
 }
 
-/** One alignment of two token lists (surname = last token). */
+/** One alignment of two token lists (surname = last token).
+ *  Surname-exact diminutive handling (QA fix round 2): when the
+ *  surname matches exactly (or near-exactly) and the given names
+ *  are diminutive/variant forms of one name (givenNameRelation —
+ *  Robbie/Robby/Bobbie/Bertie vs Bob, Topher vs Christopher,
+ *  Rita vs Margaret), the match is strong. The surname constraint
+ *  is the calibration guard: a diminutive given name with a
+ *  different surname gets no boost, and unrelated given names with
+ *  the same surname (Jane vs John Smith) stay merely possible.
+ *  Reason labels name the actual relation found — diminutive,
+ *  initial, surname initial, abbreviation, spelling, phonetic —
+ *  never a transformation that did not happen. */
 function alignTokens(
   qT: string[], cT: string[], queryName: string, partyName: string,
 ): { s: number; why: string } {
-  const surnameSim = tokenSimilarity(qT[qT.length - 1], cT[cT.length - 1]);
+  const qSurname = qT[qT.length - 1];
+  const cSurname = cT[cT.length - 1];
+  const surnameSim = tokenSimilarity(qSurname, cSurname);
   const firstSim = tokenSimilarity(qT[0], cT[0]);
   const shared = qT.filter((t) => cT.some((c) => tokenSimilarity(t, c) >= 0.85)).length;
   const tokenSetSim = shared / Math.max(qT.length, cT.length);
   let s = Math.round(100 * (0.45 * surnameSim + 0.35 * firstSim + 0.2 * tokenSetSim));
   let why = "";
-  if (surnameSim === 1 && firstSim >= 0.9 && qT[0] !== cT[0]) {
-    why = `Same surname; “${qT[0]}” is a known variant of “${cT[0]}”`;
+  const givenRelated = qT[0] !== cT[0] && givenNameRelation(qT[0], cT[0]);
+  const givenWhy = `“${qT[0]}” and “${cT[0]}” may be diminutive/variant forms of the same given name`;
+  // Abbreviation: same token count, one token an abbreviation of
+  // its counterpart, every other token matching ("Harbourview Dev"
+  // vs "Harbourview Developments", "Acme Intl" vs "Acme
+  // International"). Checked positionally so the label is exact.
+  let abbrevWhy = "";
+  let abbrevScore = 0;
+  let abbrevIsOrg = false;
+  if (qT.length === cT.length) {
+    const differing = qT.map((t, i) => i).filter((i) => qT[i] !== cT[i]);
+    if (differing.length === 1 && abbreviationRelation(qT[differing[0]], cT[differing[0]])) {
+      const i = differing[0];
+      const [short, long] = qT[i].length <= cT[i].length ? [qT[i], cT[i]] : [cT[i], qT[i]];
+      abbrevWhy = `“${short}” is an abbreviation of “${long}”` +
+        (qT.length > 1 ? "; the other name token(s) match" : "");
+      abbrevScore = 88;
+      abbrevIsOrg = short in ORG_ABBREVIATIONS || ORG_WORDS.has(long);
+    }
+  }
+  const surnameInitial = (qSurname.length === 1) !== (cSurname.length === 1)
+    && qSurname[0] === cSurname[0];
+  const firstInitial = (qT[0].length === 1) !== (cT[0].length === 1)
+    && qT[0][0] === cT[0][0];
+  if (abbrevScore > 0 && abbrevIsOrg) {
+    why = abbrevWhy;
+    s = Math.max(s, abbrevScore);
+  } else if (surnameSim === 1 && givenRelated) {
+    why = `Same surname; ${givenWhy}`;
     s = Math.max(s, 90);
-  } else if (surnameSim === 1 && firstSim >= 0.6 && qT[0].length === 1) {
-    why = `Same surname; first initial “${qT[0].toUpperCase()}.” matches “${cT[0]}”`;
+  } else if (surnameSim >= 0.8 && surnameSim < 1 && givenRelated) {
+    why = `Similar surname; ${givenWhy}`;
+    s = Math.max(s, 84);
+  } else if (surnameInitial && (qT[0] === cT[0] || givenRelated)) {
+    const initial = qSurname.length === 1 ? qSurname : cSurname;
+    const full = qSurname.length === 1 ? cSurname : qSurname;
+    why = (givenRelated ? `${givenWhy}; ` : "Same given name; ")
+      + `surname initial “${initial.toUpperCase()}.” matches “${full}”`;
     s = Math.max(s, 78);
+  } else if (surnameSim === 1 && firstInitial) {
+    const initial = qT[0].length === 1 ? qT[0] : cT[0];
+    const full = qT[0].length === 1 ? cT[0] : qT[0];
+    why = `Same surname; given-name initial “${initial.toUpperCase()}.” matches “${full}”`;
+    s = Math.max(s, 78);
+  } else if (abbrevScore > 0) {
+    why = abbrevWhy;
+    s = Math.max(s, abbrevScore);
   } else if (surnameSim >= 0.8 && surnameSim < 1 && firstSim >= 0.85) {
     why = `Similar names (“${queryName}” vs “${partyName}”) — possible spelling variant`;
     s = Math.max(s, 82);
-  } else if (soundex(qT[qT.length - 1]) === soundex(cT[cT.length - 1])
-      && firstSim >= 0.85 && surnameSim >= 0.6) {
-    why = "Names sound alike (phonetic surname match) with matching first name";
-    s = Math.max(s, 74);
+  } else if (soundex(qSurname) === soundex(cSurname) && surnameSim >= 0.6
+      && (firstSim >= 0.85 || givenRelated)) {
+    why = givenRelated
+      ? `Surnames sound alike (phonetic match); ${givenWhy}`
+      : "Names sound alike (phonetic surname match) with matching first name";
+    s = Math.max(s, givenRelated ? 78 : 74);
   } else if (tokenSetSim >= 0.66 && surnameSim >= 0.85) {
     why = "Most name tokens match, including the surname";
   }
@@ -509,7 +1183,7 @@ function variantForms(normalized: string): { form: string; cap: number; why: str
     if (form === normalized) {
       forms.push({ form, cap: 94, why: "" });
     } else if (fT.length < tokens.length) {
-      forms.push({ form, cap: 86, why: "Matches part of a compound/hyphenated name" });
+      forms.push({ form, cap: 86, why: "Matches part of a compound/hyphenated or multi-token name" });
     } else if ([...fT].sort().join(" ") === [...tokens].sort().join(" ")) {
       forms.push({ form, cap: 92, why: "Name tokens match in a different order (surname first, no comma?)" });
     } else {
@@ -558,13 +1232,32 @@ export function scorePartyMatch(
           const aligned = alignTokens(
             nameTokens(qf.form), nameTokens(cf.form), query.name, party.displayName,
           );
-          const cap = Math.min(qf.cap, cf.cap);
+          // When BOTH sides had to be transformed to reach the
+          // same form (Patricia/Patrick -> "pat Smith",
+          // Christopher/Christina -> "chris Smith", two orgs
+          // dropping different last tokens -> "Northern Shield"),
+          // the shared form is many-to-one evidence: possible at
+          // most, never strong on that alignment alone. Genuine
+          // diminutive pairs (Robbie/Bob) still score strong via
+          // the surname-exact relation branch on the original
+          // forms, so this calibration costs no bypass.
+          const bothTransformed = qf.cap < 94 && cf.cap < 94 && qf.form === cf.form;
+          const cap = Math.min(qf.cap, cf.cap, bothTransformed ? 74 : 100);
           const s = Math.min(aligned.s, cap);
           if (s > best) {
             best = s;
-            bestWhy = aligned.s <= cap && aligned.why
-              ? aligned.why
-              : (qf.why || cf.why || aligned.why);
+            // Reason-label accuracy (QA fix round 2): a form
+            // transformation (reorder / nickname / partial) is only
+            // claimed when its cap actually bound the score — i.e.
+            // the transformed forms matched better than the cap
+            // allows. Otherwise the alignment's own reason stands,
+            // and with none the match is labelled plain fuzzy
+            // similarity. (Previously Jane Smith vs John Smith and
+            // "Harbourview Dev" were mislabelled nickname/reorder
+            // matches that never happened.)
+            bestWhy = aligned.s > cap
+              ? ((qf.cap <= cf.cap ? qf.why : cf.why) || qf.why || cf.why || aligned.why)
+              : aligned.why;
           }
         }
       }
@@ -576,7 +1269,7 @@ export function scorePartyMatch(
       if (small.length >= 2 && large.length > small.length
           && small.every((t) => large.includes(t)) && best < 86) {
         best = 86;
-        bestWhy = "Matches part of a compound/hyphenated name";
+        bestWhy = "Matches part of a compound/hyphenated or multi-token name";
       }
     }
     if (best >= 50) {
@@ -679,7 +1372,12 @@ export function addParty(
       if (!existing.matterRefs.includes(ref)) { existing.matterRefs.push(ref); merged = true; }
     }
     appendAudit(state, orgId, actor, merged ? "party.merged" : "party.idempotent_replay",
-      "PartyIdentity", existing.id, { displayName: existing.displayName, merged }, now);
+      "PartyIdentity", existing.id, {
+        displayName: existing.displayName, merged,
+        // Post-merge snapshot so reconstruction can detect later
+        // tampering with the recorded aliases/matter refs.
+        aliases: [...existing.aliases], matterRefs: [...existing.matterRefs],
+      }, now);
     return { party: existing, created: false };
   }
   const party: PartyIdentity = {
@@ -695,7 +1393,9 @@ export function addParty(
   };
   state.parties.push(party);
   appendAudit(state, orgId, actor, "party.created", "PartyIdentity", party.id,
-    { displayName, kind: input.kind, relationship: input.relationship, aliases: [...aliases] }, now);
+    { displayName, kind: input.kind, relationship: input.relationship,
+      aliases: [...aliases], matterRefs: [...party.matterRefs],
+      dob: party.dob, orgIdentifier: party.orgIdentifier }, now);
   return { party, created: true };
 }
 
@@ -786,10 +1486,17 @@ export function createConflictCase(
   };
   state.cases.push(conflictCase);
   appendAudit(state, orgId, actor, "case.created", "ConflictCase", conflictCase.id,
-    { title, prospectiveClientName: prospective, partyCount: parties.length }, now);
+    { title, prospectiveClientName: prospective, partyCount: parties.length,
+      // Named parties snapshot so reconstruction can detect a
+      // renamed prospective client or case party in the blob.
+      parties: parties.map((p) => ({ ...p })) }, now);
   appendAudit(state, orgId, actor, "case.search_run", "ConflictCase", conflictCase.id,
     { matchCount: matches.length, topScore: matches[0]?.score ?? null,
-      bands: matches.map((m) => m.band) }, now);
+      bands: matches.map((m) => m.band),
+      matches: matches.map((m) => ({
+        id: m.id, partyId: m.partyId, partyName: m.partyName,
+        queryName: m.queryName, score: m.score, band: m.band,
+      })) }, now);
   return { conflictCase, created: true };
 }
 
@@ -930,6 +1637,15 @@ export function openMatterFromCase(
   caseId: string, now = new Date(),
 ): ConflictCase {
   requireStaff(actor);
+  const problems = validateConflictStateIntegrity(state);
+  if (problems.length) {
+    // Tampered state (e.g. status flipped to cleared in the blob)
+    // never opens a matter, and is not mutated by the attempt.
+    throw new ConflictBlockError(
+      "Hard block: the Preview conflict store does not verify against its audit log " +
+      `(${problems[0]}) — failing closed. Matter opening stays blocked until it is repaired.`,
+    );
+  }
   const conflictCase = getCase(state, orgId, caseId);
   if (conflictCase.status === "matter_opened" && conflictCase.matterStub) {
     appendAudit(state, orgId, actor, "case.matter_open_idempotent_replay",
@@ -966,50 +1682,105 @@ export function openMatterFromCase(
  *  "B. Tremblay", "Bob-Tremblay", "Bob Tremblay Jr." and a typo'd
  *  "Bob Tremblai" all block against an unresolved "Bob Tremblay"
  *  case — exact-normalised-name equality was bypassable by any
- *  name variant. Only strong+ (>=75) blocks: a merely possible
- *  match (e.g. Jane Smith vs an unresolved John Smith case, 73%)
- *  and cleared/matter-opened cases do not block, and neither do
- *  unrelated names. No case = no block from the engine (the legacy
+ *  name variant. Diminutive forms (Robbie/Robby/Bobbie/Bertie,
+ *  Topher, Rita), surname initials ("Bob T") and organisation
+ *  abbreviations ("Harbourview Dev") block too (QA fix round 2).
+ *  The gate also consults recorded party identities: a party in
+ *  this firm that strongly matches a case name (by display name,
+ *  recorded alias, DOB or org identifier) brings its display name
+ *  AND its recorded aliases into the gate, so a client name that
+ *  only matches a recorded alias of the case's party still blocks.
+ *  Only strong+ (>=75) blocks, at both the case-to-party link and
+ *  the client-to-candidate step: a merely possible match (e.g.
+ *  Jane Smith vs an unresolved John Smith case, 73%, and Jane
+ *  Smith recorded as a party) and cleared/matter-opened cases do
+ *  not block, and neither do unrelated names or another firm's
+ *  parties/cases. No case = no block from the engine (the legacy
  *  client conflict gate still applies on its own). A block appends
  *  to the audit hash chain when an actor is supplied (the real
- *  matter/intake paths always supply one). */
+ *  matter/intake paths always supply one). Tampered state (shape
+ *  or reconstruction mismatch) fails closed here too, without
+ *  mutating the tampered state. */
 export function assertNoUnresolvedConflict(
   state: ConflictState, orgId: string, clientName: string,
   actor?: ConflictActor, now = new Date(),
 ): void {
+  const problems = validateConflictStateIntegrity(state);
+  if (problems.length) {
+    throw new ConflictBlockError(
+      "Hard block: the Preview conflict store does not verify against its audit log " +
+      `(${problems[0]}) — failing closed. Matter opening stays blocked until it is repaired.`,
+    );
+  }
   if (!normalizeName(clientName)) return;
+  const clientNorm = normalizeName(clientName);
   for (const c of state.cases) {
     if (c.organizationId !== orgId) continue;
     if (c.status !== "awaiting_review" && c.status !== "confirmed_conflict") continue;
     const names = [
-      { name: c.prospectiveClientName, role: "prospective client" },
-      ...c.parties.map((p) => ({ name: p.name, role: p.role })),
+      { name: c.prospectiveClientName, role: "prospective client", dob: null, orgIdentifier: null },
+      ...c.parties.map((p) => ({
+        name: p.name, role: p.role, dob: p.dob, orgIdentifier: p.orgIdentifier,
+      })),
     ];
+    interface GateCandidate {
+      party: PartyIdentity; matchedName: string; matchedRole: string;
+      caseName: string; via: "case_name" | "recorded_party";
+    }
+    const candidates: GateCandidate[] = [];
+    const linkedPartyIds = new Set<string>();
     for (const named of names) {
-      const hit = scorePartyMatch(
-        { name: clientName, role: "matter client" },
-        {
+      candidates.push({
+        party: {
           id: c.id, organizationId: orgId, kind: "person",
           displayName: named.name, normalizedName: normalizeName(named.name),
-          aliases: [], normalizedAliases: [], dob: null, orgIdentifier: null,
+          aliases: [], normalizedAliases: [], dob: named.dob,
+          orgIdentifier: named.orgIdentifier,
           relationship: "other", matterRefs: [], source: "conflict-case",
           dedupeKey: c.dedupeKey, synthetic: true,
           createdById: c.createdById, createdAt: c.createdAt,
         },
+        matchedName: named.name, matchedRole: named.role,
+        caseName: named.name, via: "case_name",
+      });
+      for (const party of state.parties) {
+        if (party.organizationId !== orgId || linkedPartyIds.has(party.id)) continue;
+        const link = scorePartyMatch(
+          { name: named.name, role: named.role, dob: named.dob, orgIdentifier: named.orgIdentifier },
+          party,
+        );
+        if (!link || link.score < 75) continue; // strong+ link only
+        linkedPartyIds.add(party.id);
+        candidates.push({
+          party, matchedName: party.displayName, matchedRole: named.role,
+          caseName: named.name, via: "recorded_party",
+        });
+      }
+    }
+    for (const candidate of candidates) {
+      const hit = scorePartyMatch(
+        { name: clientName, role: "matter client" }, candidate.party,
       );
       if (!hit || hit.score < 75) continue; // strong+ only
+      const aliasIndex = candidate.party.normalizedAliases.indexOf(clientNorm);
+      const matchedName = aliasIndex >= 0
+        ? candidate.party.aliases[aliasIndex] : candidate.matchedName;
+      const matchedVia = aliasIndex >= 0 && candidate.via === "recorded_party"
+        ? "recorded_party_alias" : candidate.via;
       if (actor) {
         appendAudit(state, orgId, actor, "case.matter_open_blocked", "ConflictCase",
           c.id, {
-            via: "real_matter_path", clientName, matchedName: named.name,
-            matchedRole: named.role, score: hit.score, band: hit.band,
-            status: c.status,
+            via: "real_matter_path", clientName, matchedName,
+            matchedRole: candidate.matchedRole, matchedVia,
+            matchedPartyId: candidate.via === "recorded_party" ? candidate.party.id : null,
+            caseName: candidate.caseName,
+            score: hit.score, band: hit.band, status: c.status,
           }, now);
       }
       throw new ConflictBlockError(
         c.status === "confirmed_conflict"
-          ? `Hard block: the conflict engine has a confirmed conflict matching ${clientName} (“${c.title}”, ${hit.band} match ${hit.score}% to ${named.name}). No matter can be opened.`
-          : `Hard block: the conflict engine case “${c.title}” matching ${clientName} (${hit.band} match ${hit.score}% to ${named.name}) is awaiting lawyer clearance. Clear it in Conflicts before opening a matter.`,
+          ? `Hard block: the conflict engine has a confirmed conflict matching ${clientName} (“${c.title}”, ${hit.band} match ${hit.score}% to ${matchedName}). No matter can be opened.`
+          : `Hard block: the conflict engine case “${c.title}” matching ${clientName} (${hit.band} match ${hit.score}% to ${matchedName}) is awaiting lawyer clearance. Clear it in Conflicts before opening a matter.`,
       );
     }
   }
