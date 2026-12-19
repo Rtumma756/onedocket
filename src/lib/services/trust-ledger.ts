@@ -29,6 +29,7 @@
 // Honesty / G1: wording below is verbatim from the spec header.
 import type { Prisma } from "@prisma/client";
 import { writeAuditEvent } from "../audit";
+import { emitOutboxEvent } from "./api-platform";
 import {
   matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere,
   type Actor, type Db,
@@ -64,8 +65,8 @@ export const ENABLED_RECEIPT_METHODS: TrustMethod[] = ["cheque", "eft", "cash"];
 export const ENABLED_DISBURSEMENT_METHODS: TrustMethod[] = ["cheque"];
 export const DISABLED_RECEIPT_METHOD_LABELS: Record<string, string> = {
   bank_draft: "Bank draft — disabled until Slice 3+",
-  wire: "Wire — disabled until Slice 3 (Form 9A electronic transfers)",
-  e_transfer: "E-transfer — disabled until Slice 3 (Form 9A electronic transfers)",
+  wire: "Wire — disabled until Slice 3 Form 9A page (Beta) — use Electronic transfers",
+  e_transfer: "E-transfer — disabled until Slice 3 Form 9A page (Beta) — use Electronic transfers",
   card: "Card — disabled until the card-payment workflow is built",
   teranet: "Teranet — disabled until Form 9B is designed (Slice 3+)",
   internal_transfer: "Internal transfer — use the transfer flow below, not a receipt",
@@ -74,8 +75,8 @@ export const DISABLED_RECEIPT_METHOD_LABELS: Record<string, string> = {
 export const DISABLED_DISBURSEMENT_METHOD_LABELS: Record<string, string> = {
   bank_draft: "Bank draft — disabled until Slice 3+",
   cash: "Cash disbursement — blocked except a fees-exception cash refund (Slice 2)",
-  wire: "Wire — disabled until Slice 3 (Form 9A electronic transfers)",
-  e_transfer: "E-transfer — disabled until Slice 3 (Form 9A electronic transfers)",
+  wire: "Wire — disabled until Slice 3 Form 9A page; use the Form 9A electronic transfers page (Slice 3, Beta)",
+  e_transfer: "E-transfer — disabled until Slice 3 Form 9A page; use the Form 9A electronic transfers page (Slice 3, Beta)",
   card: "Card — disabled until the card-payment workflow is built",
   teranet: "Teranet — disabled until Form 9B is designed (Slice 3+)",
   internal_transfer: "Internal transfer — use the transfer flow below, not a withdrawal",
@@ -1112,6 +1113,15 @@ export async function postTrustReceipt(db: Db, actor: Actor, input: PostTrustRec
           ...(input.method === "cash" ? { cashExceptionCode: input.cash?.exceptionCode ?? null } : {}),
         },
       });
+      return entry;
+    }).then(async (entry) => {
+      // Slice 3 trust event (ids/amounts only, never client identity).
+      // Best-effort: webhook fan-out never blocks a ledger posting.
+      await emitOutboxEvent(db, {
+        organizationId: actor.organizationId, type: "trust.receipt.posted",
+        entityType: "TrustLedgerEntry", entityId: entry.id,
+        data: { entryId: entry.id, accountId: entry.financialAccountId, amountCents: entry.amountCents.toString(), method: entry.method },
+      }).catch(() => undefined);
       return entry;
     });
   } catch (e) {

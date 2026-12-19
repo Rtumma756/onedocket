@@ -377,6 +377,7 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
           ["#interest", "Interest"], ["#reverse", "Reverse entry"], ["#quarantine", "Legacy quarantine"], ["#admin", "Licence & fiscal"]].map(([href, label]) => (
           <a key={href} href={href} className="rounded-full border border-[#d9dee6] bg-white px-3 py-1.5 font-medium">{label}</a>
         ))}
+        <Link href="/app/trust/electronic-transfers" className="rounded-full border border-[#1d4ed8] bg-white px-3 py-1.5 font-semibold text-[#1d4ed8]">Electronic transfers — Form 9A (Beta)</Link>
       </nav>
       {pendingCard}
       {undeposited.length > 0 && (
@@ -675,7 +676,7 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
             <h2>Request a trust withdrawal</h2>
             <p className="mb-3 text-[13px] text-[#5b6577]">
               Cheque disbursements, plus cash only to refund fees-exception cash. Electronic transfers
-              arrive with Form 9A in Slice 3. The amount is reserved immediately; a second licensee
+              run through the Form 9A page (Slice 3, Beta — signed requisition, dual/single licensee control). The amount is reserved immediately; a second licensee
               approves. Overdrawing the client, matter, or account balance is blocked. Fees,
               disbursement reimbursement and inadvertent correction paid to the firm create a linked
               general-account receipt.
@@ -1002,8 +1003,8 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
                         <option value="cash">Cash</option>
                         <option value="other">Other</option>
                         <option value="card" disabled>Card — disabled until the card-payment workflow is built</option>
-                        <option value="wire" disabled>Wire — disabled until Slice 3</option>
-                        <option value="e_transfer" disabled>E-transfer — disabled until Slice 3</option>
+                        <option value="wire" disabled>Wire — disabled here; use Form 9A page (Slice 3 Beta)</option>
+                        <option value="e_transfer" disabled>E-transfer — disabled here; use Form 9A page (Slice 3 Beta)</option>
                       </select>
                       <FormFieldError name="method" />
                     </Field>
@@ -1290,8 +1291,8 @@ async function TrustPageContent({ searchParams }: { searchParams: Promise<{ clie
                     <Field label="Method" htmlFor="lf-method">
                       <select name="method" id="lf-method" className={inputCls}>
                         <option value="cheque">Cheque</option>
-                        <option value="wire" disabled>Wire — disabled until Slice 3 (Form 9A)</option>
-                        <option value="e_transfer" disabled>E-transfer — disabled until Slice 3 (Form 9A)</option>
+                        <option value="wire" disabled>Wire — disabled here; use Form 9A electronic transfers page (Slice 3 Beta)</option>
+                        <option value="e_transfer" disabled>E-transfer — disabled here; use Form 9A electronic transfers page (Slice 3 Beta)</option>
                       </select>
                     </Field>
                     <Field label="Cheque number (if known)" htmlFor="lf-doc">

@@ -1,0 +1,499 @@
+// SecurCase By-Law 9 Slice 3 service — Form 9A electronic transfers,
+// confirmation review/escalation, SigningAuthority, typed source docs,
+// read-only trust API data + trust events (#8,#16-#20).
+//
+// DB approach (Preview only, 2026-12-18): additive Prisma models +
+// migration file exist but are NOT applied to the shared/production
+// database (separate approval required). slice3Available() probes
+// for the tables exactly like Slice 1/2 expand-contract. Before the
+// migration applies, records live in a labelled in-memory synthetic
+// store scoped per firm; overdraw checks still read real derived
+// balances (read-only) minus synthetic active reservations, and
+// NOTHING posts to the real trust ledger, creates real reservations,
+// or fans out real webhooks. After the migration is approved and
+// applied, the same core state machine persists to Postgres, posts
+// the disbursement entry + TrustReservation, and emits HMAC-signed
+// outbox events (existing api-platform infra, idempotent fan-out).
+import { writeAuditEvent } from "../audit";
+import {
+  matterAccessFor, requireOrgPermission, ValidationError, type Actor, type Db,
+} from "../access";
+import { emitOutboxEvent } from "./api-platform";
+import {
+  accountBalances, clientBalanceCents, isLicensee, ledgerAvailable, lockScopes,
+  matterBalanceCents, requireFirmTrustRead, resolveTrustAccount, assertClientSpecific,
+  sumActiveReservations,
+} from "./trust-ledger";
+import {
+  addSourceDocument as coreAddDoc, authorizeRequisition as coreAuthorize,
+  buildTrustEventPayload, createRequisition as coreCreate, emptySlice3State,
+  enterRequisition as coreEnter, escalateOverdueReviews, executeRequisition as coreExecute,
+  getRequisition, grantSigningAuthority as coreGrant, markExecutionFailed as coreFail,
+  recordConfirmation as coreConfirmation, recordEvent, rejectRequisition as coreReject,
+  reviewConfirmation as coreReview, revokeSigningAuthority as coreRevoke,
+  signRequisition as coreSign, Slice3BlockError,
+  type Availability, type Slice3Actor, type Slice3State,
+} from "./trust-slice3-core";
+
+export * from "./trust-slice3-core";
+
+// ---------- availability probe (expand-contract, like Slice 1/2) ----------
+export async function slice3Available(db: Db): Promise<boolean> {
+  try {
+    const rows = await db.$queryRaw<{ ok: boolean }[]>`
+      SELECT to_regclass('public.electronic_transfer_requisitions') IS NOT NULL AS ok`;
+    return rows[0]?.ok === true;
+  } catch {
+    return false;
+  }
+}
+export const SLICE3_MIGRATION_PENDING_LABEL =
+  "By-Law 9 Slice 3 migration is not applied to this database yet — Form 9A records run in a labelled " +
+  "Preview-synthetic store until the migration is separately approved and applied.";
+
+// ---------- store ----------
+type Delegate = {
+  findMany: (args: unknown) => Promise<Record<string, unknown>[]>;
+  upsert: (args: unknown) => Promise<unknown>;
+  deleteMany: (args: unknown) => Promise<unknown>;
+};
+function delegate(db: Db, name: string): Delegate {
+  return (db as unknown as Record<string, Delegate>)[name];
+}
+
+const memoryStores = new Map<string, Slice3State>();
+/** Test hook: reset the Preview-synthetic store for one firm. */
+export function resetSlice3MemoryStore(organizationId?: string): void {
+  if (organizationId) memoryStores.delete(organizationId);
+  else memoryStores.clear();
+}
+
+const iso = (v: unknown): string | null =>
+  v == null ? null : v instanceof Date ? v.toISOString() : String(v);
+const dateOrNull = (v: string | null) => (v ? new Date(v) : null);
+
+async function loadPrismaState(db: Db, orgId: string): Promise<Slice3State> {
+  const where = { where: { organizationId: orgId } };
+  const [reqs, confs, auths, docs, tasks, alerts, events] = await Promise.all([
+    delegate(db, "electronicTransferRequisition").findMany(where),
+    delegate(db, "bankConfirmation").findMany(where),
+    delegate(db, "signingAuthority").findMany(where),
+    delegate(db, "trustSourceDocument").findMany(where),
+    delegate(db, "trustReviewTask").findMany(where),
+    delegate(db, "trustSlice3Alert").findMany(where),
+    delegate(db, "trustEventLog").findMany(where),
+  ]);
+  const mapDates = (row: Record<string, unknown>, fields: string[]) => {
+    const out: Record<string, unknown> = { ...row };
+    for (const f of fields) out[f] = iso(row[f]);
+    if (typeof out.amountCents === "bigint") out.amountCents = out.amountCents.toString();
+    return out;
+  };
+  const state = emptySlice3State();
+  state.requisitions = reqs.map((r) => mapDates(r, [
+    "requisitionedAt", "signedAt", "enteredAt", "authorizedAt", "executedAt",
+    "reviewDueAt", "failedAt", "valueDate", "createdAt", "updatedAt",
+  ])) as unknown as Slice3State["requisitions"];
+  state.confirmations = confs.map((r) => mapDates(r, [
+    "bankExecutedAt", "receivedAt", "reviewedAt", "createdAt",
+  ])) as unknown as Slice3State["confirmations"];
+  state.authorities = auths.map((r) => {
+    const out = mapDates(r, ["effectiveFrom", "effectiveTo", "revokedAt", "createdAt"]);
+    for (const f of ["perTransactionCapCents", "aggregateCapCents", "bondedAmountCents"]) {
+      if (typeof out[f] === "bigint") out[f] = (out[f] as bigint).toString();
+    }
+    return out;
+  }) as unknown as Slice3State["authorities"];
+  state.sourceDocuments = docs.map((r) => mapDates(r, ["createdAt"])) as unknown as Slice3State["sourceDocuments"];
+  state.reviewTasks = tasks.map((r) => mapDates(r, ["dueAt", "createdAt"])) as unknown as Slice3State["reviewTasks"];
+  state.alerts = alerts.map((r) => mapDates(r, ["createdAt"])) as unknown as Slice3State["alerts"];
+  state.events = events.map((r) => mapDates(r, ["createdAt"])) as unknown as Slice3State["events"];
+  state.sequence = state.requisitions.length;
+  return state;
+}
+
+async function savePrismaState(db: Db, state: Slice3State): Promise<void> {
+  const upsertAll = async (name: string, rows: Record<string, unknown>[]) => {
+    for (const row of rows) {
+      await delegate(db, name).upsert({
+        where: { id: row.id }, create: row, update: row,
+      });
+    }
+  };
+  await upsertAll("electronicTransferRequisition", state.requisitions.map((r) => ({
+    ...r, amountCents: BigInt(r.amountCents),
+    requisitionedAt: new Date(r.requisitionedAt), signedAt: dateOrNull(r.signedAt),
+    enteredAt: dateOrNull(r.enteredAt), authorizedAt: dateOrNull(r.authorizedAt),
+    executedAt: dateOrNull(r.executedAt), reviewDueAt: dateOrNull(r.reviewDueAt),
+    failedAt: dateOrNull(r.failedAt), valueDate: dateOrNull(r.valueDate),
+    createdAt: new Date(r.createdAt), updatedAt: new Date(r.updatedAt),
+  })) as unknown as Record<string, unknown>[]);
+  await upsertAll("bankConfirmation", state.confirmations.map((c) => ({
+    ...c, amountCents: BigInt(c.amountCents), bankExecutedAt: new Date(c.bankExecutedAt),
+    receivedAt: new Date(c.receivedAt), reviewedAt: dateOrNull(c.reviewedAt),
+    createdAt: new Date(c.createdAt),
+  })) as unknown as Record<string, unknown>[]);
+  await upsertAll("signingAuthority", state.authorities.map((a) => ({
+    ...a, perTransactionCapCents: BigInt(a.perTransactionCapCents),
+    aggregateCapCents: BigInt(a.aggregateCapCents), bondedAmountCents: BigInt(a.bondedAmountCents),
+    effectiveFrom: new Date(a.effectiveFrom), effectiveTo: new Date(a.effectiveTo),
+    revokedAt: dateOrNull(a.revokedAt), createdAt: new Date(a.createdAt),
+  })) as unknown as Record<string, unknown>[]);
+  await upsertAll("trustSourceDocument", state.sourceDocuments.map((d) => ({
+    ...d, createdAt: new Date(d.createdAt),
+  })) as unknown as Record<string, unknown>[]);
+  await upsertAll("trustReviewTask", state.reviewTasks.map((t) => ({
+    ...t, dueAt: new Date(t.dueAt), createdAt: new Date(t.createdAt),
+  })) as unknown as Record<string, unknown>[]);
+  await upsertAll("trustSlice3Alert", state.alerts.map((a) => ({
+    ...a, createdAt: new Date(a.createdAt),
+  })) as unknown as Record<string, unknown>[]);
+  await upsertAll("trustEventLog", state.events.map((e) => ({
+    ...e, createdAt: new Date(e.createdAt),
+  })) as unknown as Record<string, unknown>[]);
+}
+
+export interface Slice3Context { state: Slice3State; persisted: boolean }
+export async function loadSlice3(db: Db, orgId: string): Promise<Slice3Context> {
+  if (await slice3Available(db)) {
+    return { state: await loadPrismaState(db, orgId), persisted: true };
+  }
+  let state = memoryStores.get(orgId);
+  if (!state) { state = emptySlice3State(); memoryStores.set(orgId, state); }
+  return { state, persisted: false };
+}
+async function saveSlice3(db: Db, ctx: Slice3Context): Promise<void> {
+  if (ctx.persisted) await savePrismaState(db, ctx.state);
+}
+
+async function slice3Actor(db: Db, actor: Actor): Promise<Slice3Actor> {
+  return { userId: actor.userId, roles: actor.roles, isLicensee: await isLicensee(db, actor.userId) };
+}
+
+function toValidation(e: unknown): never {
+  if (e instanceof Slice3BlockError) throw new ValidationError(e.message);
+  throw e;
+}
+
+async function audit(db: Db, actor: Actor, action: string, entityId: string | null, after: Record<string, unknown>) {
+  await writeAuditEvent(db, {
+    organizationId: actor.organizationId, actorId: actor.userId, action,
+    entityType: "ElectronicTransferRequisition", entityId,
+    after: after as never,
+  }).catch(() => undefined);
+}
+
+/** Owner/authorizer in-app alerts become real Notifications (in-app
+ *  only; email labelled disabled — no provider). Best-effort. */
+async function notifyAlerts(db: Db, actor: Actor, ctx: Slice3Context, beforeCount: number) {
+  const fresh = ctx.state.alerts.slice(beforeCount);
+  for (const alert of fresh) {
+    const recipients = new Set<string>();
+    if (alert.forUserId) recipients.add(alert.forUserId);
+    if (alert.forRole === "owner") {
+      const owners = await db.user.findMany({
+        where: {
+          organizationId: actor.organizationId, status: "active",
+          userRoles: { some: { role: { name: "Firm Owner" } } },
+        },
+        select: { id: true },
+      }).catch(() => []);
+      for (const o of owners) recipients.add(o.id);
+    }
+    for (const userId of recipients) {
+      await db.notification.create({
+        data: {
+          userId, type: alert.kind, priority: "High",
+          title: alert.message.slice(0, 240), actionRef: "/app/trust/electronic-transfers",
+        },
+      }).catch(() => undefined);
+    }
+  }
+}
+
+/** Emit new trust events through the existing HMAC outbox — only in
+ *  persisted mode. Preview-synthetic events stay log-only and are
+ *  labelled as such (never fan out synthetic ids to real webhooks). */
+async function flushEvents(db: Db, actor: Actor, ctx: Slice3Context, beforeCount: number) {
+  if (!ctx.persisted) return;
+  for (const event of ctx.state.events.slice(beforeCount)) {
+    await emitOutboxEvent(db, {
+      organizationId: actor.organizationId, type: event.type,
+      entityType: "ElectronicTransferRequisition", entityId: event.entityId,
+      data: buildTrustEventPayload(event.payload),
+    }).then(() => { event.delivery = "outbox"; }).catch(() => undefined);
+  }
+}
+
+async function run<T>(
+  db: Db, actor: Actor, action: string,
+  fn: (ctx: Slice3Context, me: Slice3Actor) => Promise<T> | T,
+): Promise<T> {
+  const ctx = await loadSlice3(db, actor.organizationId);
+  const me = await slice3Actor(db, actor);
+  const alertsBefore = ctx.state.alerts.length;
+  const eventsBefore = ctx.state.events.length;
+  try {
+    const result = await fn(ctx, me);
+    await flushEvents(db, actor, ctx, eventsBefore);
+    await saveSlice3(db, ctx);
+    await notifyAlerts(db, actor, ctx, alertsBefore);
+    const entityId = (result as { id?: string })?.id ?? null;
+    await audit(db, actor, action, entityId, { persisted: ctx.persisted });
+    return result;
+  } catch (e) {
+    if (e instanceof Slice3BlockError) {
+      await audit(db, actor, "trust.blocked", null, { attempted: action, code: e.code, reason: e.message });
+    }
+    toValidation(e);
+  }
+}
+
+// ---------- read model ----------
+export async function getSlice3Overview(db: Db, actor: Actor) {
+  requireFirmTrustRead(actor);
+  const ctx = await loadSlice3(db, actor.organizationId);
+  const alertsBefore = ctx.state.alerts.length;
+  const eventsBefore = ctx.state.events.length;
+  escalateOverdueReviews(ctx.state, actor.organizationId);
+  await flushEvents(db, actor, ctx, eventsBefore);
+  await saveSlice3(db, ctx);
+  await notifyAlerts(db, actor, ctx, alertsBefore);
+  return {
+    persisted: ctx.persisted,
+    requisitions: [...ctx.state.requisitions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    confirmations: ctx.state.confirmations,
+    authorities: ctx.state.authorities,
+    sourceDocuments: ctx.state.sourceDocuments,
+    reviewTasks: ctx.state.reviewTasks.filter((t) => t.status === "open"),
+    alerts: [...ctx.state.alerts].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30),
+    events: [...ctx.state.events].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30),
+  };
+}
+
+// ---------- mutations ----------
+export async function createForm9a(db: Db, actor: Actor, input: Parameters<typeof coreCreate>[3]) {
+  requireOrgPermission(actor, "trust", "write");
+  const access = await matterAccessFor(db, actor, input.matterId);
+  if (access.matter.clientId !== input.clientId) {
+    throw new ValidationError("That matter belongs to a different client — the requisition client must match the matter.");
+  }
+  if (await ledgerAvailable(db)) {
+    const account = await resolveTrustAccount(db, actor, input.debitAccountId);
+    assertClientSpecific(account, input.clientId);
+  }
+  const result = await run(db, actor, "trust.form9a.created", (ctx, me) =>
+    coreCreate(ctx.state, actor.organizationId, me, input));
+  return result.requisition;
+}
+
+export async function signForm9a(db: Db, actor: Actor, id: string, signature: string) {
+  requireOrgPermission(actor, "trust", "write");
+  return run(db, actor, "trust.form9a.signed", (ctx, me) =>
+    coreSign(ctx.state, actor.organizationId, me, id, signature));
+}
+
+export async function addForm9aSourceDoc(
+  db: Db, actor: Actor, input: { requisitionId: string; docType: string; reference: string },
+) {
+  requireOrgPermission(actor, "trust", "write");
+  return run(db, actor, "trust.form9a.source_doc", (ctx, me) =>
+    coreAddDoc(ctx.state, actor.organizationId, me, input));
+}
+
+export async function enterForm9a(db: Db, actor: Actor, id: string, entryReference: string) {
+  requireOrgPermission(actor, "trust", "write");
+  return run(db, actor, "trust.form9a.entered", (ctx, me) =>
+    coreEnter(ctx.state, actor.organizationId, me, id, { entryReference }));
+}
+
+/** Availability per scope: real derived balances (read-only) minus
+ *  real active reservations minus Preview-synthetic active Form 9A
+ *  reservations, so two synthetic authorizations cannot overdraw. */
+export async function form9aAvailability(
+  db: Db, actor: Actor, state: Slice3State,
+  r: { debitAccountId: string; clientId: string; matterId: string; id: string },
+): Promise<Availability> {
+  const synthetic = (filter: (x: Slice3State["requisitions"][number]) => boolean) =>
+    state.requisitions
+      .filter((x) => x.id !== r.id && x.reservationStatus === "active" && filter(x))
+      .reduce((s, x) => s + BigInt(x.amountCents), 0n);
+  if (!(await ledgerAvailable(db))) {
+    // No ledger on this DB: synthetic-only balances are zero, so any
+    // authorization hard-blocks on overdraw rather than inventing funds.
+    const zero = { client: 0n, matter: 0n, account: 0n, clientAccount: 0n, matterAccount: 0n };
+    return zero;
+  }
+  const [client, matter, account, clientAcctReserved, matterAcctReserved] = await Promise.all([
+    clientBalanceCents(db, actor.organizationId, r.clientId),
+    matterBalanceCents(db, actor.organizationId, r.matterId),
+    accountBalances(db, actor.organizationId, r.debitAccountId),
+    sumActiveReservations(db, actor.organizationId, { clientId: r.clientId, financialAccountId: r.debitAccountId }),
+    sumActiveReservations(db, actor.organizationId, { matterId: r.matterId, financialAccountId: r.debitAccountId }),
+  ]);
+  // client x account / matter x account derived balances
+  const entries = await db.trustLedgerEntry.findMany({
+    where: { organizationId: actor.organizationId, financialAccountId: r.debitAccountId },
+    select: { clientId: true, matterId: true, direction: true, amountCents: true },
+  });
+  const signed = (rows: typeof entries) =>
+    rows.reduce((s, e) => s + (e.direction === "receipt" ? e.amountCents : -e.amountCents), 0n);
+  const clientAccountBalance = signed(entries.filter((e) => e.clientId === r.clientId));
+  const matterAccountBalance = signed(entries.filter((e) => e.matterId === r.matterId));
+  return {
+    client: client.availableCents - synthetic((x) => x.clientId === r.clientId),
+    matter: matter.availableCents - synthetic((x) => x.matterId === r.matterId),
+    account: account.availableCents - synthetic((x) => x.debitAccountId === r.debitAccountId),
+    clientAccount: clientAccountBalance - clientAcctReserved -
+      synthetic((x) => x.clientId === r.clientId && x.debitAccountId === r.debitAccountId),
+    matterAccount: matterAccountBalance - matterAcctReserved -
+      synthetic((x) => x.matterId === r.matterId && x.debitAccountId === r.debitAccountId),
+  };
+}
+
+export async function authorizeForm9a(db: Db, actor: Actor, id: string, signature: string) {
+  requireOrgPermission(actor, "trust", "approve");
+  return run(db, actor, "trust.form9a.authorized", async (ctx, me) => {
+    const r = getRequisition(ctx.state, actor.organizationId, id);
+    const availability = await form9aAvailability(db, actor, ctx.state, r);
+    const authorized = coreAuthorize(ctx.state, actor.organizationId, me, id, { signature, availability });
+    if (ctx.persisted) {
+      // Real TrustReservation so Slice 1 availability sees the hold.
+      const reservation = await db.trustReservation.create({
+        data: {
+          organizationId: actor.organizationId, financialAccountId: r.debitAccountId,
+          clientId: r.clientId, matterId: r.matterId, amountCents: BigInt(r.amountCents),
+          sourceType: "form9a_requisition", status: "active",
+          expiresAt: new Date(Date.now() + 5 * 24 * 3600 * 1000),
+        },
+      });
+      authorized.reservationId = reservation.id;
+    }
+    return authorized;
+  });
+}
+
+export async function rejectForm9a(db: Db, actor: Actor, id: string, reason: string) {
+  requireOrgPermission(actor, "trust", "approve");
+  return run(db, actor, "trust.form9a.rejected", async (ctx, me) => {
+    const r = coreReject(ctx.state, actor.organizationId, me, id, reason);
+    if (ctx.persisted && r.reservationId) {
+      await db.trustReservation.updateMany({
+        where: { id: r.reservationId, status: "active" },
+        data: { status: "released", releasedReason: reason },
+      }).catch(() => undefined);
+    }
+    return r;
+  });
+}
+
+export async function executeForm9a(
+  db: Db, actor: Actor, id: string,
+  input: { bankReference: string; valueDate?: Date; backdateReason?: string; backdateApprovedById?: string },
+) {
+  requireOrgPermission(actor, "trust", "write");
+  return run(db, actor, "trust.form9a.executed", async (ctx, me) => {
+    const approverIsLicensee = input.backdateApprovedById
+      ? await isLicensee(db, input.backdateApprovedById) : false;
+    const r = coreExecute(ctx.state, actor.organizationId, me, id, {
+      bankReference: input.bankReference, valueDate: input.valueDate,
+      backdateReason: input.backdateReason, backdateApprovedById: input.backdateApprovedById,
+      backdateApproverIsLicensee: approverIsLicensee,
+    });
+    if (ctx.persisted) {
+      // Post the disbursement to the real ledger, linked to the 9A;
+      // consume the reservation. (Preview-synthetic mode never does
+      // this — real balances stay untouched, labelled in the UI.)
+      await lockScopes(db, actor.organizationId, {
+        accountId: r.debitAccountId, clientId: r.clientId, matterId: r.matterId,
+      }).catch(() => undefined);
+      const entry = await db.trustLedgerEntry.create({
+        data: {
+          organizationId: actor.organizationId, financialAccountId: r.debitAccountId,
+          clientId: r.clientId, matterId: r.matterId,
+          direction: "disbursement", entryKind: "disbursement",
+          amountCents: BigInt(r.amountCents), method: r.method,
+          documentNumber: r.bankReference, counterpartyName: r.creditAccountHolder,
+          counterpartyType: "third_party", purposeCode: r.purposeCode,
+          purposeDetail: `Form 9A ${r.number}${r.purposeDetail ? ` — ${r.purposeDetail}` : ""}`,
+          valueDate: r.valueDate ? new Date(r.valueDate) : new Date(),
+          idempotencyKey: `form9a:${r.id}`,
+          postedById: actor.userId, authorizedById: r.authorizedById,
+        },
+      });
+      r.ledgerEntryId = entry.id;
+      if (r.reservationId) {
+        await db.trustReservation.updateMany({
+          where: { id: r.reservationId, status: "active" }, data: { status: "consumed" },
+        }).catch(() => undefined);
+      }
+    }
+    recordEvent(ctx.state, actor.organizationId, "trust.disbursement.posted", r.id,
+      `disbursement:${r.id}`,
+      { requisitionId: r.id, ledgerEntryId: r.ledgerEntryId, amountCents: r.amountCents, method: r.method });
+    return r;
+  });
+}
+
+export async function failForm9aExecution(db: Db, actor: Actor, id: string, evidence: string) {
+  requireOrgPermission(actor, "trust", "write");
+  return run(db, actor, "trust.form9a.execution_failed", async (ctx, me) => {
+    const r = coreFail(ctx.state, actor.organizationId, me, id, evidence);
+    if (ctx.persisted && r.reservationId) {
+      await db.trustReservation.updateMany({
+        where: { id: r.reservationId, status: "active" },
+        data: { status: "released", releasedReason: "Bank execution failed", failureEvidence: evidence },
+      }).catch(() => undefined);
+    }
+    return r;
+  });
+}
+
+export async function recordForm9aConfirmation(
+  db: Db, actor: Actor, id: string,
+  input: Parameters<typeof coreConfirmation>[4],
+) {
+  requireOrgPermission(actor, "trust", "write");
+  return run(db, actor, "trust.form9a.confirmation", (ctx, me) =>
+    coreConfirmation(ctx.state, actor.organizationId, me, id, input));
+}
+
+export async function reviewForm9a(db: Db, actor: Actor, id: string, input: Parameters<typeof coreReview>[4]) {
+  requireOrgPermission(actor, "trust", "approve");
+  return run(db, actor, "trust.form9a.reviewed", (ctx, me) =>
+    coreReview(ctx.state, actor.organizationId, me, id, input));
+}
+
+export async function grantAuthority(db: Db, actor: Actor, input: Parameters<typeof coreGrant>[3]) {
+  const target = await db.user.findFirst({
+    where: { id: input.userId, organizationId: actor.organizationId }, select: { id: true },
+  });
+  if (!target) throw new ValidationError("That user is not in your firm.");
+  return run(db, actor, "trust.signing_authority.granted", (ctx, me) =>
+    coreGrant(ctx.state, actor.organizationId, me, input));
+}
+
+export async function revokeAuthority(db: Db, actor: Actor, authorityId: string, reason: string) {
+  return run(db, actor, "trust.signing_authority.revoked", (ctx, me) =>
+    coreRevoke(ctx.state, actor.organizationId, me, authorityId, reason));
+}
+
+// ---------- read-only API data (trust.read; no write path) ----------
+export async function listForm9aForApi(db: Db, actor: Actor) {
+  requireFirmTrustRead(actor);
+  const ctx = await loadSlice3(db, actor.organizationId);
+  return {
+    persisted: ctx.persisted,
+    requisitions: ctx.state.requisitions.map((r) => ({
+      id: r.id, number: r.number, status: r.status, mode: r.mode, method: r.method,
+      amountCents: r.amountCents, debitAccountId: r.debitAccountId,
+      clientId: r.clientId, matterId: r.matterId, purposeCode: r.purposeCode,
+      signedAt: r.signedAt, enteredAt: r.enteredAt, authorizedAt: r.authorizedAt,
+      executedAt: r.executedAt, reviewDueAt: r.reviewDueAt, ledgerEntryId: r.ledgerEntryId,
+    })),
+    events: ctx.state.events.map((e) => ({
+      id: e.id, type: e.type, entityId: e.entityId, payload: e.payload,
+      delivery: e.delivery, createdAt: e.createdAt,
+    })),
+  };
+}

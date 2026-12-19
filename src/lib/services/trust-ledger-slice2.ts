@@ -3,6 +3,7 @@
 // trust-ledger.ts re-exports everything here so imports stay stable.
 import type { Prisma } from "@prisma/client";
 import { writeAuditEvent } from "../audit";
+import { emitOutboxEvent } from "./api-platform";
 import {
   matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere,
   type Actor, type Db,
@@ -283,6 +284,13 @@ export async function approveTrustTransfer(db: Db, actor: Actor, transferId: str
           requestedBy: transfer.requestedById, approvedBy: actor.userId,
         },
       });
+      return updated;
+    }).then(async (updated) => {
+      await emitOutboxEvent(db, {
+        organizationId: actor.organizationId, type: "trust.transfer.posted",
+        entityType: "TrustTransfer", entityId: updated.id,
+        data: { transferId: updated.id, amountCents: updated.amountCents.toString() },
+      }).catch(() => undefined);
       return updated;
     });
   } catch (e) {

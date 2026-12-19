@@ -2040,3 +2040,177 @@ model TrustAccountLevelRequest {
   @@index([organizationId, status])
   @@map("trust_account_level_requests")
 }
+
+// ---------- By-Law 9 Slice 3 (2026-12-18, Preview only) ----------
+// Form 9A electronic transfers + confirmation review + SigningAuthority
+// + typed source documents + trust event log (#8,#16-#20). Additive NEW
+// TABLES ONLY; migration NOT applied to shared/production DB without
+// separate approval. Code feature-detects electronic_transfer_requisitions
+// (slice3Available); before the migration, Preview uses a labelled
+// in-memory synthetic store and nothing posts to the real ledger.
+// Scalar ids only (no relation fields added to existing models) so
+// declaring these models cannot break queries on an unmigrated DB.
+// Beta: Ana high-level validation only, G1 round pending; system
+// never moves money; typed signature != qualified e-signature.
+
+model ElectronicTransferRequisition {
+  id                      String    @id
+  organizationId          String    @db.Uuid
+  number                  String
+  status                  String // draft|signed|entered|authorized|executed|confirmation_received|reviewed|rejected
+  mode                    String // single_licensee | dual
+  method                  String // wire | e_transfer (card/9B/9C/9D unavailable)
+  amountCents             BigInt
+  debitAccountId          String    @db.Uuid
+  creditInstitution       String
+  creditAccountMasked     String // last 4 only, never full number
+  creditAccountHolder     String
+  clientId                String    @db.Uuid
+  matterId                String    @db.Uuid
+  purposeCode             String
+  purposeDetail           String?
+  requisitionedById       String    @db.Uuid
+  requisitionedAt         DateTime
+  signatureAttestation    String?
+  signedAt                DateTime?
+  enteredById             String?   @db.Uuid
+  enteredAt               DateTime?
+  entryReference          String?
+  authorizedById          String?   @db.Uuid
+  authorizedAt            DateTime?
+  authorizerSignature     String?
+  executedAt              DateTime?
+  executedById            String?   @db.Uuid
+  bankReference           String?
+  reviewDueAt             DateTime?
+  ledgerEntryId           String?   @db.Uuid
+  reservationId           String?
+  reservationStatus       String    @default("none") // none|active|consumed|released
+  failureEvidence         String?
+  failedAt                DateTime?
+  rejectedReason          String?
+  valueDate               DateTime?
+  backdateReason          String?
+  backdateApprovedById    String?   @db.Uuid
+  idempotencyKey          String?
+  retentionClass          String    @default("TRUST_10Y")
+  history                 Json      @default("[]")
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  @@unique([organizationId, idempotencyKey])
+  @@unique([organizationId, number])
+  @@index([organizationId, status])
+  @@map("electronic_transfer_requisitions")
+}
+
+model BankConfirmation {
+  id                        String    @id
+  organizationId            String    @db.Uuid
+  requisitionId             String
+  documentReference         String
+  debitAccountMasked        String
+  destinationInstitution    String
+  destinationAccountMasked  String
+  amountCents               BigInt
+  bankExecutedAt            DateTime
+  receivedAt                DateTime
+  uploadedById              String    @db.Uuid
+  amountMatchesRequisition  Boolean
+  comparedToRequisition     Boolean   @default(false)
+  annotated                 Boolean   @default(false)
+  annotationClient          String?
+  annotationSubject         String?
+  annotationFileNumber      String?
+  reviewedById              String?   @db.Uuid
+  reviewedAt                DateTime?
+  reviewerSignature         String?
+  retentionClass            String    @default("TRUST_10Y")
+  createdAt                 DateTime  @default(now())
+
+  @@index([organizationId, requisitionId])
+  @@map("bank_confirmations")
+}
+
+model SigningAuthority {
+  id                         String    @id
+  organizationId             String    @db.Uuid
+  userId                     String    @db.Uuid
+  scope                      String    @default("enter_only") // authorize hard-disabled until G1
+  perTransactionCapCents     BigInt
+  aggregateCapCents          BigInt
+  aggregatePeriod            String    @default("calendar_month") // firm policy
+  bondingInsurer             String
+  bondingPolicyRef           String
+  bondedAmountCents          BigInt
+  authorityDocumentReference String
+  effectiveFrom              DateTime
+  effectiveTo                DateTime // <= 12 months (firm policy)
+  grantedById                String    @db.Uuid
+  revokedAt                  DateTime?
+  revokedById                String?   @db.Uuid
+  revokeReason               String?
+  uses                       Json      @default("[]")
+  createdAt                  DateTime  @default(now())
+
+  @@index([organizationId, userId])
+  @@map("signing_authorities")
+}
+
+model TrustSourceDocument {
+  id              String   @id
+  organizationId  String   @db.Uuid
+  requisitionId   String?
+  docType         String // bank_statement|imaged_cheque|deposit_slip|form_9a|bank_confirmation|form_9b|form_9c|form_9d|cash_receipt_duplicate|authorization|other
+  reference       String
+  uploadedById    String   @db.Uuid
+  retentionClass  String   @default("TRUST_10Y")
+  createdAt       DateTime @default(now())
+
+  @@index([organizationId, requisitionId])
+  @@map("trust_source_documents")
+}
+
+model TrustReviewTask {
+  id              String   @id
+  organizationId  String   @db.Uuid
+  requisitionId   String
+  assigneeUserId  String?  @db.Uuid
+  dueAt           DateTime
+  status          String   @default("open") // open | done
+  escalationLevel Int      @default(0) // 0 none, 1 authorizer (Day+1), 2 Owner (Day+2)
+  createdAt       DateTime @default(now())
+
+  @@index([organizationId, status, dueAt])
+  @@map("trust_review_tasks")
+}
+
+model TrustSlice3Alert {
+  id             String   @id
+  organizationId String   @db.Uuid
+  kind           String
+  requisitionId  String?
+  forRole        String // authorizer | owner | licensee
+  forUserId      String?  @db.Uuid
+  message        String
+  emailStatus    String   @default("disabled_no_provider")
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+  @@map("trust_slice3_alerts")
+}
+
+model TrustEventLog {
+  id             String   @id
+  organizationId String   @db.Uuid
+  type           String // trust.receipt.posted|trust.disbursement.posted|trust.transfer.posted|trust.alert.raised|trust.reconciliation.signed (Slice 4)
+  entityId       String
+  dedupeKey      String
+  payload        Json // ids/amounts only — never client identity
+  delivery       String   @default("preview_log_only") // outbox when HMAC webhook fan-out runs
+  createdAt      DateTime @default(now())
+
+  @@unique([organizationId, dedupeKey])
+  @@index([organizationId, type])
+  @@map("trust_event_log")
+}
