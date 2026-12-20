@@ -1342,45 +1342,83 @@ export function openMatterFromCase(
  *  (Acmee/Acme) — sharing only a generic token (Developments,
  *  Insurance) never anchors, so "Smith Developments" does not
  *  anchor to "Harbourview Developments". Also reports the best
- *  given-name similarity on the original (unexpanded) tokens. */
-function nameAnchor(
-  qNorm: string, cNorm: string, candidateKind: PartyKind,
-): { description: string; surnameSim: number; givenSim: number } | null {
-  const qT = nameTokens(qNorm);
-  const cT = nameTokens(cNorm);
-  if (!qT.length || !cT.length) return null;
-  const orgLike = candidateKind === "organization"
-    || [...qT, ...cT].some((t) => GENERIC_ORG_TOKENS.has(t) || t in ORG_ABBREVIATIONS);
-  if (orgLike) {
-    // Shared distinctive token, exact or near at the same 0.8
-    // threshold as person surnames (QA fix round 6: the old
-    // >= 6 length + 0.85 rule let "Harbourveiw" alone / "Harbourveiw
-    // Zebra" (0.818) and short "Acmee" / "Zebra Acmee" (0.8)
-    // bypass "Harbourview Developments" / "Acme Holdings").
-    // Tokens under 4 letters never anchor here (acronyms are
-    // scored by the acronym path); generic, known-given and
-    // particle tokens never anchor, so generic-only sharing
-    // still passes. Both directions are checked and the
-    // strongest pair wins, so the anchor does not depend on
-    // which side was the query.
-    let best: { token: string; sim: number } | null = null;
-    for (const [tokens, other] of [[qT, cT], [cT, qT]] as const) {
-      for (const token of tokens) {
-        if (token.length < 4 || GENERIC_ORG_TOKENS.has(token)
-            || KNOWN_GIVEN_NAMES.has(token) || SURNAME_PARTICLES.has(token)) continue;
-        for (const t of other) {
-          if (GENERIC_ORG_TOKENS.has(t) || SURNAME_PARTICLES.has(t)) continue;
-          const sim = tokenSimilarity(token, t);
-          if (sim >= 0.8 && (!best || sim > best.sim)) best = { token, sim };
-        }
+ *  given-name similarity on the original (unexpanded) tokens.
+ *
+ *  Round 7 (final, freeze): the org and person anchors COMBINE —
+ *  a generic organisation word no longer switches the person
+ *  anchor off. Previously orgLike returned null with no
+ *  fall-through, so "John Kim" passed against "Zelda Kym
+ *  Developments", "Mary Lee" against "Mary Leigh Developments"
+ *  and "James Smith" against "Zelda James Developments". The
+ *  person anchor now always runs on the name with generic
+ *  organisation tokens/abbreviations stripped (so the generic
+ *  token itself can never be the shared "surname":
+ *  generic-only sharing and "Smith Developments" /
+ *  "Harbourview Developments" still pass, as do person names
+ *  whose only link is a generic token with an unrelated
+ *  surname), and the stronger of the two anchors wins. The
+ *  phonetic anchor is token-present over eligible non-first
+ *  surname tokens (compound parts included), not last-token
+ *  only. Org distinctive tokens anchor from 3 letters. */
+interface AnchorHit {
+  description: string; surnameSim: number; givenSim: number;
+}
+
+/** Shared distinctive organisation token, exact or near at the
+ *  same 0.8 threshold as person surnames (QA fix round 6: the
+ *  old >= 6 length + 0.85 rule let "Harbourveiw" alone /
+ *  "Harbourveiw Zebra" (0.818) and short "Acmee" / "Zebra Acmee"
+ *  (0.8) bypass "Harbourview Developments" / "Acme Holdings").
+ *  Round 7: distinctive tokens anchor from 3 letters — the old
+ *  4-letter floor let "Kim Holdings" pass against "Kim" / "Kim
+ *  Zebra", "Lee Holdings" against "Lee" and "Kym Zebra" against
+ *  "Kim Holdings" (Kim/Kym sit at 0.8 via the Soundex boost).
+ *  Guards: generic, particle and abbreviation tokens never
+ *  anchor, so generic-only sharing still passes; a known given
+ *  name never anchors as an org token ("Amy Holdings" / "Bob
+ *  Holdings" do not anchor to "Amy Smith" / "Bob Smith" — the
+ *  given-name-only bound), with one bounded exception: "kim"
+ *  is a common surname homograph (its only dictionary entry is
+ *  as a nickname of Kimberly), and the org context ("Kim
+ *  Holdings") establishes it as the distinctive token, so it
+ *  anchors like "lee". Both directions are checked and the
+ *  strongest pair wins, so the anchor does not depend on which
+ *  side was the query. */
+function orgDistinctiveAnchor(qT: string[], cT: string[]): AnchorHit | null {
+  let best: { token: string; sim: number } | null = null;
+  for (const [tokens, other] of [[qT, cT], [cT, qT]] as const) {
+    for (const token of tokens) {
+      if (token.length < 3 || GENERIC_ORG_TOKENS.has(token)
+          || SURNAME_PARTICLES.has(token) || token in ORG_ABBREVIATIONS
+          || (KNOWN_GIVEN_NAMES.has(token) && token !== "kim")) continue;
+      for (const t of other) {
+        if (GENERIC_ORG_TOKENS.has(t) || SURNAME_PARTICLES.has(t)
+            || t in ORG_ABBREVIATIONS) continue;
+        const sim = tokenSimilarity(token, t);
+        if (sim >= 0.8 && (!best || sim > best.sim)) best = { token, sim };
       }
     }
-    if (best) {
-      return {
-        description: `shared distinctive token “${best.token}”`,
-        surnameSim: best.sim, givenSim: 1,
-      };
-    }
+  }
+  if (!best) return null;
+  return {
+    description: `shared distinctive token “${best.token}”`,
+    surnameSim: best.sim, givenSim: 1,
+  };
+}
+
+/** Person surname anchor over token lists with generic
+ *  organisation tokens already stripped by nameAnchor. */
+function personNameAnchor(qT: string[], cT: string[]): AnchorHit | null {
+  if (!qT.length || !cT.length) return null;
+  // A lone 3-letter known given name does not anchor to the same
+  // lone token stripped from an org name ("Amy" / "Amy Holdings",
+  // "Bob" / "Bob Holdings" pass — the round-7 over-block bound;
+  // "kim" is the surname-homograph exception and still anchors,
+  // and a plain exact "Bob" / "Bob" still blocks on search score
+  // alone, anchor or not).
+  if (qT.length === 1 && cT.length === 1
+      && [qT[0], cT[0]].some((t) => t.length <= 3 && t !== "kim"
+        && KNOWN_GIVEN_NAMES.has(t))) {
     return null;
   }
   const qSurname = qT[qT.length - 1];
@@ -1478,7 +1516,8 @@ function nameAnchor(
     // directions). The single token may be the surname itself or
     // its particle-joined/core form ("Berg"/"Vanderberg" against
     // "Jan van der Berg"). Generic organisation tokens never reach
-    // here — they take the orgLike branch above and do not anchor.
+    // here — nameAnchor strips them before the person anchor, so
+    // they cannot anchor as a shared "surname" (round 7).
     const single = qT.length === 1 ? qSurname : cSurname;
     const otherSurname = qT.length === 1 ? cSurname : qSurname;
     const otherJoined = qT.length === 1 ? cJoined : qJoined;
@@ -1492,7 +1531,7 @@ function nameAnchor(
     // >= 0.8 similarity threshold (Smyth/Smith, Kym/Kim and
     // Bergh/Berg all sit at 0.8), same fail-safe over-block for
     // lawyer review. Generic organisation tokens never reach
-    // here (orgLike branch above), and a different surname
+    // here (stripped by nameAnchor), and a different surname
     // ("Jones" vs "John Smith") stays below the threshold.
     const nearForms = [otherSurname, otherJoined, otherCore];
     const nearSim = Math.max(...nearForms.map((f) => tokenSimilarity(single, f)));
@@ -1540,31 +1579,61 @@ function nameAnchor(
   // surname above.
   const tokenPresent = tokenPresentAnchor();
   if (tokenPresent) return tokenPresent;
-  // Phonetic surname anchor (QA fix round 6): phonetically
-  // identical surnames whose spelling similarity is below every
-  // near threshold — Mary Lee / Mary Leigh (similarity 0.4,
-  // Soundex L000/L200, skeleton "l"/"l"), John Pham / John Fam
-  // (0.5, P500/F500, "fm"/"fm") — searched at 69% possible but
-  // passed the gate. This anchor is deliberately weaker than a
-  // near surname: it requires a compatible given name (exact or
+  // Phonetic surname anchor (QA fix round 6, token-present in
+  // round 7): phonetically identical surnames whose spelling
+  // similarity is below every near threshold — Mary Lee / Mary
+  // Leigh (similarity 0.4, Soundex L000/L200, skeleton "l"/"l"),
+  // John Pham / John Fam (0.5, P500/F500, "fm"/"fm") — searched
+  // at 69% possible but passed the gate. Round 6 compared only
+  // last tokens, so the compound forms passed ("Mary Lee" /
+  // "Mary Leigh-Jones" searched 63% possible, "Mary Lee-Jones" /
+  // "Mary Leigh", both-compound, "John Pham" / "John Fam-Jones").
+  // The skeleton is now compared over eligible non-first surname
+  // tokens (compound parts and particle-joined/core forms
+  // included; same eligibility guards as the token-present near
+  // anchor — length >= 3, no generic/particle/abbreviation
+  // tokens, a known given name eligible only in surname
+  // position). This anchor is deliberately weaker than a near
+  // surname: it requires a compatible given name (exact or
   // diminutive/variant relation, Molly/Mary included; an initial
   // alone is not enough) AND, via surnameSim 0.6, the possible
-  // floor in gateMatch. Unrelated given names never anchor here
-  // ("Zelda Pham"/"Van Fam" still passes — documented residual,
-  // same class as below-threshold Schmidt, whose skeleton
-  // "shmdt" also stays distinct from Smith "smth" even with the
-  // same given name). Same-given skeleton collisions over-block
-  // for lawyer review (Mary Lee / Mary Law); that is the
-  // documented fail-safe cost, bounded by the given-name and
-  // possible-floor conditions.
+  // floor in gateMatch — both retained in round 7. Unrelated
+  // given names never anchor here ("Zelda Pham"/"Van Fam" still
+  // passes — documented freeze residual, same class as
+  // below-threshold Schmidt, whose skeleton "smdt" also stays
+  // distinct from Smith "smt" even with the same given name).
+  // Same-given skeleton collisions over-block for lawyer review
+  // (Mary Lee / Mary Law); that is the documented fail-safe
+  // cost, bounded by the given-name and possible-floor
+  // conditions.
   const givenCompatible = qT[0] === cT[0] || givenNameRelation(qT[0], cT[0]);
-  if (givenCompatible && qSurname.length >= 3 && cSurname.length >= 3) {
-    const qSkeleton = phoneticSkeleton(qSurname);
-    if (qSkeleton && qSkeleton === phoneticSkeleton(cSurname)) {
-      return {
-        description: `phonetically identical surname “${qSurname}” / “${cSurname}” with compatible given name`,
-        surnameSim: 0.6, givenSim,
-      };
+  if (givenCompatible) {
+    const surnameTokens = (tokens: string[], joined: string, core: string) => {
+      const pool = tokens.slice(1).map((token, i) => ({
+        token, last: i === tokens.length - 2,
+      }));
+      if (joined !== tokens[tokens.length - 1]) pool.push({ token: joined, last: true });
+      if (core !== tokens[tokens.length - 1] && core !== joined) {
+        pool.push({ token: core, last: true });
+      }
+      return pool.filter(({ token, last }) =>
+        token.length >= 3
+        && !GENERIC_ORG_TOKENS.has(token)
+        && !SURNAME_PARTICLES.has(token)
+        && !(token in ORG_ABBREVIATIONS)
+        && (last || !KNOWN_GIVEN_NAMES.has(token)));
+    };
+    for (const q of surnameTokens(qT, qJoined, qCore)) {
+      const qSkeleton = phoneticSkeleton(q.token);
+      if (!qSkeleton) continue;
+      for (const c of surnameTokens(cT, cJoined, cCore)) {
+        if (qSkeleton === phoneticSkeleton(c.token)) {
+          return {
+            description: `phonetically identical surname “${q.token}” / “${c.token}” with compatible given name`,
+            surnameSim: 0.6, givenSim,
+          };
+        }
+      }
     }
   }
   const surnameInitial = (qSurname.length === 1) !== (cSurname.length === 1)
@@ -1577,6 +1646,31 @@ function nameAnchor(
     };
   }
   return null;
+}
+
+/** Combined anchor (round 7): the org distinctive anchor (only
+ *  when a side is organisation-like — organisation kind, or a
+ *  generic organisation token/abbreviation present) and the
+ *  person surname anchor (always, over generic-stripped tokens)
+ *  both run; neither suppresses the other and the stronger
+ *  wins (org preferred on a tie, so existing distinctive-token
+ *  descriptions are unchanged). A name that is only generic
+ *  tokens strips to nothing and anchors to nothing. */
+function nameAnchor(
+  qNorm: string, cNorm: string, candidateKind: PartyKind,
+): AnchorHit | null {
+  const qT = nameTokens(qNorm);
+  const cT = nameTokens(cNorm);
+  if (!qT.length || !cT.length) return null;
+  const orgLike = candidateKind === "organization"
+    || [...qT, ...cT].some((t) => GENERIC_ORG_TOKENS.has(t) || t in ORG_ABBREVIATIONS);
+  const org = orgLike ? orgDistinctiveAnchor(qT, cT) : null;
+  const stripGeneric = (tokens: string[]) => tokens.filter(
+    (t) => !GENERIC_ORG_TOKENS.has(t) && !(t in ORG_ABBREVIATIONS),
+  );
+  const person = personNameAnchor(stripGeneric(qT), stripGeneric(cT));
+  if (org && (!person || org.surnameSim >= person.surnameSim)) return org;
+  return person;
 }
 
 export type GateBasis = "strong" | "surname_possible";
@@ -1602,6 +1696,15 @@ export type GateBasis = "strong" | "surname_possible";
  *     short tokens included, and a phonetic-skeleton surname
  *     anchor (Mary Lee / Mary Leigh) blocks at the possible
  *     floor only, with a compatible given name required.
+ *     Round 7 (final, freeze): org and person anchors combine
+ *     (a generic org word no longer suppresses the person
+ *     anchor — the person anchor runs on generic-stripped
+ *     tokens), the phonetic anchor is token-present over
+ *     eligible non-first surname tokens (compound parts
+ *     included, compatible given + possible floor retained),
+ *     and org distinctive tokens anchor from 3 letters
+ *     (Kim/Lee Holdings) with generic/given/particle guards
+ *     (Amy/Bob Holdings do not anchor to Amy/Bob Smith).
  *  There is deliberately NO given-name similarity condition:
  *  round 4 showed the same person may be recorded under a wholly
  *  unrelated given name (Peter/Van Nguyen, Mary/Jiwoo Kim,

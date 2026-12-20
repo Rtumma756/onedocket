@@ -1807,3 +1807,150 @@ describe("QA fix round 6 — token-present near anchor, phonetic surname, org ne
     expect(() => assertNoUnresolvedConflict(s, ORG, "Smyth Zelda")).not.toThrow();
   });
 });
+
+describe("QA fix round 7 (FINAL, freeze) — combined anchors, phonetic token-present, 3-letter org token", () => {
+  function caseOnly(name: string, org = ORG): ConflictState {
+    const s = emptyConflictState();
+    createConflictCase(s, org, paralegal, {
+      title: `Synthetic intake — ${name}`, prospectiveClientName: name,
+    });
+    return s;
+  }
+  function blocksBoth(a: string, b: string) {
+    expect(() => assertNoUnresolvedConflict(caseOnly(a), ORG, b)).toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly(b), ORG, a)).toThrow(/Hard block/);
+  }
+  function passesBoth(a: string, b: string) {
+    expect(() => assertNoUnresolvedConflict(caseOnly(a), ORG, b)).not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly(b), ORG, a)).not.toThrow();
+  }
+  // Residual 1: the phonetic anchor compared only last tokens, so
+  // a phonetic surname in compound position passed even though
+  // search flagged it possible. Fix: skeleton over eligible
+  // non-first surname tokens; compatible given name and the
+  // possible floor are retained (surnameSim 0.6).
+  it("133. phonetic compound surname + compatible given blocks both directions", () => {
+    blocksBoth("Mary Lee", "Mary Leigh-Jones");
+    blocksBoth("Mary Lee-Jones", "Mary Leigh");
+    // Both-compound: neither phonetic token is in last position.
+    blocksBoth("Mary Lee-Jones", "Mary Leigh-Brown");
+    blocksBoth("John Pham", "John Fam-Jones");
+    blocksBoth("John Pham-Jones", "John Fam-Brown");
+    // Search band unchanged (63% possible); gate anchor names the
+    // phonetic compound token, and the audit records it.
+    const s = emptyConflictState();
+    const { party } = addParty(s, ORG, lawyer, {
+      kind: "person", displayName: "Mary Lee", relationship: "client",
+    });
+    expect(scorePartyMatch({ name: "Mary Leigh-Jones", role: "x" }, party)?.score).toBe(63);
+    const gate = gateMatch({ name: "Mary Leigh-Jones", role: "x" }, party)!;
+    expect(gate.basis).toBe("surname_possible");
+    expect(gate.anchor).toMatch(/phonetically identical surname “leigh” \/ “lee”/);
+    const blocked = caseOnly("Mary Lee");
+    expect(() => assertNoUnresolvedConflict(blocked, ORG, "Mary Leigh-Jones", paralegal))
+      .toThrow(/Hard block/);
+    expect(blocked.audit[blocked.audit.length - 1].detail.anchor)
+      .toMatch(/phonetically identical surname “leigh” \/ “lee”/);
+  });
+  // Residual 2: a generic organisation word switched the person
+  // anchor off (orgLike returned null, no fall-through). Fix:
+  // org + person anchors combine; the person anchor runs on
+  // generic-stripped tokens so the generic token itself never
+  // anchors.
+  it("134. generic org word does not suppress the person anchor, both directions", () => {
+    blocksBoth("John Kim", "Zelda Kym Developments");
+    blocksBoth("Mary Lee", "Mary Leigh Developments");
+    blocksBoth("James Smith", "Zelda James Developments");
+    // Exact/near surname with a generic token on either side.
+    blocksBoth("John Smith", "Zelda Smyth Developments");
+    blocksBoth("John Smith Developments", "Zelda Smyth");
+    blocksBoth("Mary Lee-Jones", "Mary Leigh Developments");
+  });
+  // Residual 3: a 3-letter org distinctive token never anchored
+  // (4-letter floor). Fix: org distinctive minimum 3 letters,
+  // exact/near at 0.8, generic/given/particle guards retained.
+  it("135. 3-letter org distinctive token anchors exact/near, both directions", () => {
+    blocksBoth("Kim Holdings", "Kim");
+    blocksBoth("Kim Holdings", "Kim Zebra");
+    blocksBoth("Lee Holdings", "Lee");
+    blocksBoth("Lee Holdings", "Lee Zebra");
+    // Near 3-letter token (Kim/Kym at 0.8 via the Soundex boost).
+    blocksBoth("Kim Holdings", "Kym Zebra");
+    blocksBoth("Kim Holdings", "Kym");
+    const s = emptyConflictState();
+    const { party } = addParty(s, ORG, lawyer, {
+      kind: "organization", displayName: "Kim Holdings", relationship: "opposing",
+    });
+    expect(gateMatch({ name: "Kim Zebra", role: "x" }, party)?.anchor)
+      .toMatch(/shared distinctive token “kim”/);
+  });
+  it("136. false-positive bounds: generic-only, given-only, middle given, different surname pass", () => {
+    // Generic-token-only sharing never anchors.
+    passesBoth("Smith Developments", "Harbourview Developments");
+    passesBoth("Developments", "Insurance Developments");
+    passesBoth("Harbourview Developments", "Developments");
+    passesBoth("Northern Shield Insurance", "Insurance");
+    // Given-name-only, with and without a generic token.
+    passesBoth("Mary Smith", "Mary Jones");
+    passesBoth("Mary Developments", "Mary Smith");
+    passesBoth("John Kim", "John Jones Developments");
+    // Known-given 3-letter org tokens do not anchor to a person
+    // who merely shares the given name (over-block bound).
+    passesBoth("Amy Holdings", "Amy Smith");
+    passesBoth("Bob Holdings", "Bob Smith");
+    passesBoth("Amy Holdings", "Amy");
+    passesBoth("Bob Holdings", "Bob");
+    // Known middle given name, generic token present.
+    passesBoth("John Mary Smith", "Zelda Mary Jones");
+    passesBoth("John Mary Smith", "Zelda Mary Jones Developments");
+    // Person name + generic token, unrelated surname.
+    passesBoth("John Smith", "Mary Jones Developments");
+    passesBoth("John Smith Developments", "Mary Jones");
+    // Below-threshold org distinctive tokens (Ford/Lord 0.75).
+    passesBoth("Ford Holdings", "Lord Zebra");
+    // Below-threshold Schmidt, generic token present too.
+    passesBoth("John Smith", "John Schmidt");
+    passesBoth("Mary Smith", "Mary Schmidt Developments");
+  });
+  it("137. freeze residuals are bounded and documented (not chased)", () => {
+    // Unrelated-given phonetic pairs pass.
+    passesBoth("Zelda Pham", "Van Fam");
+    passesBoth("John Lee", "Zelda Leigh-Jones");
+    // Initial given name is not phonetic-compatible.
+    passesBoth("Mary Lee", "M Leigh");
+    passesBoth("Mary Lee", "M Leigh-Jones");
+    // Schmidt skeleton ("smdt") stays distinct from Smith ("smt").
+    expect(phoneticSkeleton("schmidt")).toBe("smdt");
+    expect(phoneticSkeleton("smith")).toBe("smt");
+    passesBoth("Mary Smith-Jones", "Mary Schmidt-Brown");
+    // Compound token under 3 letters never token-anchors.
+    passesBoth("John Li", "Zelda Ly-Jones");
+    // Known-given non-surname near token passes (exact still blocks).
+    passesBoth("Zelda James-Brown", "John Jamez");
+    blocksBoth("Zelda James-Brown", "John James");
+    // Surname-initial against a compound surname: same given
+    // name blocks via search (surname-initial variant); the
+    // freeze residual is the unrelated-given / initial-alone
+    // form, which does not anchor.
+    blocksBoth("Mary Smith-Jones", "Mary S");
+    passesBoth("Zelda Smith-Jones", "John S");
+    passesBoth("Smith-Jones", "S");
+  });
+  it("138. cross-firm and cleared still pass for the round-7 anchors", () => {
+    expect(() => assertNoUnresolvedConflict(caseOnly("Mary Lee"), OTHER, "Mary Leigh-Jones"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Kim"), OTHER, "Zelda Kym Developments"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("Kim Holdings"), OTHER, "Kim Zebra"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("James Smith"), OTHER, "Zelda James Developments"))
+      .not.toThrow();
+    const s = emptyConflictState();
+    const c = createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — Mary Lee", prospectiveClientName: "Mary Lee",
+    }).conflictCase;
+    decideCase(s, ORG, lawyer, c.id, "cleared", "Lawyer reviewed; different person confirmed.");
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Mary Leigh-Jones")).not.toThrow();
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Mary Leigh Developments")).not.toThrow();
+  });
+});

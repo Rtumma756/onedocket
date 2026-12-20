@@ -76,6 +76,7 @@ const NICKNAMES: Record<string, string[]> = {
   raymond: ["ray"], ray: ["raymond"],
   harold: ["harry", "hal"], peter: ["pete"], pete: ["peter"],
   paul: [], mark: [], luke: [], adam: [], marie: [], julie: ["julia"],
+  amy: [],
   // Standard common nickname families (QA fix round 3). Canonical ->
   // nicknames only; reverse lookup goes through the nickname index
   // below, so a nickname is never mistaken for a canonical name.
@@ -539,7 +540,7 @@ export function soundex(token: string): string {
  *  gh, initial wr/kn/gn/ps), soft c/g, then vowels (and non-initial
  *  h/w/y) dropped and doubles collapsed. Lee and Leigh both reduce
  *  to "l", Pham and Fam to "fm", Cain/Kane to "kn", Wright/Right
- *  to "rt"; Schmidt ("shmdt") stays distinct from Smith ("smth"),
+ *  to "rt"; Schmidt ("smdt") stays distinct from Smith ("smt"),
  *  Brown ("brn") from Green ("grn"), Lee ("l") from Lane ("ln").
  *  Deliberately coarse — it only ever anchors together with a
  *  compatible given name at the possible floor (see nameAnchor),
