@@ -477,10 +477,19 @@ function backupCodeMatches(code: string, storedHash: string): boolean {
   // HMAC hex (64 chars). Try the code as typed, then with spaces and
   // dashes stripped — the issued format is "XXXXX-XXXXX" and users
   // often type it without the dash.
-  for (const candidate of [code, code.replace(/[\s-]/g, "")]) {
-    const a = Buffer.from(hashBackupCode(candidate), "hex");
-    const b = Buffer.from(storedHash, "hex");
-    if (a.length === b.length && timingSafeEqual(a, b)) return true;
+  try {
+    for (const candidate of [code, code.replace(/[\s-]/g, "")]) {
+      const a = Buffer.from(hashBackupCode(candidate), "hex");
+      const b = Buffer.from(storedHash, "hex");
+      if (a.length === b.length && timingSafeEqual(a, b)) return true;
+    }
+  } catch {
+    // MFA_ENCRYPTION_KEY unavailable (production without the env var):
+    // HMAC backup codes cannot be checked. Refuse cleanly instead of
+    // throwing a 500 out of verifyMfa; legacy bcrypt codes above are
+    // unaffected. Logged without any code material.
+    console.error("[auth] MFA backup-code check unavailable — MFA encryption key missing");
+    return false;
   }
   return false;
 }
@@ -492,7 +501,15 @@ export function generateMfaSecret(email: string): { secret: string; otpauthUrl: 
 }
 
 export function verifyTotp(secret: string, code: string): boolean {
-  return authenticator.verify({ token: code.replace(/\s+/g, ""), secret });
+  // A malformed stored secret or non-numeric code is a mismatch, not a
+  // server error: otplib throws on some invalid inputs, and a throw
+  // here would surface as a 500 (and, in verifyMfa, be mislogged as a
+  // decrypt failure). Fail closed with `false`.
+  try {
+    return authenticator.verify({ token: code.replace(/\s+/g, ""), secret });
+  } catch {
+    return false;
+  }
 }
 
 export async function enrolMfa(
@@ -547,19 +564,24 @@ export async function verifyMfa(
   };
   // Backup codes are single-use: try them after TOTP.
   if (user.mfaSecret) {
+    // Decrypt separately from verification so the log distinguishes a
+    // broken enrolment (decrypt failure: key rotated/missing for this
+    // environment — the stored secret can never verify, re-enrolment
+    // is the only fix) from a merely wrong/stale code (decrypts fine,
+    // verifyTotp false — e.g. a code from a superseded enrolment,
+    // which is correctly rejected). Conflating the two made the
+    // Dec 9/19 TOTP rejections undiagnosable from logs alone. Neither
+    // branch logs any secret/code material.
+    let secret: string | null = null;
     try {
-      if (verifyTotp(decryptSecret(user.mfaSecret), code)) {
-        await db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date(), authMethod: "password_totp" } });
-        await clearFailures();
-        return { ok: true };
-      }
+      secret = decryptSecret(user.mfaSecret);
     } catch {
-      // Decryption failure (e.g. key rotated) — fall through to backup codes.
-      // Log it WITHOUT any secret/code material: silently swallowing this
-      // made the Dec 9 TOTP outage undiagnosable (every timed code failed
-      // while backup codes worked, with no signal as to why). A decrypt
-      // failure here means the stored enrolment cannot verify at all.
       console.error("[auth] MFA secret decrypt failed for user", user.id, "— falling back to backup codes only");
+    }
+    if (secret !== null && verifyTotp(secret, code)) {
+      await db.session.updateMany({ where: { tokenHash: hashToken(token) }, data: { mfaVerifiedAt: new Date(), authMethod: "password_totp" } });
+      await clearFailures();
+      return { ok: true };
     }
   }
   const codes = await db.mfaBackupCode.findMany({ where: { userId: user.id, usedAt: null } });

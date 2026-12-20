@@ -561,3 +561,39 @@ live-browser UAT of this round is owed (independent tester /
 parent-arranged), not claimed here. **The conflict-engine
 name-matching loop is frozen at round 7**; further rounds
 need a new defect class, not another spelling variant.
+
+## MFA UAT unblock (Dec 20, 2026) — stale enrolment record, not a verify defect
+
+The Dec 19 signed-in UAT of this Preview was blocked: Whitfield's
+password passed, MFA was reached, and two fresh TOTP codes were
+rejected. Root cause, from enrolment provenance: the codes were
+generated from the Whitfield secret in
+`qa-evidence-deploy-2026-12-09/state.json` (enrolled Dec 9 14:27Z),
+but that enrolment was reset (`scripts/reset-whitfield-mfa.ts`) and
+replaced Dec 9 19:09Z; the current secret is in
+`qa-evidence-deploy-2026-12-09/whitfield-mfa-reenrolled.json`
+(mode 600), proven PASS on the Dec 10 production-switch check.
+`state.json` Whitfield codes are DEAD (superseded enrolment) —
+never use them. Patel's secret in `state.json` (`mfaEnrolled`)
+remains the current Patel enrolment. No secret or code value is
+recorded here; generate a fresh code in-process at UAT time and
+stop after one rejection to re-check provenance instead of
+retrying codes from the same secret.
+
+Code checked and exonerated: seed creates users MFA-unenrolled;
+enrolment stores the secret AES-256-GCM-encrypted
+(`encryptSecret`, key from `MFA_ENCRYPTION_KEY`, present for both
+Preview and Production scopes on the Vercel project); TOTP is
+otplib defaults (6 digits, 30-second step, SHA-1) with the ±1-step
+window set on the instance (DEFECT-1 fix); user lookup is by
+unique email, no firm scoping on the MFA path. Hardening shipped
+with this note: `verifyMfa` now logs decrypt failure distinctly
+from a wrong/stale code, `verifyTotp` fails closed (false, never
+throws) on malformed secret/code, and HMAC backup-code checks
+refuse cleanly instead of throwing when the encryption key is
+unavailable. `tests/mfa-verify.test.ts` adds DB-free regression
+cover for the verify path, including superseded-secret rejection.
+No migration, no reseeding, no re-enrolment, no promotion:
+Preview-only, synthetic only, Beta unchanged. Signed-in
+live-browser UAT remains owed (parent-arranged) using the current
+enrolment record above.
