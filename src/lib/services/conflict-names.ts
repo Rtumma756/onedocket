@@ -530,6 +530,38 @@ export function soundex(token: string): string {
   return (out + "000").slice(0, 4);
 }
 
+/** Phonetic consonant skeleton of a surname token (QA fix round
+ *  6). Soundex alone misses phonetically identical surnames whose
+ *  spelling similarity is low — Lee/Leigh (Soundex L000/L200,
+ *  similarity 0.4) and Pham/Fam (P500/F500, similarity 0.5) — so
+ *  the gate's phonetic anchor compares skeletons instead: standard
+ *  digraph folding (ph->f, sch->sh, ck->k, qu->kw, x->ks, silent
+ *  gh, initial wr/kn/gn/ps), soft c/g, then vowels (and non-initial
+ *  h/w/y) dropped and doubles collapsed. Lee and Leigh both reduce
+ *  to "l", Pham and Fam to "fm", Cain/Kane to "kn", Wright/Right
+ *  to "rt"; Schmidt ("shmdt") stays distinct from Smith ("smth"),
+ *  Brown ("brn") from Green ("grn"), Lee ("l") from Lane ("ln").
+ *  Deliberately coarse — it only ever anchors together with a
+ *  compatible given name at the possible floor (see nameAnchor),
+ *  never on its own. */
+export function phoneticSkeleton(token: string): string {
+  let t = token.toLowerCase().replace(/[^a-z]/g, "");
+  if (!t) return "";
+  t = t
+    .replace(/^wr/, "r").replace(/^kn/, "n").replace(/^gn/, "n")
+    .replace(/^ps/, "s")
+    .replace(/sch/g, "sh").replace(/ph/g, "f").replace(/ck/g, "k")
+    .replace(/qu/g, "kw").replace(/x/g, "ks").replace(/gh/g, "")
+    .replace(/c(?=[eiy])/g, "s").replace(/c/g, "k")
+    .replace(/g(?=[eiy])/g, "j");
+  let out = t[0];
+  for (const ch of t.slice(1)) {
+    if ("aeiouhwy".includes(ch)) continue;
+    if (ch !== out[out.length - 1]) out += ch;
+  }
+  return out;
+}
+
 export function levenshtein(a: string, b: string): number {
   const m = a.length, n = b.length;
   if (!m) return n;
@@ -933,8 +965,12 @@ export function distinctiveSingleToken(qT: string[], cT: string[]): AcronymHit |
   // A short brand token ("Acme") counts only when the rest of the
   // multi-token name is generic organisation words ("Acme
   // Developments"); a longer distinctive token ("Harbourview",
-  // "Northern", "Tremblay") counts in any multi-token name.
-  const matched = multi.find((t) => t === single || tokenSimilarity(single, t) >= 0.85);
+  // "Northern", "Tremblay") counts in any multi-token name. The
+  // near threshold is 0.8, the same as every other near anchor
+  // (QA fix round 6: "Harbourveiw" alone at 0.818 and short
+  // "Acmee" at 0.8 previously scored nothing here and passed the
+  // gate under the old 0.85 org threshold).
+  const matched = multi.find((t) => t === single || tokenSimilarity(single, t) >= 0.8);
   if (single.length < 6 && matched
       && !multi.filter((t) => t !== matched)
         .every((t) => GENERIC_ORG_TOKENS.has(t) || t in ORG_ABBREVIATIONS)) {
@@ -946,7 +982,7 @@ export function distinctiveSingleToken(qT: string[], cT: string[]): AcronymHit |
       why: `Distinctive name token “${single}” matches part of “${multi.join(" ")}”`,
     };
   }
-  const near = multi.find((t) => tokenSimilarity(single, t) >= 0.85);
+  const near = multi.find((t) => tokenSimilarity(single, t) >= 0.8);
   if (near) {
     return {
       s: 80,

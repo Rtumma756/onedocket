@@ -9,8 +9,8 @@ import {
   addParty, assertNoUnresolvedConflict, caseHistory, createConflictCase,
   decideCase, dispositionMatch, emptyConflictState, gateMatch, getCaseForActor,
   givenNameRelation, listCases, listParties, nameVariants, normalizeName,
-  openMatterFromCase, reconstructFromAudit, reopenCase, requestReview,
-  scorePartyMatch, searchConflicts, soundex,
+  openMatterFromCase, phoneticSkeleton, reconstructFromAudit, reopenCase,
+  requestReview, scorePartyMatch, searchConflicts, soundex,
   validateConflictStateIntegrity, verifyAuditChain,
   type ConflictActor, type ConflictState,
 } from "@/lib/services/conflict-engine-core";
@@ -1610,5 +1610,200 @@ describe("QA fix round 5 — near-surname anchor blocks below the possible floor
     decideCase(s, ORG, lawyer, c.id, "cleared", "Lawyer reviewed; different person confirmed.");
     expect(() => assertNoUnresolvedConflict(s, ORG, "Zelda Smyth")).not.toThrow();
     expect(() => assertNoUnresolvedConflict(s, ORG, "Smyth")).not.toThrow();
+  });
+});
+
+describe("QA fix round 6 — token-present near anchor, phonetic surname, org near token", () => {
+  function caseOnly(name: string, org = ORG): ConflictState {
+    const s = emptyConflictState();
+    createConflictCase(s, org, paralegal, {
+      title: `Synthetic intake — ${name}`, prospectiveClientName: name,
+    });
+    return s;
+  }
+  function blocksBoth(a: string, b: string) {
+    expect(() => assertNoUnresolvedConflict(caseOnly(a), ORG, b)).toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly(b), ORG, a)).toThrow(/Hard block/);
+  }
+  function passesBoth(a: string, b: string) {
+    expect(() => assertNoUnresolvedConflict(caseOnly(a), ORG, b)).not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly(b), ORG, a)).not.toThrow();
+  }
+  // Residual bypass class: the near-surname check only compared
+  // last tokens and token presence was exact-only, so a near
+  // surname in compound/swapped position with an unrelated given
+  // name passed. Fix: token-present near anchor (>= 0.8, same
+  // threshold) at any position, guarded against given-name-only
+  // anchoring (see nameAnchor). Search scoring is unchanged for
+  // person names; the gate blocks below the possible floor with
+  // the anchor as the reason, exactly like round 5.
+  it("124. compound/hyphenated near surname + unrelated given blocks both directions", () => {
+    blocksBoth("John Smith", "Zelda Smyth-Jones");
+    blocksBoth("John Smith", "Zelda Smyth Jones");
+    blocksBoth("John Smith-Jones", "Zelda Smyth");
+    // Both-compound: neither near token is in last position.
+    blocksBoth("John Smith-Jones", "Zelda Smyth-Brown");
+    blocksBoth("John Smith-Jones", "Zelda Smith-Brown");
+    // Short (3-letter) near token in compound position; a surname
+    // that is also a given name anchors from last position.
+    blocksBoth("Mary Kim", "Zelda Kym-Jones");
+    // Particle-joined/core forms are in the token pool.
+    blocksBoth("Jan van der Berg", "Zelda Vanderbergh-Jones");
+    blocksBoth("Jan van der Berg", "Zelda Bergh-Jones");
+    // Search unchanged below the floor; gate reports 50% possible
+    // with the token-present anchor, and the audit records it.
+    const s = emptyConflictState();
+    const { party } = addParty(s, ORG, lawyer, {
+      kind: "person", displayName: "John Smith", relationship: "client",
+    });
+    expect(scorePartyMatch({ name: "Zelda Smyth-Jones", role: "x" }, party)).toBeNull();
+    const gate = gateMatch({ name: "Zelda Smyth-Jones", role: "x" }, party)!;
+    expect(gate.score).toBe(50);
+    expect(gate.band).toBe("possible");
+    expect(gate.basis).toBe("surname_possible");
+    expect(gate.anchor).toMatch(/similar surname token “smyth” \/ “smith” present in both names/);
+    const blocked = caseOnly("John Smith");
+    expect(() => assertNoUnresolvedConflict(blocked, ORG, "Zelda Smyth-Jones", paralegal))
+      .toThrow(/Hard block/);
+    expect(blocked.audit[blocked.audit.length - 1].detail.anchor)
+      .toMatch(/similar surname token “smyth” \/ “smith”/);
+  });
+  it("125. swapped-order near surname + unrelated given blocks both directions", () => {
+    blocksBoth("John Smith", "Smyth Zelda");
+    blocksBoth("Smith John", "Zelda Smyth");
+    // Swapped surname against a compound surname (first vs middle).
+    blocksBoth("John Smith Jones", "Smith Zelda");
+    // Surname alone against compound/swapped names.
+    blocksBoth("Zelda Smith-Jones", "Smith");
+    blocksBoth("Zelda Smyth-Jones", "Smith");
+    blocksBoth("Smith John", "Smith");
+    blocksBoth("John Smith", "Smyth-Jones");
+  });
+  it("126. given-name-only sharing still passes (positional + known-given guards)", () => {
+    // First-position pair on both names never anchors — known
+    // given names and unknown ones alike.
+    passesBoth("John Smith", "John Jones");
+    passesBoth("Mary Smith", "Mary Jones");
+    passesBoth("Priya Smith", "Priya Jones");
+    passesBoth("Zelda Smith", "Zelda Jones");
+    // Known middle given name never anchors.
+    passesBoth("John Mary Smith", "Zelda Mary Jones");
+    // Known given name alone against the full name passes.
+    passesBoth("Mary Smith", "Mary");
+    passesBoth("John Smith", "John");
+    // Different surname / below-threshold surname still passes.
+    passesBoth("John Smith", "Zelda Jones");
+    passesBoth("John Smith", "Zelda Schmidt");
+    passesBoth("John Smith", "Zelda S");
+  });
+  it("127. documented token-present over-block and residuals are bounded", () => {
+    // Unknown middle token is indistinguishable from a
+    // compound-surname part: over-blocks for lawyer review.
+    blocksBoth("John Zelda Smith", "Mary Zelda Jones");
+    // Single token matching a first token anchors unless it is a
+    // known given name (it may be a swapped surname).
+    blocksBoth("Priya Smith", "Priya");
+    // Residual: known-given compound part near-matches only from
+    // last position (exact James still blocks via swapped-exact).
+    passesBoth("Zelda James-Brown", "John Jamez");
+    blocksBoth("Zelda James-Brown", "John James");
+    passesBoth("James Smith", "John Jamez");
+    // Residual: tokens under 3 letters never token-anchor.
+    passesBoth("John Li", "Zelda Ly-Jones");
+  });
+  it("128. phonetic surname + compatible given blocks at the possible floor (Lee/Leigh, Pham/Fam)", () => {
+    // Soundex does NOT equate these (L000/L200, P500/F500); the
+    // consonant skeleton does. Schmidt stays distinct from Smith.
+    expect(phoneticSkeleton("lee")).toBe(phoneticSkeleton("leigh"));
+    expect(phoneticSkeleton("pham")).toBe(phoneticSkeleton("fam"));
+    expect(phoneticSkeleton("schmidt")).not.toBe(phoneticSkeleton("smith"));
+    expect(soundex("lee")).not.toBe(soundex("leigh"));
+    blocksBoth("Mary Lee", "Mary Leigh");
+    // Diminutive/variant given name is compatible (Molly/Mary).
+    blocksBoth("Mary Lee", "Molly Leigh");
+    blocksBoth("John Pham", "John Fam");
+    // Search band unchanged (69% possible); gate anchor names the
+    // phonetic relation.
+    const s = emptyConflictState();
+    const { party } = addParty(s, ORG, lawyer, {
+      kind: "person", displayName: "Mary Lee", relationship: "client",
+    });
+    expect(scorePartyMatch({ name: "Mary Leigh", role: "x" }, party)?.score).toBe(69);
+    const gate = gateMatch({ name: "Mary Leigh", role: "x" }, party)!;
+    expect(gate.basis).toBe("surname_possible");
+    expect(gate.anchor).toMatch(/phonetically identical surname “leigh” \/ “lee”/);
+  });
+  it("129. phonetic anchor false-positive bounds: unrelated given, Schmidt, different skeletons pass", () => {
+    // Unrelated given names never phonetic-anchor (documented
+    // residual, same class as below-threshold Schmidt).
+    passesBoth("Zelda Pham", "Van Fam");
+    passesBoth("John Lee", "Zelda Leigh");
+    // Below-threshold Schmidt pass is preserved, same given too.
+    passesBoth("John Smith", "John Schmidt");
+    passesBoth("Mary Smith", "Mary Schmidt");
+    // Same given + possible score alone does not anchor when the
+    // skeletons differ.
+    passesBoth("Mary Brown", "Mary Green");
+    passesBoth("Mary Brown", "Mary Baker");
+    passesBoth("Mary Lee", "Mary Lane");
+    passesBoth("Mary Lee", "Mary Lopez");
+    passesBoth("Mary Smith", "Mary Stone");
+    // Given-name initial alone is not compatible enough, and a
+    // phonetic surname alone (no given name) does not anchor.
+    passesBoth("Mary Lee", "M Leigh");
+    passesBoth("Mary Lee", "Leigh");
+    // Documented over-block: same-given skeleton collision.
+    blocksBoth("Mary Lee", "Mary Law");
+  });
+  it("130. org near distinctive token blocks at 0.8, short tokens included, both directions", () => {
+    blocksBoth("Harbourview Developments", "Harbourveiw");
+    blocksBoth("Harbourview Developments", "Harbourveiw Zebra");
+    blocksBoth("Acme Holdings", "Acmee");
+    blocksBoth("Acme Holdings", "Zebra Acmee");
+    blocksBoth("Acme Holdings", "Acmee Zebra");
+    // Distinctive single-token search scoring uses the same 0.8
+    // threshold (Harbourveiw/Acmee alone now flag in search too).
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, {
+      kind: "organization", displayName: "Harbourview Developments",
+      relationship: "opposing",
+    });
+    const hit = searchConflicts(s, ORG, paralegal, { name: "Harbourveiw", role: "opposing party" });
+    expect(hit[0].score).toBe(80);
+    expect(hit[0].reasons.join(" ")).toMatch(/similar spelling of “harbourview”/);
+    // Below-floor org near token still blocks via the anchor.
+    const s2 = emptyConflictState();
+    const { party } = addParty(s2, ORG, lawyer, {
+      kind: "organization", displayName: "Acme Holdings", relationship: "opposing",
+    });
+    expect(scorePartyMatch({ name: "Zebra Acmee", role: "x" }, party)).toBeNull();
+    expect(gateMatch({ name: "Zebra Acmee", role: "x" }, party)?.anchor)
+      .toMatch(/shared distinctive token “acmee”/);
+  });
+  it("131. generic-token-only and below-threshold org tokens still pass", () => {
+    passesBoth("Harbourview Developments", "Developments");
+    passesBoth("Northern Shield Insurance", "Insurance");
+    passesBoth("Harbourview Developments", "Smith Developments");
+    // Distinctive tokens below the 0.8 near threshold pass.
+    passesBoth("Ford Holdings", "Lord Zebra");
+  });
+  it("132. cross-firm and cleared still pass for the round-6 anchors", () => {
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), OTHER, "Zelda Smyth-Jones"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), OTHER, "Smyth Zelda"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("Mary Lee"), OTHER, "Mary Leigh"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("Harbourview Developments"), OTHER, "Harbourveiw"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("Acme Holdings"), OTHER, "Acmee"))
+      .not.toThrow();
+    const s = emptyConflictState();
+    const c = createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — John Smith", prospectiveClientName: "John Smith",
+    }).conflictCase;
+    decideCase(s, ORG, lawyer, c.id, "cleared", "Lawyer reviewed; different person confirmed.");
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Zelda Smyth-Jones")).not.toThrow();
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Smyth Zelda")).not.toThrow();
   });
 });

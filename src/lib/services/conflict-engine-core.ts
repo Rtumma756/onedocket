@@ -24,13 +24,14 @@ import {
   GENERIC_ORG_TOKENS, givenNameRelation, KNOWN_GIVEN_NAMES,
   nameTokens, normalizeName,
   ORG_ABBREVIATIONS, particleJoinedTokens, particleStrippedTokens,
-  sharedDistinctiveToken, SURNAME_PARTICLES, tokenSimilarity,
-  variantForms,
+  phoneticSkeleton, sharedDistinctiveToken, SURNAME_PARTICLES,
+  tokenSimilarity, variantForms,
 } from "./conflict-names";
 export {
   abbreviationRelation, diminutiveStems, givenNameRelation,
   levenshtein, nameTokens, nameVariants, normalizeName,
-  particleJoinedTokens, particleStrippedTokens, soundex,
+  particleJoinedTokens, particleStrippedTokens, phoneticSkeleton,
+  soundex,
 } from "./conflict-names";
 
 export const CONFLICT_BETA_LABEL =
@@ -1329,12 +1330,19 @@ export function openMatterFromCase(
  *  similarity >= 0.8, Smyth/Smith), particle-joined/core equal
  *  (Vanderberg / van der Berg / Berg), surname token present in
  *  the other name (swapped order), or a surname initial with a
- *  compatible given name. Organisation names anchor on a shared
- *  distinctive token (Harbourview, Northern) — sharing only a
- *  generic token (Developments, Insurance) never anchors, so
- *  "Smith Developments" does not anchor to "Harbourview
- *  Developments". Also reports the best given-name similarity on
- *  the original (unexpanded) tokens. */
+ *  compatible given name. Round 6 generalises token presence to
+ *  NEAR tokens at any position (compound/hyphenated and swapped
+ *  near surnames: "Zelda Smyth-Jones", "Smyth Zelda" against
+ *  "John Smith" — previously only last-token surnames were
+ *  near-checked and token presence was exact-only) and adds a
+ *  phonetic-skeleton surname anchor that requires a compatible
+ *  given name (Mary Lee / Mary Leigh). Organisation names anchor
+ *  on a shared distinctive token (Harbourview, Northern), exact
+ *  or near at the same 0.8 threshold, short tokens included
+ *  (Acmee/Acme) — sharing only a generic token (Developments,
+ *  Insurance) never anchors, so "Smith Developments" does not
+ *  anchor to "Harbourview Developments". Also reports the best
+ *  given-name similarity on the original (unexpanded) tokens. */
 function nameAnchor(
   qNorm: string, cNorm: string, candidateKind: PartyKind,
 ): { description: string; surnameSim: number; givenSim: number } | null {
@@ -1344,17 +1352,34 @@ function nameAnchor(
   const orgLike = candidateKind === "organization"
     || [...qT, ...cT].some((t) => GENERIC_ORG_TOKENS.has(t) || t in ORG_ABBREVIATIONS);
   if (orgLike) {
-    for (const token of qT) {
-      if (token.length < 4 || GENERIC_ORG_TOKENS.has(token)
-          || KNOWN_GIVEN_NAMES.has(token) || SURNAME_PARTICLES.has(token)) continue;
-      const near = cT.find((t) => t === token
-        || (token.length >= 6 && tokenSimilarity(token, t) >= 0.85));
-      if (near) {
-        return {
-          description: `shared distinctive token “${token}”`,
-          surnameSim: tokenSimilarity(token, near), givenSim: 1,
-        };
+    // Shared distinctive token, exact or near at the same 0.8
+    // threshold as person surnames (QA fix round 6: the old
+    // >= 6 length + 0.85 rule let "Harbourveiw" alone / "Harbourveiw
+    // Zebra" (0.818) and short "Acmee" / "Zebra Acmee" (0.8)
+    // bypass "Harbourview Developments" / "Acme Holdings").
+    // Tokens under 4 letters never anchor here (acronyms are
+    // scored by the acronym path); generic, known-given and
+    // particle tokens never anchor, so generic-only sharing
+    // still passes. Both directions are checked and the
+    // strongest pair wins, so the anchor does not depend on
+    // which side was the query.
+    let best: { token: string; sim: number } | null = null;
+    for (const [tokens, other] of [[qT, cT], [cT, qT]] as const) {
+      for (const token of tokens) {
+        if (token.length < 4 || GENERIC_ORG_TOKENS.has(token)
+            || KNOWN_GIVEN_NAMES.has(token) || SURNAME_PARTICLES.has(token)) continue;
+        for (const t of other) {
+          if (GENERIC_ORG_TOKENS.has(t) || SURNAME_PARTICLES.has(t)) continue;
+          const sim = tokenSimilarity(token, t);
+          if (sim >= 0.8 && (!best || sim > best.sim)) best = { token, sim };
+        }
       }
+    }
+    if (best) {
+      return {
+        description: `shared distinctive token “${best.token}”`,
+        surnameSim: best.sim, givenSim: 1,
+      };
     }
     return null;
   }
@@ -1374,6 +1399,78 @@ function nameAnchor(
       givenSim = Math.max(givenSim, tokenSimilarity(qt, ct));
     }
   }
+  // Token-present near anchor (QA fix round 6): any eligible
+  // token pair across the two names with similarity >= 0.8 (the
+  // same threshold as the last-token near surname) anchors —
+  // compound/hyphenated parts ("Zelda Smyth-Jones" / "John
+  // Smith", "John Smith-Jones" / "Zelda Smyth", both-compound
+  // "Smith-Jones" / "Smyth-Brown"), swapped order ("Smyth Zelda"
+  // / "John Smith", "Smith John" / "Zelda Smyth"), and surname
+  // alone against a compound/swapped name ("Smith" / "Zelda
+  // Smith-Jones", "Smith" / "Smith John"). Particle-joined/core
+  // forms join the pool as surname-position tokens. Guards
+  // against given-name-only anchoring, in order:
+  //  - a pair in first (given-name) position on BOTH multi-token
+  //    names never anchors, known given name or not ("John
+  //    Jones"/"John Smith", "Mary Smith"/"Mary Jones", and
+  //    equally "Priya Smith"/"Priya Jones" — the guard is
+  //    positional, not dictionary-only);
+  //  - a known given-name token is eligible only in surname
+  //    (last) position, so a known middle given name never
+  //    anchors ("John Mary Smith"/"Zelda Mary Jones" passes),
+  //    while a surname that is also a given name still anchors
+  //    from last position ("Mary Kim"/"Zelda Kym-Jones");
+  //  - generic organisation tokens, surname particles and org
+  //    abbreviations never anchor;
+  //  - tokens under 3 letters never anchor here (Kym/Kim at 3
+  //    letters sits exactly at 0.8 and does).
+  // Bounded residuals, documented: an unknown middle token is
+  // indistinguishable from a compound-surname part, so shared
+  // unknown middle tokens over-block for lawyer review ("John
+  // Zelda Smith"/"Mary Zelda Jones"); a known-given compound
+  // part near-matches only from last position ("Zelda
+  // James-Brown"/"John Jamez" passes, exact James still blocks
+  // via the swapped-exact check); a single token matching the
+  // first token of the other name anchors unless it is a known
+  // given name ("Priya"/"Priya Smith" blocks — it may be a
+  // swapped surname — "Mary"/"Mary Smith" passes).
+  interface AnchorToken { token: string; first: boolean; last: boolean }
+  const anchorTokens = (tokens: string[], joined: string, core: string): AnchorToken[] => {
+    const pool: AnchorToken[] = tokens.map((token, i) => ({
+      token, first: i === 0 && tokens.length > 1, last: i === tokens.length - 1,
+    }));
+    if (joined !== tokens[tokens.length - 1]) {
+      pool.push({ token: joined, first: false, last: true });
+    }
+    if (core !== tokens[tokens.length - 1] && core !== joined) {
+      pool.push({ token: core, first: false, last: true });
+    }
+    return pool.filter(({ token, last }) =>
+      token.length >= 3
+      && !GENERIC_ORG_TOKENS.has(token)
+      && !SURNAME_PARTICLES.has(token)
+      && !(token in ORG_ABBREVIATIONS)
+      && (last || !KNOWN_GIVEN_NAMES.has(token)));
+  };
+  const tokenPresentAnchor = (): { description: string; surnameSim: number; givenSim: number } | null => {
+    let best: { q: string; c: string; sim: number } | null = null;
+    for (const q of anchorTokens(qT, qJoined, qCore)) {
+      for (const c of anchorTokens(cT, cJoined, cCore)) {
+        if (q.first && c.first) continue; // given-name position on both sides
+        const sim = tokenSimilarity(q.token, c.token);
+        if (sim >= 0.8 && (!best || sim > best.sim)) {
+          best = { q: q.token, c: c.token, sim };
+        }
+      }
+    }
+    if (!best) return null;
+    return {
+      description: best.sim === 1
+        ? `surname token “${best.q}” present in both names`
+        : `similar surname token “${best.q}” / “${best.c}” present in both names`,
+      surnameSim: best.sim, givenSim,
+    };
+  };
   if (qT.length === 1 || cT.length === 1) {
     // Surname alone anchors at any length (QA fix round 4: the
     // former >= 6 length floor let "Smith"/"Kim"/"Chen" alone
@@ -1406,7 +1503,12 @@ function nameAnchor(
         surnameSim: nearSim, givenSim: 0,
       };
     }
-    return null;
+    // Surname alone against a compound/swapped name (round 6):
+    // "Smith"/"Smyth" alone against "Zelda Smith-Jones", "Smith"
+    // alone against swapped "Smith John" — the token-present
+    // pool above, with its given-name guards ("Mary" alone
+    // against "Mary Smith" still passes).
+    return tokenPresentAnchor();
   }
   if (qSurname === cSurname || qJoined === cJoined || qCore === cCore
       || qJoined === cCore || qCore === cJoined) {
@@ -1431,6 +1533,39 @@ function nameAnchor(
       description: `surname token “${cT.includes(qSurname) ? qSurname : cSurname}” present in both names`,
       surnameSim: 1, givenSim,
     };
+  }
+  // Compound/hyphenated and swapped NEAR surname token (round 6,
+  // see tokenPresentAnchor): exact/near at >= 0.8, so it blocks
+  // below the possible floor exactly like the last-token near
+  // surname above.
+  const tokenPresent = tokenPresentAnchor();
+  if (tokenPresent) return tokenPresent;
+  // Phonetic surname anchor (QA fix round 6): phonetically
+  // identical surnames whose spelling similarity is below every
+  // near threshold — Mary Lee / Mary Leigh (similarity 0.4,
+  // Soundex L000/L200, skeleton "l"/"l"), John Pham / John Fam
+  // (0.5, P500/F500, "fm"/"fm") — searched at 69% possible but
+  // passed the gate. This anchor is deliberately weaker than a
+  // near surname: it requires a compatible given name (exact or
+  // diminutive/variant relation, Molly/Mary included; an initial
+  // alone is not enough) AND, via surnameSim 0.6, the possible
+  // floor in gateMatch. Unrelated given names never anchor here
+  // ("Zelda Pham"/"Van Fam" still passes — documented residual,
+  // same class as below-threshold Schmidt, whose skeleton
+  // "shmdt" also stays distinct from Smith "smth" even with the
+  // same given name). Same-given skeleton collisions over-block
+  // for lawyer review (Mary Lee / Mary Law); that is the
+  // documented fail-safe cost, bounded by the given-name and
+  // possible-floor conditions.
+  const givenCompatible = qT[0] === cT[0] || givenNameRelation(qT[0], cT[0]);
+  if (givenCompatible && qSurname.length >= 3 && cSurname.length >= 3) {
+    const qSkeleton = phoneticSkeleton(qSurname);
+    if (qSkeleton && qSkeleton === phoneticSkeleton(cSurname)) {
+      return {
+        description: `phonetically identical surname “${qSurname}” / “${cSurname}” with compatible given name`,
+        surnameSim: 0.6, givenSim,
+      };
+    }
   }
   const surnameInitial = (qSurname.length === 1) !== (cSurname.length === 1)
     && qSurname[0] === cSurname[0];
@@ -1460,6 +1595,13 @@ export type GateBasis = "strong" | "surname_possible";
  *     bypass an unresolved "John Smith" case — the unrelated
  *     given name dragged the blend under 50 while the near
  *     surname anchor, the actual evidence, was discarded).
+ *     Round 6: the near anchor is token-present at any position
+ *     (compound/hyphenated and swapped near surnames, guarded
+ *     against given-name-only anchoring — see nameAnchor), org
+ *     distinctive near tokens use the same 0.8 threshold with
+ *     short tokens included, and a phonetic-skeleton surname
+ *     anchor (Mary Lee / Mary Leigh) blocks at the possible
+ *     floor only, with a compatible given name required.
  *  There is deliberately NO given-name similarity condition:
  *  round 4 showed the same person may be recorded under a wholly
  *  unrelated given name (Peter/Van Nguyen, Mary/Jiwoo Kim,
@@ -1503,8 +1645,9 @@ export function gateMatch(
     // is the same one nameAnchor uses to form a near anchor, so
     // this adds no new anchor class — it only stops discarding
     // a near anchor the exact anchor already survived. The
-    // surname-initial anchor (0.6, given-name-compatible only)
-    // is deliberately unchanged: it still needs the floor.
+    // weaker 0.6 anchors (surname initial and, round 6, the
+    // phonetic-skeleton surname — both given-name-compatible
+    // only) deliberately still need the floor.
     return {
       score: 50, band: "possible",
       reasons: [`Surname/distinctive anchor (${anchor.description}) — flagged for lawyer review`],

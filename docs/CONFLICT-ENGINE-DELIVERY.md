@@ -71,6 +71,25 @@ a legal opinion. Synthetic identities only.
   below that floor (round 5: exact-only below the floor let
   "Zelda Smyth" — and "Smyth" alone — bypass an unresolved
   "John Smith" case; near surname alone now anchors too).
+  Round 6: the near anchor is token-present at any position —
+  compound/hyphenated ("Zelda Smyth-Jones", "John Smith-Jones"
+  vs "Zelda Smyth", both-compound) and swapped ("Smyth Zelda",
+  "Smith John" vs "Zelda Smyth") near surnames with unrelated
+  given names block, guarded against given-name-only anchoring
+  (first-position pair on both names never anchors, known or
+  unknown given name; known given tokens eligible only in
+  surname position; generic/particle/abbreviation tokens and
+  tokens under 3 letters never anchor). Org distinctive near
+  tokens use the same 0.8 threshold with short tokens included
+  ("Harbourveiw" alone/Zebra, "Acmee"/"Zebra Acmee" block;
+  generic-only still passes). A phonetic-skeleton surname
+  anchor (Mary Lee / Mary Leigh, John Pham / John Fam —
+  Soundex L000/L200 and P500/F500 do not equate these; the
+  consonant skeleton does) blocks at the possible floor only
+  and requires a compatible given name; unrelated-given
+  phonetic pairs ("Zelda Pham"/"Van Fam") and below-threshold
+  Schmidt (skeleton distinct from Smith, same given too) still
+  pass as documented residuals.
   There is deliberately NO given-name similarity condition:
   round 4 showed the same person may be recorded under a wholly
   unrelated given name (Peter/Van Nguyen, Mary/Jiwoo Kim,
@@ -165,7 +184,7 @@ matter stub** (`SYN-M-####`), not a real Matter record.
 
 ## Tests
 
-`tests/conflict-engine.test.ts` — 175 automated scenarios: 8
+`tests/conflict-engine.test.ts` — 184 automated scenarios: 8
 normalisation, 12 search, 10 clearance, 8 gate/bypass, 6 roles, 5
 firm isolation, 6 idempotency, 5 audit/reconstruction, 3 service,
 29 QA-fix-round regressions, 29 QA-fix-round-2 regressions, plus
@@ -203,8 +222,22 @@ the floor and the gate reporting 50% possible with the anchor
 reason; near surname alone Smyth/Kym/Bergh/Vanderbergh both
 directions; different surname incl. below-threshold Schmidt,
 given-name-only, surname-initial-with-unrelated-given,
-generic-token-only, cross-firm and cleared pass).
-Full regression: 519 passed / 221
+generic-token-only, cross-firm and cleared pass), plus 9
+QA-fix-round-6 regressions (token-present near anchor —
+compound/hyphenated, both-compound, swapped-order and
+surname-alone-vs-compound near surnames with unrelated given
+names blocked in both directions, search still no match below
+the floor, gate 50% possible with anchor reason + audit;
+given-name-only sharing passes for known and unknown given
+names, known middle given name, given name alone;
+documented over-block/residual bounds; phonetic Lee/Leigh +
+Pham/Fam with compatible given name blocked, unrelated-given
+phonetic, same-given Schmidt, different-skeleton same-given
+possible matches, initial-only and phonetic-alone pass;
+org near distinctive Harbourveiw/Acmee alone and with extra
+tokens blocked both directions, generic-only and
+below-threshold org tokens pass; cross-firm and cleared pass).
+Full regression: 528 passed / 221
 skipped (36 files). `tsc --noEmit` clean. Local `next build` fails in this VM even on the unmodified
 production-base worktree (Turbopack cannot resolve `next/package.json`
 from the copied node_modules) — the Vercel Preview build is the build
@@ -242,7 +275,19 @@ and signed-in flows.
   too. That over-blocking is accepted and documented; a lawyer
   clears it. Unrelated names (different surname, no distinctive
   anchor), generic-token-only org sharing, cleared cases and
-  other firms' records do not block (tested).
+  other firms' records do not block (tested). Round-6 bounded
+  residuals, also tested: an unknown middle token is
+  indistinguishable from a compound-surname part, so shared
+  unknown middle tokens over-block ("John Zelda Smith" / "Mary
+  Zelda Jones"); a known-given compound part near-matches only
+  from surname position ("Zelda James-Brown" / "John Jamez"
+  passes, exact James blocks); tokens under 3 letters never
+  token-anchor; a single token matching a first token anchors
+  unless it is a known given name ("Priya" / "Priya Smith"
+  blocks, "Mary" / "Mary Smith" passes); phonetic surnames
+  with unrelated given names ("Zelda Pham" / "Van Fam") and
+  below-threshold Schmidt pass; same-given phonetic-skeleton
+  collisions over-block ("Mary Lee" / "Mary Law").
 - The audit anchor lives in the same Preview store row as the state
   (duplicated outside the state blob): it detects truncation that
   does not also rewrite the anchor, not a full-store rewrite by
@@ -353,3 +398,44 @@ skipped, `tsc --noEmit` clean. Preview only, target null; no
 migration, no promotion, synthetic/Beta unchanged. Signed-in
 live-browser UAT of this round is owed (independent tester /
 parent-arranged), not claimed here.
+
+## QA fix round 6 (2026-12-19, token-present near anchor; loop >3 rounds)
+
+Independent QA verified round 5 but found the same bypass class
+one position over: the near-surname check compared only last
+tokens and token presence was exact-only, so compound/hyphenated
+("John Smith" vs "Zelda Smyth-Jones" / "Zelda Smyth Jones",
+"John Smith-Jones" vs "Zelda Smyth") and swapped-order
+("Smyth Zelda", "Smith John" vs "Zelda Smyth") near surnames
+with unrelated given names passed, while exact counterparts
+blocked. Fix is principled, no dictionary chasing: a
+token-present near anchor in `nameAnchor` — any eligible token
+pair across the names at similarity >=0.8 (same threshold)
+anchors, including both-compound and surname-alone-vs-compound.
+False-positive guards: a first-position pair on both multi-token
+names never anchors (John/Mary/Priya/Zelda given-name-only
+sharing passes — positional, not dictionary-only); known given
+tokens are eligible only in surname position (known middle
+given names pass; Kim anchors from last position against
+Kym-Jones); generic/particle/abbreviation tokens and tokens
+under 3 letters never anchor (Kym/Kim at 3 letters does).
+Secondary: Mary Lee / Mary Leigh searched 69% possible but
+passed the gate (similarity 0.4; Soundex L000/L200 does not
+equate them). Fixed with a phonetic consonant-skeleton surname
+anchor (`phoneticSkeleton`: Lee/Leigh "l", Pham/Fam "fm")
+requiring a compatible given name (exact or diminutive/variant)
+and the possible floor; unrelated-given phonetic pairs
+("Zelda Pham"/"Van Fam") remain a documented residual and
+below-threshold Schmidt still passes even with the same given
+name (skeleton "shmdt" vs Smith "smth"). Org distinctive near
+tokens aligned 0.85 -> 0.8 with short tokens included
+("Harbourveiw" alone/Zebra, "Acmee"/"Zebra Acmee" block both
+directions; generic-only and below-threshold org tokens pass;
+distinctive single-token search scoring uses the same 0.8).
+Bounded over-block/residuals are documented in Limits and
+tested. Regression tests 124-132; conflict suite 184 passed,
+full regression 528 passed / 221 skipped, `tsc --noEmit` clean.
+Preview only, target null; no migration, no promotion,
+synthetic/Beta unchanged. Signed-in live-browser UAT of this
+round is owed (independent tester / parent-arranged), not
+claimed here.
