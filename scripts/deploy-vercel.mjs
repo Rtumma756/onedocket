@@ -98,11 +98,32 @@ const saved = (() => {
   catch { return null; }
 })();
 
+// Slice 3: prisma/schema.prisma crossed 100 KB, so its base64 exceeds
+// the 128 KB single-argv cap of the connector CLI (spawn E2BIG, same
+// limit that excludes package-lock.json). With STRIP_SCHEMA_COMMENTS=1
+// the UPLOADED copy has // comments and blank lines stripped (models
+// unchanged; the committed schema keeps its comments). Quote-aware so
+// string defaults are never touched.
+function stripSchemaComments(text) {
+  return text.split("\n").map((line) => {
+    let inStr = false;
+    for (let i = 0; i < line.length - 1; i++) {
+      if (line[i] === '"' && line[i - 1] !== "\\") inStr = !inStr;
+      if (!inStr && line[i] === "/" && line[i + 1] === "/") return line.slice(0, i).trimEnd();
+    }
+    return line.trimEnd();
+  }).filter((l) => l.trim()).join("\n") + "\n";
+}
+
 const files = listFiles(ROOT).sort();
 console.log(`Uploading ${files.length} files (package-lock.json excluded — see note above)...`);
 const deploymentFiles = [];
 for (const rel of files) {
-  const buf = fs.readFileSync(path.join(ROOT, rel));
+  let buf = fs.readFileSync(path.join(ROOT, rel));
+  if (rel === "prisma/schema.prisma" && process.env.STRIP_SCHEMA_COMMENTS === "1") {
+    buf = Buffer.from(stripSchemaComments(buf.toString("utf-8")));
+    console.log(`  (schema comments stripped for upload: ${buf.length} bytes)`);
+  }
   const sha = createHash("sha1").update(buf).digest("hex");
   console.log(`  ${rel} (${buf.length} bytes)`);
   const res = await callToolWithRetry("upload_file", {
