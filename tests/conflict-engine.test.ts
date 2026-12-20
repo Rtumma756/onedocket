@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addParty, assertNoUnresolvedConflict, caseHistory, createConflictCase,
-  decideCase, dispositionMatch, emptyConflictState, getCaseForActor,
+  decideCase, dispositionMatch, emptyConflictState, gateMatch, getCaseForActor,
   givenNameRelation, listCases, listParties, nameVariants, normalizeName,
   openMatterFromCase, reconstructFromAudit, reopenCase, requestReview,
   scorePartyMatch, searchConflicts, soundex,
@@ -1473,5 +1473,142 @@ describe("QA fix round 4 — one gate predicate: anchor at possible floor, no gi
     });
     expect(merged.parties[0].aliases).toContain("Zelda Smith");
     expect(validateConflictStateIntegrity(merged)).toEqual([]);
+  });
+});
+
+describe("QA fix round 5 — near-surname anchor blocks below the possible floor", () => {
+  function caseOnly(name: string, org = ORG): ConflictState {
+    const s = emptyConflictState();
+    createConflictCase(s, org, paralegal, {
+      title: `Synthetic intake — ${name}`, prospectiveClientName: name,
+    });
+    return s;
+  }
+  // Residual defect: an exact surname anchor blocked below the
+  // possible floor (50), but a NEAR surname anchor (similarity
+  // >= 0.8, Smyth/Smith) with an unrelated given name blended
+  // under 50 and returned null — "Zelda Smyth" bypassed an
+  // unresolved "John Smith" case. Search scoring is unchanged
+  // (still no search match below the floor); only the gate now
+  // keeps the near anchor, reported at the floor.
+  it("119. Zelda Smyth / John Smith blocks both directions; search band unchanged", () => {
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), ORG, "Zelda Smyth"))
+      .toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("Zelda Smyth"), ORG, "John Smith"))
+      .toThrow(/Hard block/);
+    const s = emptyConflictState();
+    const { party } = addParty(s, ORG, lawyer, {
+      kind: "person", displayName: "John Smith", relationship: "client",
+    });
+    // Search unchanged: below the possible floor, no search match.
+    expect(scorePartyMatch({ name: "Zelda Smyth", role: "x" }, party)).toBeNull();
+    const gate = gateMatch({ name: "Zelda Smyth", role: "x" }, party)!;
+    expect(gate.score).toBe(50);
+    expect(gate.band).toBe("possible");
+    expect(gate.basis).toBe("surname_possible");
+    expect(gate.anchor).toMatch(/similar surname “smyth” \/ “smith”/);
+    expect(gate.reasons.join(" ")).toMatch(/flagged for lawyer review/);
+    // The block audit records basis + near anchor.
+    const blocked = caseOnly("John Smith");
+    expect(() => assertNoUnresolvedConflict(blocked, ORG, "Zelda Smyth", paralegal))
+      .toThrow(/Hard block/);
+    expect(blocked.audit[blocked.audit.length - 1].detail.gateBasis)
+      .toBe("surname_possible");
+    expect(blocked.audit[blocked.audit.length - 1].detail.anchor)
+      .toMatch(/similar surname “smyth” \/ “smith”/);
+  });
+  it("120. unrelated given + near surname variants block below the floor (Kym/Kim, Chan/Chen, Smythe, long multi-token)", () => {
+    // Kim/Kym and Chen/Chan sit exactly at the 0.8 threshold.
+    for (const [recorded, alternate] of [
+      ["Mary Kim", "Zelda Kym"], ["Xiu Chen", "Zelda Chan"],
+      ["John Smith", "Zelda Smythe"],
+      ["John Alexander Bartholomew Smith", "Zelda Quintana Featherstone Smyth"],
+    ] as [string, string][]) {
+      expect(() => assertNoUnresolvedConflict(caseOnly(recorded), ORG, alternate))
+        .toThrow(/Hard block/);
+      expect(() => assertNoUnresolvedConflict(caseOnly(alternate), ORG, recorded))
+        .toThrow(/Hard block/);
+      const s = emptyConflictState();
+      const { party } = addParty(s, ORG, lawyer, {
+        kind: "person", displayName: recorded, relationship: "client",
+      });
+      expect(scorePartyMatch({ name: alternate, role: "x" }, party)).toBeNull();
+      expect(gateMatch({ name: alternate, role: "x" }, party)?.score).toBe(50);
+    }
+  });
+  it("121. near surname alone blocks both directions (Smyth, Kym, Bergh/Vanderbergh)", () => {
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), ORG, "Smyth", paralegal))
+      .toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("Smyth"), ORG, "John Smith"))
+      .toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("Mary Kim"), ORG, "Kym"))
+      .toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("Kym"), ORG, "Mary Kim"))
+      .toThrow(/Hard block/);
+    // Particle core/joined near forms anchor the same way.
+    expect(() => assertNoUnresolvedConflict(caseOnly("Jan van der Berg"), ORG, "Bergh"))
+      .toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(caseOnly("Jan van der Berg"), ORG, "Vanderbergh"))
+      .toThrow(/Hard block/);
+    const s = caseOnly("John Smith");
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Smyth", paralegal))
+      .toThrow(/Hard block/);
+    expect(s.audit[s.audit.length - 1].detail.anchor)
+      .toMatch(/similar surname “smyth” \/ “smith”/);
+  });
+  it("122. near distinctive org token below the floor blocks (Northen/Northern)", () => {
+    expect(() => assertNoUnresolvedConflict(
+      caseOnly("Northern Shield Insurance"), ORG,
+      "Zelda Quintana Featherstone Northen",
+    )).toThrow(/Hard block/);
+    expect(() => assertNoUnresolvedConflict(
+      caseOnly("Zelda Quintana Featherstone Northen"), ORG,
+      "Northern Shield Insurance",
+    )).toThrow(/Hard block/);
+    const s = emptyConflictState();
+    const { party } = addParty(s, ORG, lawyer, {
+      kind: "organization", displayName: "Northern Shield Insurance",
+      relationship: "opposing",
+    });
+    expect(scorePartyMatch(
+      { name: "Zelda Quintana Featherstone Northen", role: "x" }, party,
+    )).toBeNull();
+    expect(gateMatch(
+      { name: "Zelda Quintana Featherstone Northen", role: "x" }, party,
+    )?.anchor).toMatch(/shared distinctive token “northen”/);
+  });
+  it("123. different surname, generic-token-only, cross-firm and cleared still pass", () => {
+    // Different surname (incl. below-threshold Schmidt, given-name-only).
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), ORG, "Zelda Jones"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), ORG, "Jones"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), ORG, "Zelda Schmidt"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), ORG, "John Jones"))
+      .not.toThrow();
+    // Surname initial with unrelated given name: unchanged, passes.
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), ORG, "Zelda S"))
+      .not.toThrow();
+    // Generic organisation token alone / generic-only sharing.
+    expect(() => assertNoUnresolvedConflict(caseOnly("Harbourview Developments"), ORG, "Developments"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("Northern Shield Insurance"), ORG, "Insurance"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("Harbourview Developments"), ORG, "Smith Developments"))
+      .not.toThrow();
+    // Cross-firm near-surname / near-surname-alone records do not block.
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), OTHER, "Zelda Smyth"))
+      .not.toThrow();
+    expect(() => assertNoUnresolvedConflict(caseOnly("John Smith"), OTHER, "Smyth"))
+      .not.toThrow();
+    // Cleared case passes for the same near-surname names.
+    const s = emptyConflictState();
+    const c = createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — John Smith", prospectiveClientName: "John Smith",
+    }).conflictCase;
+    decideCase(s, ORG, lawyer, c.id, "cleared", "Lawyer reviewed; different person confirmed.");
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Zelda Smyth")).not.toThrow();
+    expect(() => assertNoUnresolvedConflict(s, ORG, "Smyth")).not.toThrow();
   });
 });

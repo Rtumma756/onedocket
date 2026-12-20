@@ -66,8 +66,11 @@ a legal opinion. Synthetic identities only.
   (>=75), OR (2) a surname/distinctive anchor (same/near surname,
   surname alone at any length, or shared distinctive org token —
   sharing only a generic token like "Developments" never anchors)
-  at the possible floor (score >=50), with an exact
-  surname/distinctive anchor blocking even below that floor.
+  at the possible floor (score >=50), with an exact OR near
+  (similarity >=0.8) surname/distinctive anchor blocking even
+  below that floor (round 5: exact-only below the floor let
+  "Zelda Smyth" — and "Smyth" alone — bypass an unresolved
+  "John Smith" case; near surname alone now anchors too).
   There is deliberately NO given-name similarity condition:
   round 4 showed the same person may be recorded under a wholly
   unrelated given name (Peter/Van Nguyen, Mary/Jiwoo Kim,
@@ -162,7 +165,7 @@ matter stub** (`SYN-M-####`), not a real Matter record.
 
 ## Tests
 
-`tests/conflict-engine.test.ts` — 170 automated scenarios: 8
+`tests/conflict-engine.test.ts` — 175 automated scenarios: 8
 normalisation, 12 search, 10 clearance, 8 gate/bypass, 6 roles, 5
 firm isolation, 6 idempotency, 5 audit/reconstruction, 3 service,
 29 QA-fix-round regressions, 29 QA-fix-round-2 regressions, plus
@@ -190,7 +193,18 @@ band still possible; surname alone Smith/Kim/Chen/Berg/
 Vanderberg both directions; generic-token-only,
 different-surname, cross-firm and cleared pass; HVD acronym
 both directions; alias/matter-ref addition with no recorded
-merge fails closed, legit merge validates). Full regression: 514 passed / 221
+merge fails closed, legit merge validates), plus 5
+QA-fix-round-5 regressions (near-surname anchor below the
+possible floor — Zelda Smyth/John Smith, Zelda Kym/Mary Kim,
+Zelda Chan/Xiu Chen, Zelda Smythe, long multi-token near
+surname, near distinctive org token Northen/Northern — blocked
+in both directions with search still returning no match below
+the floor and the gate reporting 50% possible with the anchor
+reason; near surname alone Smyth/Kym/Bergh/Vanderbergh both
+directions; different surname incl. below-threshold Schmidt,
+given-name-only, surname-initial-with-unrelated-given,
+generic-token-only, cross-firm and cleared pass).
+Full regression: 519 passed / 221
 skipped (36 files). `tsc --noEmit` clean. Local `next build` fails in this VM even on the unmodified
 production-base worktree (Turbopack cannot resolve `next/package.json`
 from the copied node_modules) — the Vercel Preview build is the build
@@ -221,7 +235,7 @@ and signed-in flows.
   lawyer review, the cost of under-blocking is a conflict bypass.
   Since round 3 (one predicate since round 4) the real-path gate
   also blocks surname/distinctive-anchored possible matches at
-  the >=50 floor — exact anchor even below it, no given-name
+  the >=50 floor — exact/near anchor even below it, no given-name
   condition: Jane and Zelda Smith are blocked by an unresolved
   John Smith case even though search still bands them
   "possible", and other same-surname possible matches may block
@@ -311,3 +325,31 @@ Developments in both directions. Regression tests 114-118;
 conflict suite 170 passed, full regression 514 passed / 221
 skipped, `tsc --noEmit` clean. Preview only, target null; no
 migration, no promotion, synthetic/Beta unchanged.
+
+## QA fix round 5 (2026-12-19, residual near-surname close)
+
+One-line residual from round 4: an exact surname anchor blocked
+below the possible floor (50), but a NEAR surname anchor
+(similarity >=0.8, Smyth/Smith) with an unrelated given name
+blended under 50 and returned null — "Zelda Smyth" bypassed an
+unresolved "John Smith" case in both directions, and "Smyth"
+alone did too (the single-token branch of `nameAnchor` was
+exact-only). Fix is the same predicate, no new anchor class:
+`gateMatch` now keeps an exact OR near anchor below the floor
+(`surnameSim >= 0.8`, the same threshold that forms a near
+anchor), reported at the floor (50% possible) with the anchor
+as the reason; and a near surname alone (Smyth, Kym, Bergh /
+Vanderbergh particle forms) anchors at that same threshold.
+Search scoring/bands are unchanged — "Zelda Smyth" still
+returns no search match against "John Smith"; only the
+real-path gate blocks, for lawyer review. The surname-initial
+anchor (0.6, given-name-compatible only) is deliberately
+unchanged and still needs the floor. Different surnames (incl.
+below-threshold Schmidt and given-name-only John Jones),
+generic-token-only sharing, cleared cases and cross-firm
+records still pass (tested). Regression tests 119-123;
+conflict suite 175 passed, full regression 519 passed / 221
+skipped, `tsc --noEmit` clean. Preview only, target null; no
+migration, no promotion, synthetic/Beta unchanged. Signed-in
+live-browser UAT of this round is owed (independent tester /
+parent-arranged), not claimed here.

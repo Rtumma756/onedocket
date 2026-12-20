@@ -1389,6 +1389,23 @@ function nameAnchor(
     if (single === otherSurname || single === otherJoined || single === otherCore) {
       return { description: `surname “${single}”`, surnameSim: 1, givenSim: 0 };
     }
+    // Near surname alone anchors too (QA fix round 5): "Smyth"
+    // alone against an unresolved "John Smith" case is the same
+    // class as the multi-token near-surname anchor below — same
+    // >= 0.8 similarity threshold (Smyth/Smith, Kym/Kim and
+    // Bergh/Berg all sit at 0.8), same fail-safe over-block for
+    // lawyer review. Generic organisation tokens never reach
+    // here (orgLike branch above), and a different surname
+    // ("Jones" vs "John Smith") stays below the threshold.
+    const nearForms = [otherSurname, otherJoined, otherCore];
+    const nearSim = Math.max(...nearForms.map((f) => tokenSimilarity(single, f)));
+    if (nearSim >= 0.8) {
+      const nearForm = nearForms.find((f) => tokenSimilarity(single, f) === nearSim);
+      return {
+        description: `similar surname “${single}” / “${nearForm}”`,
+        surnameSim: nearSim, givenSim: 0,
+      };
+    }
     return null;
   }
   if (qSurname === cSurname || qJoined === cJoined || qCore === cCore
@@ -1437,8 +1454,12 @@ export type GateBasis = "strong" | "surname_possible";
  *  2. a surname/distinctive anchor (same/near surname, surname
  *     alone at any length, or shared distinctive org token) with
  *     a possible-band score at the search floor (>= 50); an exact
- *     surname/distinctive anchor blocks even if the blended score
- *     dips below that floor.
+ *     OR near (similarity >= 0.8) surname/distinctive anchor
+ *     blocks even if the blended score dips below that floor
+ *     (round 5: exact-only below the floor let "Zelda Smyth"
+ *     bypass an unresolved "John Smith" case — the unrelated
+ *     given name dragged the blend under 50 while the near
+ *     surname anchor, the actual evidence, was discarded).
  *  There is deliberately NO given-name similarity condition:
  *  round 4 showed the same person may be recorded under a wholly
  *  unrelated given name (Peter/Van Nguyen, Mary/Jiwoo Kim,
@@ -1474,13 +1495,19 @@ export function gateMatch(
   if (hit && hit.score >= 50) {
     return { ...hit, basis: "surname_possible", anchor: anchor.description };
   }
-  if (anchor.surnameSim === 1) {
-    // Exact surname/distinctive anchor below the possible floor
-    // (long multi-token names can blend under 50): still blocks,
-    // reported at the possible floor with the anchor as the reason.
+  if (anchor.surnameSim >= 0.8) {
+    // Exact or near surname/distinctive anchor below the possible
+    // floor (an unrelated given name, or long multi-token names,
+    // can blend under 50): still blocks, reported at the possible
+    // floor with the anchor as the reason. The >= 0.8 threshold
+    // is the same one nameAnchor uses to form a near anchor, so
+    // this adds no new anchor class — it only stops discarding
+    // a near anchor the exact anchor already survived. The
+    // surname-initial anchor (0.6, given-name-compatible only)
+    // is deliberately unchanged: it still needs the floor.
     return {
       score: 50, band: "possible",
-      reasons: [`Same surname/distinctive anchor (${anchor.description}) — flagged for lawyer review`],
+      reasons: [`Surname/distinctive anchor (${anchor.description}) — flagged for lawyer review`],
       basis: "surname_possible", anchor: anchor.description,
     };
   }
@@ -1513,7 +1540,7 @@ export function gateMatch(
  *  only matches a recorded alias of the case's party still blocks.
  *  The gate predicate is fail-safe (see gateMatch): strong+
  *  (>=75) blocks, and so does a surname/distinctive anchor at
- *  the possible floor (>=50), or an exact anchor below it, with
+ *  the possible floor (>=50), or an exact/near anchor below it, with
  *  no given-name similarity condition (QA fix round 4). Search
  *  bands are unchanged (Jane/John stays "possible" in search),
  *  but Jane Smith IS
