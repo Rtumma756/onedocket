@@ -10,6 +10,7 @@ import {
 } from "../access";
 import { emitOutboxEvent } from "./api-platform";
 import { assertConflictGateForClient } from "./conflict-engine";
+import { CONFLICT_QUARANTINE_LABEL, CONFLICT_QUARANTINE_STATUS } from "../screening-labels";
 import { escapeLikePattern } from "../utils";
 
 export const MATTER_CLASSIFICATIONS = [
@@ -55,9 +56,11 @@ export async function createMatter(db: Db, actor: Actor, input: CreateMatterInpu
       { clientId: "Conflict check has not passed for this client." },
     );
   }
-  // Conflict-engine gate (Preview): an unresolved engine case for this
-  // client name hard-blocks matter creation even if the legacy client
-  // check passed. No engine case = legacy gate above remains the guard.
+  // Conflict-engine gate (Preview) — MANDATORY for every intake: an
+  // unresolved/confirmed engine case hard-blocks matter creation even
+  // if the legacy client check passed, and NO lawyer-cleared engine
+  // case for this client blocks too. There is no autonomous clearance
+  // path; a lawyer must record the clearance decision in Conflicts.
   await assertConflictGateForClient(db, actor, client.name);
   let responsibleLawyerId: string | null = null;
   if (input.responsibleLawyerId) {
@@ -133,6 +136,9 @@ export async function createMatter(db: Db, actor: Actor, input: CreateMatterInpu
 export async function updateMatter(db: Db, actor: Actor, matterId: string, input: Partial<CreateMatterInput>) {
   requireOrgPermission(actor, "matters", "write");
   const { matter } = await matterAccessFor(db, actor, matterId);
+  if (matter.status === CONFLICT_QUARANTINE_STATUS) {
+    throw new ValidationError(CONFLICT_QUARANTINE_LABEL);
+  }
   const title = (input.title ?? matter.title).trim();
   if (!title) throw new ValidationError("Enter a matter title.", { title: "Enter a matter title." });
   const updated = await db.matter.update({
@@ -166,6 +172,12 @@ export async function closeMatter(db: Db, actor: Actor, matterId: string) {
   requireOrgPermission(actor, "matters", "write");
   const { matter } = await matterAccessFor(db, actor, matterId);
   if (matter.status === "closed") throw new ValidationError("This matter is already closed.");
+  // A quarantined (restored/imported) matter cannot be closed to
+  // launder it into the ordinary reopen path — release goes through
+  // the lawyer-clearance gate in reopenMatter only.
+  if (matter.status === CONFLICT_QUARANTINE_STATUS) {
+    throw new ValidationError(CONFLICT_QUARANTINE_LABEL);
+  }
   const updated = await db.matter.update({ where: { id: matter.id }, data: { status: "closed", closedAt: new Date() } });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
@@ -189,16 +201,38 @@ export async function closeMatter(db: Db, actor: Actor, matterId: string) {
   return updated;
 }
 
-/** Reopen a closed matter — an audited event. */
+/** Reopen a closed matter — an audited event. Also the ONLY release
+ *  path for a conflict-quarantined restored/imported matter: release
+ *  requires the client's conflict check to have passed AND a
+ *  lawyer-cleared conflict case in this firm (mandatory gate). The
+ *  same gate applies to reopening any closed matter whose client
+ *  has not passed, so import-then-close-then-reopen cannot bypass it. */
 export async function reopenMatter(db: Db, actor: Actor, matterId: string) {
   requireOrgPermission(actor, "matters", "write");
   const { matter } = await matterAccessFor(db, actor, matterId);
-  if (matter.status !== "closed") throw new ValidationError("Only a closed matter can be reopened.");
+  const quarantined = matter.status === CONFLICT_QUARANTINE_STATUS;
+  if (matter.status !== "closed" && !quarantined) {
+    throw new ValidationError("Only a closed matter can be reopened.");
+  }
+  const client = await db.client.findFirst({
+    where: { id: matter.clientId, organizationId: actor.organizationId },
+  });
+  if (!client) throw new ValidationError("That matter's client does not exist in your firm.");
+  if (quarantined || client.conflictCheckStatus !== "passed") {
+    if (client.conflictCheckStatus !== "passed") {
+      throw new ValidationError(
+        `The conflict check for ${client.name} has not passed (status: ${client.conflictCheckStatus}). ` +
+        "Run the conflict check in Conflicts and have a lawyer record the clearance decision before opening this matter. " +
+        "The system never clears an intake by itself.",
+      );
+    }
+    await assertConflictGateForClient(db, actor, client.name);
+  }
   const updated = await db.matter.update({ where: { id: matter.id }, data: { status: "reopened", closedAt: null } });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
     action: "matter.reopen", entityType: "Matter", entityId: matter.id,
-    before: { status: "closed" }, after: { status: "reopened" },
+    before: { status: matter.status }, after: { status: "reopened" },
   });
   return updated;
 }
@@ -209,6 +243,9 @@ export async function addParticipant(
 ) {
   requireOrgPermission(actor, "matters", "write");
   const { matter } = await matterAccessFor(db, actor, matterId);
+  if (matter.status === CONFLICT_QUARANTINE_STATUS) {
+    throw new ValidationError(CONFLICT_QUARANTINE_LABEL);
+  }
   if (!input.userId && !input.contactId) throw new ValidationError("Choose a firm user or an external contact to add.");
   if (input.userId) {
     const u = await db.user.findFirst({ where: { id: input.userId, organizationId: actor.organizationId } });
@@ -252,6 +289,9 @@ export async function removeParticipant(db: Db, actor: Actor, participantId: str
 export async function addMatterNote(db: Db, actor: Actor, matterId: string, body: string, audience: "internal" | "client" = "internal") {
   requireOrgPermission(actor, "matters", "write");
   const access = await matterAccessFor(db, actor, matterId);
+  if (access.matter.status === CONFLICT_QUARANTINE_STATUS) {
+    throw new ValidationError(CONFLICT_QUARANTINE_LABEL);
+  }
   if (audience === "client" && !access.canSeeInternalNotes) {
     throw new ValidationError("Only the responsible lawyer can share a note with the client.");
   }

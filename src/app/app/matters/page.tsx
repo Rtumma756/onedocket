@@ -15,6 +15,7 @@ export const dynamic = "force-dynamic";
 function statusPill(status: string) {
   if (status === "open") return <Pill tone="green">Open</Pill>;
   if (status === "closed") return <Pill tone="info">Closed</Pill>;
+  if (status === "conflict_quarantine") return <Pill tone="amber">Conflict quarantine</Pill>;
   return <Pill tone="amber">Reopened</Pill>;
 }
 
@@ -68,6 +69,7 @@ async function MattersPageContent({ searchParams }: { searchParams: Promise<{ q?
           <option value="open">Open</option>
           <option value="closed">Closed</option>
           <option value="reopened">Reopened</option>
+          <option value="conflict_quarantine">Conflict quarantine</option>
         </select>
         <select name="classification" defaultValue={classification} aria-label="Filter by area" className="h-10 min-w-0 max-w-full rounded-[8px] border border-[#d9dee6] bg-white px-3 text-[15px]">
           <option value="all">All areas</option>

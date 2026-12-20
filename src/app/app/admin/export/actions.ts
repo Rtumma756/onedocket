@@ -35,7 +35,7 @@ export async function restoreDrillAction(_prev: ActionState, _fd: FormData): Pro
     const total = Object.values(result.counts).reduce((n, c) => n + c, 0);
     return {
       ok: true,
-      message: `Restore drill verified into a new synthetic firm "${result.newOrganizationName}" — ${total} records in ${(result.durationMs / 1000).toFixed(1)}s. Existing firm untouched; restored users cannot sign in.`,
+      message: `Restore drill verified into a new synthetic firm "${result.newOrganizationName}" — ${total} records in ${(result.durationMs / 1000).toFixed(1)}s. Existing firm untouched; restored users cannot sign in. Conflict quarantine: ${result.conflictQuarantine.quarantinedMatters} imported matter(s) blocked and ${result.conflictQuarantine.clientsConflictReset} client conflict status(es) reset — no imported clearance is trusted; a lawyer must clear each client in Conflicts before any matter opens.`,
     };
   } catch (e) { return toActionState(e); }
 }

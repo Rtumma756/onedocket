@@ -9,6 +9,7 @@ import { fmtDateLong } from "@/lib/access";
 export function MatterStatusPill({ status }: { status: string }) {
   if (status === "open") return <Pill tone="green">Open</Pill>;
   if (status === "closed") return <Pill tone="info">Closed</Pill>;
+  if (status === "conflict_quarantine") return <Pill tone="amber">Conflict quarantine</Pill>;
   return <Pill tone="amber">Reopened</Pill>;
 }
 

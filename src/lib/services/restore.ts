@@ -9,6 +9,18 @@
 // synthetic-only in the UI and recorded as BackupRun
 // kind='restore_drill'. It is not a provider PITR restore — provider
 // backup settings remain unevidenced (see export.ts).
+//
+// Conflict gate (QA flag, 2026-12-20): a package carries NO
+// lawyer-cleared conflict case for the new firm, so the mandatory
+// conflict gate applies to restore/import exactly as to intake.
+// Imported conflictCheckStatus is NEVER trusted verbatim (a package
+// claiming "passed" proves nothing in this firm): every imported
+// client restarts at "not_run" with no checked-at timestamp, and
+// every imported matter that was not already closed lands in
+// conflict quarantine — blocked, never auto-cleared. Release is
+// only through reopenMatter after a lawyer records clearance in
+// Conflicts for this firm. Closed matters stay closed and their
+// reopen is gated the same way (client not passed).
 import { randomUUID } from "node:crypto";
 import { writeAuditEvent } from "../audit";
 import { ValidationError, type Actor, type Db } from "../access";
@@ -18,8 +30,39 @@ import {
   BACKUP_HONESTY_LABEL, collectFirmExport, sha256Hex, verifyExportPackage,
 } from "./export";
 
-import { RESTORE_DRILL_LABEL } from "../screening-labels";
+import {
+  CONFLICT_QUARANTINE_LABEL, CONFLICT_QUARANTINE_STATUS, RESTORE_DRILL_LABEL,
+} from "../screening-labels";
 export { RESTORE_DRILL_LABEL } from "../screening-labels";
+
+/** Imported clients never inherit a conflict clearance: whatever the
+ *  package claims, the check has not run in THIS firm. */
+export function restoreClientConflictFields(importedStatus: unknown): {
+  conflictCheckStatus: "not_run"; conflictCheckedAt: null; reset: boolean;
+} {
+  return {
+    conflictCheckStatus: "not_run",
+    conflictCheckedAt: null,
+    reset: typeof importedStatus === "string" && importedStatus !== "not_run",
+  };
+}
+
+/** Imported matters without a lawyer-cleared case in this firm are
+ *  quarantined (blocked) unless already closed. Never auto-cleared,
+ *  never imported as open/reopened. */
+export function restoreMatterConflictFields(
+  importedStatus: unknown, importedNotes: string | null,
+): { status: string; notes: string | null; quarantined: boolean } {
+  if (importedStatus === "closed") {
+    return { status: "closed", notes: importedNotes, quarantined: false };
+  }
+  const note = `[${CONFLICT_QUARANTINE_LABEL}]`;
+  return {
+    status: CONFLICT_QUARANTINE_STATUS,
+    notes: importedNotes ? `${importedNotes}\n\n${note}` : note,
+    quarantined: true,
+  };
+}
 
 type Row = Record<string, unknown>;
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
@@ -48,6 +91,11 @@ export interface RestoreDrillResult {
   verified: true;
   label: string;
   checksum: string;
+  conflictQuarantine: {
+    label: string;
+    quarantinedMatters: number;
+    clientsConflictReset: number;
+  };
 }
 
 export async function restoreDrillFromPackage(
@@ -137,13 +185,17 @@ export async function restoreDrillFromPackage(
     const mapUser = (v: unknown) => (str(v) ? userMap.get(str(v)!) ?? null : null);
 
     const clientMap = new Map<string, string>();
+    let clientsConflictReset = 0;
     for (const c of clients) {
+      const conflict = restoreClientConflictFields(c.conflictCheckStatus);
+      if (conflict.reset) clientsConflictReset++;
       const created = await db.client.create({
         data: {
           organizationId: org.id, type: reqStr(c.type, "client type"),
           name: reqStr(c.name, "client name"), email: str(c.email), phone: str(c.phone),
-          conflictCheckStatus: str(c.conflictCheckStatus) ?? "not_run",
-          conflictCheckedAt: date(c.conflictCheckedAt),
+          // Mandatory gate: imported clearance is never trusted.
+          conflictCheckStatus: conflict.conflictCheckStatus,
+          conflictCheckedAt: conflict.conflictCheckedAt,
           userId: mapUser(c.userId), source: str(c.source) ?? "firm_created",
         },
       });
@@ -159,9 +211,12 @@ export async function restoreDrillFromPackage(
     }
 
     const matterMap = new Map<string, string>();
+    let quarantinedMatters = 0;
     for (const m of matters) {
       const clientId = clientMap.get(reqStr(m.clientId, "matter clientId"));
       if (!clientId) throw new ValidationError("Refusing package: matter references an unknown client.");
+      const conflict = restoreMatterConflictFields(m.status, str(m.notes));
+      if (conflict.quarantined) quarantinedMatters++;
       const created = await db.matter.create({
         data: {
           organizationId: org.id, reference: reqStr(m.reference, "matter reference"),
@@ -169,12 +224,15 @@ export async function restoreDrillFromPackage(
           classification: str(m.classification), jurisdiction: str(m.jurisdiction) ?? "ON",
           court: str(m.court), fileNumber: str(m.fileNumber),
           responsibleLawyerId: mapUser(m.responsibleLawyerId),
-          stage: str(m.stage), status: str(m.status) ?? "open",
+          stage: str(m.stage),
+          // Mandatory gate: quarantined unless already closed.
+          status: conflict.status,
           feeArrangement: str(m.feeArrangement) ?? "Hourly",
           budget: num(m.budget) ?? 0, fixedFee: num(m.fixedFee) ?? 0,
           hourlyRate: num(m.hourlyRate), triggerEvent: str(m.triggerEvent),
           triggerDate: date(m.triggerDate), triggerTime: str(m.triggerTime),
-          notes: str(m.notes), openedAt: date(m.openedAt) ?? startedAt, closedAt: date(m.closedAt),
+          notes: conflict.notes, openedAt: date(m.openedAt) ?? startedAt,
+          closedAt: conflict.quarantined ? null : date(m.closedAt),
         },
       });
       matterMap.set(reqStr(m.id, "matter id"), created.id);
@@ -510,11 +568,17 @@ export async function restoreDrillFromPackage(
         label: RESTORE_DRILL_LABEL, backupLabel: BACKUP_HONESTY_LABEL,
         sourceOrganizationId: manifest.organization.id, newOrganizationId: org.id,
         counts, durationMs, verified: true, checksum,
+        conflictQuarantine: {
+          label: CONFLICT_QUARANTINE_LABEL, quarantinedMatters, clientsConflictReset,
+        },
       },
     });
     return {
       backupRunId: run.id, newOrganizationId: org.id, newOrganizationName: org.name,
       counts, durationMs, verified: true, label: RESTORE_DRILL_LABEL, checksum,
+      conflictQuarantine: {
+        label: CONFLICT_QUARANTINE_LABEL, quarantinedMatters, clientsConflictReset,
+      },
     };
   } catch (e) {
     const message = e instanceof Error ? e.message : "Restore drill failed.";

@@ -8,8 +8,10 @@
 // (org-scoped unique key, JSON body, optimistic version guard) —
 // no schema change. Falls back to per-instance memory only when the
 // delegate is absent (unit-test fakes). Synthetic demo identities are
-// seeded ONLY for the canonical synthetic demo firm (or when
-// CONFLICT_DEMO_SEED=1), never into a real firm.
+// seeded ONLY for the canonical synthetic demo firm, never into a
+// real firm. CONFLICT_DEMO_SEED=1 is a test-only seeding switch: it
+// is honoured only under NODE_ENV=test and can NEVER make another
+// firm a demo firm for DOB purposes (QA flag, 2026-12-20).
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { writeAuditEvent } from "../audit";
@@ -41,11 +43,22 @@ function withLock<T>(organizationId: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export function isConflictDemoOrg(organizationId: string): boolean {
-  if (process.env.CONFLICT_DEMO_SEED === "1") return true;
+export function canonicalConflictDemoOrgId(): string {
   const h = createHash("sha1").update("onedocket-seed:org-harbour-law").digest("hex");
-  const demoOrgId = `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
-  return organizationId === demoOrgId;
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+/** The ONE synthetic demo firm. This — and only this — may hold
+ *  synthetic DOBs. No environment variable can widen it. */
+export function isCanonicalConflictDemoOrg(organizationId: string): boolean {
+  return organizationId === canonicalConflictDemoOrgId();
+}
+export function isConflictDemoOrg(organizationId: string): boolean {
+  if (isCanonicalConflictDemoOrg(organizationId)) return true;
+  // Test-only seeding switch (unit tests use throwaway org ids).
+  // In Preview/Production (NODE_ENV=production) CONFLICT_DEMO_SEED
+  // has no effect at all: it cannot seed synthetic identities into
+  // a real firm and cannot disable the DOB refusal below.
+  return process.env.CONFLICT_DEMO_SEED === "1" && process.env.NODE_ENV === "test";
 }
 
 function seedSynthetic(state: ConflictState, orgId: string): void {
@@ -534,7 +547,10 @@ async function savePrismaDiff(
   });
 }
 function assertNoRealDob(actor: Actor, dob: string | null | undefined): void {
-  if (dob && !isConflictDemoOrg(actor.organizationId)) {
+  // Canonical demo firm ONLY — deliberately not isConflictDemoOrg,
+  // so CONFLICT_DEMO_SEED can never disable this refusal outside
+  // the synthetic demo firm (QA flag, 2026-12-20).
+  if (dob && !isCanonicalConflictDemoOrg(actor.organizationId)) {
     throw new ValidationError(
       "Real dates of birth are not stored until the privacy review is complete — " +
       "leave DOB blank. Matching runs on names, aliases and org identifiers.",

@@ -199,7 +199,7 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {matter.status === "open" ? <Pill tone="green">Open</Pill> : matter.status === "closed" ? <Pill tone="info">Closed</Pill> : <Pill tone="amber">Reopened</Pill>}
+            {matter.status === "open" ? <Pill tone="green">Open</Pill> : matter.status === "closed" ? <Pill tone="info">Closed</Pill> : matter.status === "conflict_quarantine" ? <Pill tone="amber">Conflict quarantine</Pill> : <Pill tone="amber">Reopened</Pill>}
             {canWrite && <Link href={`/app/matters/${matter.id}/edit`}><Button variant="secondary">Edit</Button></Link>}
           </div>
         </div>
@@ -578,7 +578,18 @@ export default async function MatterDetailPage({ params }: { params: Promise<{ i
         </Card>
         <Card>
           <h2>Closure</h2>
-          {matter.status === "closed" ? (
+          {matter.status === "conflict_quarantine" ? (
+            <>
+              <p className="text-[15px]">This restored/imported matter is in conflict quarantine: no lawyer-cleared conflict case exists for this client in this firm yet, so it cannot open, be edited or be closed to bypass the gate. Run the conflict check in Conflicts and have a lawyer record the clearance decision, then release it here. The system never clears an intake by itself.</p>
+              {canWrite && (
+                <div className="mt-3">
+                  <ActionForm action={reopenMatterAction} submitLabel="Release quarantine (lawyer-cleared only)">
+                    <input type="hidden" name="matterId" value={matter.id} />
+                  </ActionForm>
+                </div>
+              )}
+            </>
+          ) : matter.status === "closed" ? (
             <>
               <p className="text-[15px]">Closed {fmtDateLong(matter.closedAt, orgTimezone)}. The matter stays readable; reopening is recorded in the audit log.</p>
               {canWrite && (
