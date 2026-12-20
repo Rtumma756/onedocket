@@ -2073,6 +2073,8 @@ model ElectronicTransferRequisition {
   requisitionedAt         DateTime
   signatureAttestation    String?
   signedAt                DateTime?
+  signedById              String?   @db.Uuid
+  version                 Int       @default(1) // H2 optimistic-concurrency guard
   enteredById             String?   @db.Uuid
   enteredAt               DateTime?
   entryReference          String?

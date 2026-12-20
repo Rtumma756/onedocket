@@ -933,6 +933,20 @@ async function fanOutEvent(
  *  Delivery itself happens on drain (daily cron / manual), never inline
  *  in the request that caused the event. */
 export async function emitOutboxEvent(db: Db, input: OutboxEmitInput): Promise<{ eventId: string; deliveries: number; deduped?: boolean }> {
+  // H2: dedupe check-then-create must be atomic cross-instance.
+  // With a dedupeKey, serialize on a pg advisory xact lock inside a
+  // transaction so two concurrent emits cannot both pass the check.
+  const client = db as unknown as { $transaction?: unknown };
+  if (input.dedupeKey && typeof client.$transaction === "function") {
+    return (db as { $transaction: (f: (tx: Db) => Promise<{ eventId: string; deliveries: number; deduped?: boolean }>) => Promise<{ eventId: string; deliveries: number; deduped?: boolean }> })
+      .$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`outbox:${input.organizationId}:${input.type}:${input.entityId ?? ""}:${input.dedupeKey}`}))`;
+        return emitOutboxEventInner(tx, input);
+      });
+  }
+  return emitOutboxEventInner(db, input);
+}
+async function emitOutboxEventInner(db: Db, input: OutboxEmitInput): Promise<{ eventId: string; deliveries: number; deduped?: boolean }> {
   if (input.dedupeKey) {
     const existing = await db.outboxEvent.findFirst({
       where: {

@@ -542,8 +542,11 @@ describe("slice3 QA fix round (H1,H3,M2-M5,M8,H2/M1)", () => {
     const svc = readFileSync(path.join(process.cwd(), "src/lib/services/trust-slice3.ts"), "utf8");
     // M1: synthetic subtraction is Preview-only.
     expect(svc).toMatch(/persisted \? 0n : state\.requisitions/);
-    // H2: save before flush, dedupe key passed to the outbox.
-    expect(svc.indexOf("await saveSlice3(db, ctx);\n      await flushEvents")).toBeGreaterThan(-1);
+    // H2 rework: row-diff save inside the mutation transaction,
+    // webhook flush only after commit, dedupe key to the outbox.
+    expect(svc).toMatch(/await saveSlice3\(tx, ctx, before\)/);
+    expect(svc.indexOf("await flushEvents(db, actor, ctx, eventsBefore)"))
+      .toBeGreaterThan(svc.indexOf("result = await inTx(db"));
     expect(svc).toMatch(/dedupeKey: event\.dedupeKey/);
     const api = readFileSync(path.join(process.cwd(), "src/lib/services/api-platform.ts"), "utf8");
     expect(api).toMatch(/payload: \{ path: \["dedupeKey"\]/);

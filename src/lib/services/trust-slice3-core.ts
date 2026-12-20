@@ -81,7 +81,8 @@ export interface Requisition {
   creditAccountHolder: string; clientId: string; matterId: string;
   purposeCode: string; purposeDetail: string | null;
   requisitionedById: string; requisitionedAt: string;
-  signatureAttestation: string | null; signedAt: string | null;
+  signatureAttestation: string | null; signedAt: string | null; signedById: string | null;
+  version: number; // H2 optimistic-concurrency version (persisted mode)
   enteredById: string | null; enteredAt: string | null; entryReference: string | null;
   authorizedById: string | null; authorizedAt: string | null; authorizerSignature: string | null;
   executedAt: string | null; executedById: string | null; bankReference: string | null;
@@ -153,6 +154,7 @@ export function slice3Id(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}${idCounter.toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 function touch(r: Requisition, actor: Slice3Actor, action: string, now?: Date, detail?: string) {
+  r.version = (r.version ?? 0) + 1;
   r.updatedAt = nowIso(now);
   r.history.push({ at: r.updatedAt, actorId: actor.userId, action, detail });
 }
@@ -245,12 +247,28 @@ export interface GrantAuthorityInput {
   userId: string; perTransactionCapCents: bigint; aggregateCapCents: bigint;
   bondingInsurer: string; bondingPolicyRef: string; bondedAmountCents: bigint;
   authorityDocumentReference: string; effectiveFrom: Date; effectiveTo: Date;
+  targetIsLicensee?: boolean; // M7: authority is a non-licensee instrument
 }
 export function grantSigningAuthority(
   state: Slice3State, orgId: string, actor: Slice3Actor, input: GrantAuthorityInput, now?: Date,
 ): SigningAuthority {
   if (!actor.roles.includes("Firm Owner")) {
     block("owner_only", "Only the Firm Owner grants a SigningAuthority.");
+  }
+  if (input.userId === actor.userId) {
+    block("self_grant", "Blocked: a SigningAuthority cannot be granted to yourself.");
+  }
+  if (input.targetIsLicensee) {
+    block("licensee_grant", "Blocked: a SigningAuthority is a non-licensee enter-only instrument — licensees enter under their licence, so no authority is granted to a licensee.");
+  }
+  // M5 cap-splitting: one non-revoked authority per person per
+  // overlapping window. A second overlapping grant would let caps be
+  // split across authorities; revoke/expire the first instead.
+  const overlap = state.authorities.some((a) =>
+    a.organizationId === orgId && a.userId === input.userId && !a.revokedAt &&
+    new Date(a.effectiveFrom) <= input.effectiveTo && input.effectiveFrom <= new Date(a.effectiveTo));
+  if (overlap) {
+    block("authority_overlap", "Blocked: this person already holds a SigningAuthority covering part of that window. One authority per person at a time (caps cannot be split across authorities) — revoke or let the existing authority expire first.");
   }
   if (input.perTransactionCapCents <= 0n || input.aggregateCapCents <= 0n) {
     block("cap", "Per-transaction and aggregate caps must be greater than zero.");
@@ -340,14 +358,22 @@ export function assertMayEnter(
     block("authority_missing", "Blocked: a non-licensee needs an active SigningAuthority (with bonding) before entering an electronic transfer.");
   }
   const a = authority!;
-  if (amountCents > BigInt(a.perTransactionCapCents)) {
+  // M5 defence-in-depth for legacy rows: caps are the MOST
+  // restrictive across every active authority for this person and
+  // monthly use sums across ALL of their authorities, so splitting
+  // entries across authorities can never raise either cap.
+  const actives = any.filter((x) => !x.revokedAt &&
+    new Date(x.effectiveFrom) <= at && at <= new Date(x.effectiveTo));
+  const perTxnCap = actives.reduce((m, x) => BigInt(x.perTransactionCapCents) < m ? BigInt(x.perTransactionCapCents) : m, BigInt(a.perTransactionCapCents));
+  const aggregateCap = actives.reduce((m, x) => BigInt(x.aggregateCapCents) < m ? BigInt(x.aggregateCapCents) : m, BigInt(a.aggregateCapCents));
+  if (amountCents > perTxnCap) {
     block("per_txn_cap", "Blocked: this amount is over your SigningAuthority per-transaction cap.");
   }
   const month = torontoMonthString(at);
-  const usedThisMonth = a.uses
+  const usedThisMonth = any.flatMap((x) => x.uses)
     .filter((u) => torontoMonthString(new Date(u.at)) === month)
     .reduce((s, u) => s + BigInt(u.amountCents), 0n);
-  if (usedThisMonth + amountCents > BigInt(a.aggregateCapCents)) {
+  if (usedThisMonth + amountCents > aggregateCap) {
     block("aggregate_cap", "Blocked: this amount would exceed your SigningAuthority aggregate cap for this calendar month (firm policy period).");
   }
   a.uses.push({ at: at.toISOString(), requisitionId, amountCents: amountCents.toString(), action: "enter" });
@@ -423,7 +449,13 @@ export function createRequisition(
     block("masked", "Store only the last 4 digits of the credit account (masked) — never the full account number.");
   }
   if (!input.purposeCode.trim()) block("purpose", "Purpose is mandatory on every trust disbursement.");
-  state.sequence += 1;
+  // H2: sequence derives from the highest existing number as well
+  // as the counter, so a reload with gaps cannot reissue a number
+  // (unique org+number index is the DB backstop).
+  const maxSuffix = state.requisitions
+    .filter((x) => x.organizationId === orgId)
+    .reduce((m, x) => Math.max(m, Number(x.number.replace(/^9A-/, "")) || 0), 0);
+  state.sequence = Math.max(state.sequence, maxSuffix) + 1;
   const r: Requisition = {
     id: slice3Id("form9a"), organizationId: orgId,
     number: `9A-${String(state.sequence).padStart(4, "0")}`,
@@ -433,7 +465,7 @@ export function createRequisition(
     clientId: input.clientId, matterId: input.matterId,
     purposeCode: input.purposeCode.trim(), purposeDetail: input.purposeDetail?.trim() || null,
     requisitionedById: actor.userId, requisitionedAt: nowIso(now),
-    signatureAttestation: null, signedAt: null,
+    signatureAttestation: null, signedAt: null, signedById: null, version: 0,
     enteredById: null, enteredAt: null, entryReference: null,
     authorizedById: null, authorizedAt: null, authorizerSignature: null,
     executedAt: null, executedById: null, bankReference: null,
@@ -454,7 +486,7 @@ export function signRequisition(
   const r = getRequisition(state, orgId, id);
   if (r.status !== "draft") block("state", `Only a draft requisition can be signed (this one is ${r.status}).`);
   if (!signature.trim()) block("signature", "Type your signature attestation to sign the Form 9A requisition.");
-  r.signatureAttestation = signature.trim(); r.signedAt = nowIso(now); r.status = "signed";
+  r.signatureAttestation = signature.trim(); r.signedAt = nowIso(now); r.signedById = actor.userId; r.status = "signed";
   touch(r, actor, "signed", now, SLICE3_SIGNATURE_LABEL);
   return r;
 }

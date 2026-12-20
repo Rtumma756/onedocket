@@ -16,8 +16,10 @@
 // outbox events (existing api-platform infra, idempotent fan-out).
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, requireOrgPermission, ValidationError, type Actor, type Db,
+  matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere,
+  type Actor, type Db,
 } from "../access";
+import { hasPermission, PermissionDeniedError } from "../permissions";
 import { emitOutboxEvent } from "./api-platform";
 import {
   accountBalances, assertAvailable, clientBalanceCents, inTx, isLicensee,
@@ -56,7 +58,8 @@ export const SLICE3_MIGRATION_PENDING_LABEL =
 // ---------- store ----------
 type Delegate = {
   findMany: (args: unknown) => Promise<Record<string, unknown>[]>;
-  upsert: (args: unknown) => Promise<unknown>;
+  create: (args: unknown) => Promise<unknown>;
+  updateMany: (args: unknown) => Promise<{ count: number }>;
   deleteMany: (args: unknown) => Promise<unknown>;
 };
 function delegate(db: Db, name: string): Delegate {
@@ -110,49 +113,96 @@ async function loadPrismaState(db: Db, orgId: string): Promise<Slice3State> {
   state.reviewTasks = tasks.map((r) => mapDates(r, ["dueAt", "createdAt"])) as unknown as Slice3State["reviewTasks"];
   state.alerts = alerts.map((r) => mapDates(r, ["createdAt"])) as unknown as Slice3State["alerts"];
   state.events = events.map((r) => mapDates(r, ["createdAt"])) as unknown as Slice3State["events"];
-  state.sequence = state.requisitions.length;
+  for (const r of state.requisitions) {
+    if (typeof r.version !== "number") r.version = 1;
+    if (r.signedById === undefined) r.signedById = null;
+  }
+  state.sequence = state.requisitions.reduce(
+    (m, r) => Math.max(m, Number(r.number.replace(/^9A-/, "")) || 0), 0);
   return state;
 }
 
-async function savePrismaState(db: Db, state: Slice3State): Promise<void> {
-  const upsertAll = async (name: string, rows: Record<string, unknown>[]) => {
-    for (const row of rows) {
-      await delegate(db, name).upsert({
-        where: { id: row.id }, create: row, update: row,
-      });
-    }
-  };
-  await upsertAll("electronicTransferRequisition", state.requisitions.map((r) => ({
+// H2 row-level persistence: only new/changed rows are written, inside
+// the caller's transaction, and requisition updates carry an
+// optimistic version guard (updateMany where id+old version). A
+// concurrent writer that slipped past the org advisory lock fails
+// closed with a concurrency error instead of silently overwriting.
+type Row = Record<string, unknown>;
+const COLLECTIONS: {
+  key: keyof Slice3State; delegate: string; convert: (r: never) => Row;
+}[] = [
+  { key: "requisitions", delegate: "electronicTransferRequisition", convert: (r: Slice3State["requisitions"][number]) => ({
     ...r, amountCents: BigInt(r.amountCents),
     requisitionedAt: new Date(r.requisitionedAt), signedAt: dateOrNull(r.signedAt),
     enteredAt: dateOrNull(r.enteredAt), authorizedAt: dateOrNull(r.authorizedAt),
     executedAt: dateOrNull(r.executedAt), reviewDueAt: dateOrNull(r.reviewDueAt),
     failedAt: dateOrNull(r.failedAt), valueDate: dateOrNull(r.valueDate),
     createdAt: new Date(r.createdAt), updatedAt: new Date(r.updatedAt),
-  })) as unknown as Record<string, unknown>[]);
-  await upsertAll("bankConfirmation", state.confirmations.map((c) => ({
+  }) },
+  { key: "confirmations", delegate: "bankConfirmation", convert: (c: Slice3State["confirmations"][number]) => ({
     ...c, amountCents: BigInt(c.amountCents), bankExecutedAt: new Date(c.bankExecutedAt),
     receivedAt: new Date(c.receivedAt), reviewedAt: dateOrNull(c.reviewedAt),
     createdAt: new Date(c.createdAt),
-  })) as unknown as Record<string, unknown>[]);
-  await upsertAll("signingAuthority", state.authorities.map((a) => ({
+  }) },
+  { key: "authorities", delegate: "signingAuthority", convert: (a: Slice3State["authorities"][number]) => ({
     ...a, perTransactionCapCents: BigInt(a.perTransactionCapCents),
     aggregateCapCents: BigInt(a.aggregateCapCents), bondedAmountCents: BigInt(a.bondedAmountCents),
     effectiveFrom: new Date(a.effectiveFrom), effectiveTo: new Date(a.effectiveTo),
     revokedAt: dateOrNull(a.revokedAt), createdAt: new Date(a.createdAt),
-  })) as unknown as Record<string, unknown>[]);
-  await upsertAll("trustSourceDocument", state.sourceDocuments.map((d) => ({
+  }) },
+  { key: "sourceDocuments", delegate: "trustSourceDocument", convert: (d: Slice3State["sourceDocuments"][number]) => ({
     ...d, createdAt: new Date(d.createdAt),
-  })) as unknown as Record<string, unknown>[]);
-  await upsertAll("trustReviewTask", state.reviewTasks.map((t) => ({
+  }) },
+  { key: "reviewTasks", delegate: "trustReviewTask", convert: (t: Slice3State["reviewTasks"][number]) => ({
     ...t, dueAt: new Date(t.dueAt), createdAt: new Date(t.createdAt),
-  })) as unknown as Record<string, unknown>[]);
-  await upsertAll("trustSlice3Alert", state.alerts.map((a) => ({
+  }) },
+  { key: "alerts", delegate: "trustSlice3Alert", convert: (a: Slice3State["alerts"][number]) => ({
     ...a, createdAt: new Date(a.createdAt),
-  })) as unknown as Record<string, unknown>[]);
-  await upsertAll("trustEventLog", state.events.map((e) => ({
+  }) },
+  { key: "events", delegate: "trustEventLog", convert: (e: Slice3State["events"][number]) => ({
     ...e, createdAt: new Date(e.createdAt),
-  })) as unknown as Record<string, unknown>[]);
+  }) },
+];
+export function snapshotSlice3(state: Slice3State): Map<string, string> {
+  const snap = new Map<string, string>();
+  for (const c of COLLECTIONS) {
+    for (const row of state[c.key] as { id: string }[]) {
+      snap.set(`${c.key}:${row.id}`, JSON.stringify(row));
+    }
+  }
+  return snap;
+}
+async function savePrismaDiff(
+  db: Db, before: Map<string, string>, state: Slice3State,
+): Promise<void> {
+  for (const c of COLLECTIONS) {
+    for (const row of state[c.key] as { id: string; version?: number }[]) {
+      const prior = before.get(`${c.key}:${row.id}`);
+      const nowJson = JSON.stringify(row);
+      if (prior === nowJson) continue;
+      const data = c.convert(row as never);
+      if (prior === undefined) {
+        // create (never upsert): number/idempotency/dedupe unique
+        // indexes fail closed on a concurrent duplicate.
+        try {
+          await delegate(db, c.delegate).create({ data });
+        } catch (e) {
+          if (c.key === "events" && (e as { code?: string }).code === "P2002") continue;
+          throw e;
+        }
+      } else {
+        const priorRow = JSON.parse(prior) as { version?: number };
+        const where: Row = { id: row.id };
+        if (c.key === "requisitions") where.version = priorRow.version ?? 1;
+        const res = await delegate(db, c.delegate).updateMany({ where, data });
+        if (res.count === 0) {
+          throw new ValidationError(
+            "Blocked: this Form 9A record was changed by someone else at the same time (version check). Reload and try again — nothing was overwritten.",
+          );
+        }
+      }
+    }
+  }
 }
 
 export interface Slice3Context { state: Slice3State; persisted: boolean }
@@ -164,8 +214,10 @@ export async function loadSlice3(db: Db, orgId: string): Promise<Slice3Context> 
   if (!state) { state = emptySlice3State(); memoryStores.set(orgId, state); }
   return { state, persisted: false };
 }
-async function saveSlice3(db: Db, ctx: Slice3Context): Promise<void> {
-  if (ctx.persisted) await savePrismaState(db, ctx.state);
+async function saveSlice3(
+  db: Db, ctx: Slice3Context, before: Map<string, string>,
+): Promise<void> {
+  if (ctx.persisted) await savePrismaDiff(db, before, ctx.state);
 }
 
 async function slice3Actor(db: Db, actor: Actor): Promise<Slice3Actor> {
@@ -233,10 +285,9 @@ async function flushEvents(db: Db, actor: Actor, ctx: Slice3Context, beforeCount
 
 /** H2 (Preview + same-instance persisted): serialize Slice 3
  *  mutations per firm so two concurrent authorizations cannot both
- *  pass the overdraw check on stale availability. Cross-instance
- *  persisted concurrency still needs the transaction rework labelled
- *  migration-blocked in the delivery doc — this lock does not claim
- *  to fix that. */
+ *  pass the overdraw check on stale availability. Persisted mode
+ *  additionally takes a cross-instance pg advisory xact lock inside
+ *  one transaction per mutation (H2 rework). */
 const slice3Locks = new Map<string, Promise<unknown>>();
 export function withSlice3Lock<T>(organizationId: string, fn: () => Promise<T>): Promise<T> {
   const prior = slice3Locks.get(organizationId) ?? Promise.resolve();
@@ -245,23 +296,75 @@ export function withSlice3Lock<T>(organizationId: string, fn: () => Promise<T>):
   return next;
 }
 
+// M7 RBAC shape: Lawyer/Managing Partner hold trust-approve but not
+// trust-write in the global matrix (segregation elsewhere). For Form
+// 9A a licensee approver must also be able to create/sign/enter/
+// execute/confirm (single-licensee mode), so Slice 3 write accepts
+// trust-write OR (licensee + trust-approve) — without widening the
+// global matrix for other trust paths. Grant/revoke additionally
+// require trust-admin (Firm Owner holds it).
+export async function requireSlice3Write(db: Db, actor: Actor): Promise<void> {
+  if (hasPermission(actor.roles, "trust", "write")) return;
+  if (hasPermission(actor.roles, "trust", "approve") && await isLicensee(db, actor.userId)) return;
+  throw new PermissionDeniedError("trust.write",
+    "Your role does not allow this Form 9A action. Licensees with a trust-approve role and trust-write staff can prepare/enter Form 9A records.");
+}
+export function requireSlice3Admin(actor: Actor): void {
+  requireOrgPermission(actor, "trust", "admin");
+}
+
 async function run<T>(
   db: Db, actor: Actor, action: string,
-  fn: (ctx: Slice3Context, me: Slice3Actor) => Promise<T> | T,
+  fn: (ctx: Slice3Context, me: Slice3Actor, tx: Db) => Promise<T> | T,
+  requisitionId?: string,
 ): Promise<T> {
-  return withSlice3Lock(actor.organizationId, async () => {
-    const ctx = await loadSlice3(db, actor.organizationId);
-    const me = await slice3Actor(db, actor);
+  const execute = async (tx: Db, persisted: boolean): Promise<T> => {
+    const ctx = persisted
+      ? { state: await loadPrismaState(tx, actor.organizationId), persisted: true }
+      : await loadSlice3(tx, actor.organizationId);
+    // M6: every requisition mutation re-checks within-firm matter
+    // access for THAT requisition's matter, not just create.
+    if (requisitionId) {
+      const r = getRequisition(ctx.state, actor.organizationId, requisitionId);
+      await matterAccessFor(tx, actor, r.matterId);
+    }
+    const me = await slice3Actor(tx, actor);
     const alertsBefore = ctx.state.alerts.length;
     const eventsBefore = ctx.state.events.length;
+    const before = snapshotSlice3(ctx.state);
+    const result = await fn(ctx, me, tx);
+    await saveSlice3(tx, ctx, before);
+    // Stash for post-commit fan-out/notify/audit.
+    (execute as { last?: unknown }).last = { ctx, alertsBefore, eventsBefore, result };
+    return result;
+  };
+  return withSlice3Lock(actor.organizationId, async () => {
     try {
-      const result = await fn(ctx, me);
-      // H2: persist BEFORE webhook fan-out (previously flush-then-save
-      // duplicated events when the save failed and the caller
-      // retried), then persist the delivery flags after fan-out.
-      await saveSlice3(db, ctx);
+      let result: T;
+      if (await slice3Available(db)) {
+        // H2: ONE transaction per mutation — org advisory lock
+        // (cross-instance), state load, core mutation, reservation/
+        // ledger writes inside fn, row-diff save with version guard.
+        // Any failure rolls back everything; webhook fan-out happens
+        // only after commit, deduped by event dedupeKey.
+        result = await inTx(db, async (tx) => {
+          await lockScopes(tx, actor.organizationId, { customKeys: ["slice3-form9a"] });
+          return execute(tx, true);
+        });
+      } else {
+        result = await execute(db, false);
+      }
+      const last = (execute as { last?: { ctx: Slice3Context; alertsBefore: number; eventsBefore: number } }).last!;
+      const { ctx, alertsBefore, eventsBefore } = last;
       await flushEvents(db, actor, ctx, eventsBefore);
-      if (ctx.persisted && ctx.state.events.length > eventsBefore) await saveSlice3(db, ctx);
+      if (ctx.persisted && ctx.state.events.length > eventsBefore) {
+        const before = snapshotSlice3(ctx.state);
+        // delivery flags changed in memory; persist just those rows
+        for (const e of ctx.state.events.slice(eventsBefore)) {
+          before.set(`events:${e.id}`, JSON.stringify({ ...e, delivery: "preview_log_only" }));
+        }
+        await savePrismaDiff(db, before, ctx.state).catch(() => undefined);
+      }
       await notifyAlerts(db, actor, ctx, alertsBefore);
       const entityId = (result as { id?: string })?.id ?? null;
       await audit(db, actor, action, entityId, { persisted: ctx.persisted });
@@ -279,32 +382,58 @@ async function run<T>(
 export async function getSlice3Overview(db: Db, actor: Actor) {
   requireFirmTrustRead(actor);
   return withSlice3Lock(actor.organizationId, async () => {
-  const ctx = await loadSlice3(db, actor.organizationId);
-  const alertsBefore = ctx.state.alerts.length;
-  const eventsBefore = ctx.state.events.length;
-  // Escalation sweep on page/overview load (no cron — labelled in UI;
-  // born-overdue confirmations already alerted at upload, H1).
-  escalateOverdueReviews(ctx.state, actor.organizationId);
-  await saveSlice3(db, ctx);
-  await flushEvents(db, actor, ctx, eventsBefore);
-  if (ctx.persisted && ctx.state.events.length > eventsBefore) await saveSlice3(db, ctx);
-  await notifyAlerts(db, actor, ctx, alertsBefore);
-  return {
-    persisted: ctx.persisted,
-    requisitions: [...ctx.state.requisitions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    confirmations: ctx.state.confirmations,
-    authorities: ctx.state.authorities,
-    sourceDocuments: ctx.state.sourceDocuments,
-    reviewTasks: ctx.state.reviewTasks.filter((t) => t.status === "open"),
-    alerts: [...ctx.state.alerts].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30),
-    events: [...ctx.state.events].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30),
-  };
+    const sweep = async (tx: Db, persisted: boolean) => {
+      const ctx = persisted
+        ? { state: await loadPrismaState(tx, actor.organizationId), persisted: true }
+        : await loadSlice3(tx, actor.organizationId);
+      const alertsBefore = ctx.state.alerts.length;
+      const eventsBefore = ctx.state.events.length;
+      const before = snapshotSlice3(ctx.state);
+      escalateOverdueReviews(ctx.state, actor.organizationId);
+      await saveSlice3(tx, ctx, before);
+      return { ctx, alertsBefore, eventsBefore };
+    };
+    const { ctx, alertsBefore, eventsBefore } = await slice3Available(db)
+      ? await inTx(db, async (tx) => {
+          await lockScopes(tx, actor.organizationId, { customKeys: ["slice3-form9a"] });
+          return sweep(tx, true);
+        })
+      : await sweep(db, false);
+    await flushEvents(db, actor, ctx, eventsBefore);
+    await notifyAlerts(db, actor, ctx, alertsBefore);
+    // M6: within-firm visibility — only requisitions on matters the
+    // actor may see; Owner alerts only to Firm Owner (or the named
+    // user); authorities only to Firm Owner or the holder.
+    const visibleMatters = await db.matter.findMany({
+      where: visibleMattersWhere(actor), select: { id: true },
+    }).catch(() => [] as { id: string }[]);
+    const matterIds = new Set(visibleMatters.map((m) => m.id));
+    const firmWide = actor.roles.includes("Firm Owner") || actor.roles.includes("Managing Partner");
+    const requisitions = ctx.state.requisitions
+      .filter((r) => firmWide || matterIds.has(r.matterId))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const reqIds = new Set(requisitions.map((r) => r.id));
+    const isOwner = actor.roles.includes("Firm Owner");
+    return {
+      persisted: ctx.persisted,
+      requisitions,
+      confirmations: ctx.state.confirmations.filter((c) => reqIds.has(c.requisitionId)),
+      authorities: ctx.state.authorities.filter((a) => isOwner || a.userId === actor.userId),
+      sourceDocuments: ctx.state.sourceDocuments.filter((d) => d.requisitionId && reqIds.has(d.requisitionId)),
+      reviewTasks: ctx.state.reviewTasks.filter((t) => t.status === "open" && reqIds.has(t.requisitionId)),
+      alerts: [...ctx.state.alerts]
+        .filter((a) => a.forUserId === actor.userId || (a.forRole === "owner" ? isOwner : a.requisitionId ? reqIds.has(a.requisitionId) : isOwner))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30),
+      events: [...ctx.state.events]
+        .filter((e) => reqIds.has(e.entityId))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30),
+    };
   });
 }
 
 // ---------- mutations ----------
 export async function createForm9a(db: Db, actor: Actor, input: Parameters<typeof coreCreate>[3]) {
-  requireOrgPermission(actor, "trust", "write");
+  await requireSlice3Write(db, actor);
   const access = await matterAccessFor(db, actor, input.matterId);
   if (access.matter.clientId !== input.clientId) {
     throw new ValidationError("That matter belongs to a different client — the requisition client must match the matter.");
@@ -319,23 +448,23 @@ export async function createForm9a(db: Db, actor: Actor, input: Parameters<typeo
 }
 
 export async function signForm9a(db: Db, actor: Actor, id: string, signature: string) {
-  requireOrgPermission(actor, "trust", "write");
+  await requireSlice3Write(db, actor);
   return run(db, actor, "trust.form9a.signed", (ctx, me) =>
-    coreSign(ctx.state, actor.organizationId, me, id, signature));
+    coreSign(ctx.state, actor.organizationId, me, id, signature), id);
 }
 
 export async function addForm9aSourceDoc(
   db: Db, actor: Actor, input: { requisitionId: string; docType: string; reference: string },
 ) {
-  requireOrgPermission(actor, "trust", "write");
+  await requireSlice3Write(db, actor);
   return run(db, actor, "trust.form9a.source_doc", (ctx, me) =>
-    coreAddDoc(ctx.state, actor.organizationId, me, input));
+    coreAddDoc(ctx.state, actor.organizationId, me, input), input.requisitionId);
 }
 
 export async function enterForm9a(db: Db, actor: Actor, id: string, entryReference: string) {
-  requireOrgPermission(actor, "trust", "write");
+  await requireSlice3Write(db, actor);
   return run(db, actor, "trust.form9a.entered", (ctx, me) =>
-    coreEnter(ctx.state, actor.organizationId, me, id, { entryReference }));
+    coreEnter(ctx.state, actor.organizationId, me, id, { entryReference }), id);
 }
 
 /** Availability per scope: real derived balances (read-only) minus
@@ -390,13 +519,13 @@ export async function form9aAvailability(
 
 export async function authorizeForm9a(db: Db, actor: Actor, id: string, signature: string) {
   requireOrgPermission(actor, "trust", "approve");
-  return run(db, actor, "trust.form9a.authorized", async (ctx, me) => {
+  return run(db, actor, "trust.form9a.authorized", async (ctx, me, tx) => {
     const r = getRequisition(ctx.state, actor.organizationId, id);
-    const availability = await form9aAvailability(db, actor, ctx.state, r, ctx.persisted);
+    const availability = await form9aAvailability(tx, actor, ctx.state, r, ctx.persisted);
     const authorized = coreAuthorize(ctx.state, actor.organizationId, me, id, { signature, availability });
     if (ctx.persisted) {
       // Real TrustReservation so Slice 1 availability sees the hold.
-      const reservation = await db.trustReservation.create({
+      const reservation = await tx.trustReservation.create({
         data: {
           organizationId: actor.organizationId, financialAccountId: r.debitAccountId,
           clientId: r.clientId, matterId: r.matterId, amountCents: BigInt(r.amountCents),
@@ -407,29 +536,29 @@ export async function authorizeForm9a(db: Db, actor: Actor, id: string, signatur
       authorized.reservationId = reservation.id;
     }
     return authorized;
-  });
+  }, id);
 }
 
 export async function rejectForm9a(db: Db, actor: Actor, id: string, reason: string) {
   requireOrgPermission(actor, "trust", "approve");
-  return run(db, actor, "trust.form9a.rejected", async (ctx, me) => {
+  return run(db, actor, "trust.form9a.rejected", async (ctx, me, tx) => {
     const r = coreReject(ctx.state, actor.organizationId, me, id, reason);
     if (ctx.persisted && r.reservationId) {
-      await db.trustReservation.updateMany({
+      await tx.trustReservation.updateMany({
         where: { id: r.reservationId, status: "active" },
         data: { status: "released", releasedReason: reason },
-      }).catch(() => undefined);
+      });
     }
     return r;
-  });
+  }, id);
 }
 
 export async function executeForm9a(
   db: Db, actor: Actor, id: string,
   input: { bankReference: string; valueDate?: Date; backdateReason?: string; backdateApprovedById?: string },
 ) {
-  requireOrgPermission(actor, "trust", "write");
-  return run(db, actor, "trust.form9a.executed", async (ctx, me) => {
+  await requireSlice3Write(db, actor);
+  return run(db, actor, "trust.form9a.executed", async (ctx, me, tx) => {
     const before = getRequisition(ctx.state, actor.organizationId, id);
     const valueDate = input.valueDate ?? new Date();
     // H3: backdate approver must be an org-scoped, active licensee
@@ -440,7 +569,7 @@ export async function executeForm9a(
     let approverIsLicensee = false;
     if (input.backdateApprovedById) {
       await requireLicenseeApprover(
-        db, actor, input.backdateApprovedById, "trust.form9a.backdate",
+        tx, actor, input.backdateApprovedById, "trust.form9a.backdate",
         "Backdating a Form 9A execution more than 5 business days",
       );
       approverIsLicensee = true;
@@ -456,7 +585,7 @@ export async function executeForm9a(
     // persisted mode re-checks inside the posting transaction below
     // via Slice 1 assertAvailable (own reservation excluded).
     if (before.status === "authorized" && !ctx.persisted) {
-      const availability = await form9aAvailability(db, actor, ctx.state, before, false);
+      const availability = await form9aAvailability(tx, actor, ctx.state, before, false);
       try {
         assertNoOverdraw(BigInt(before.amountCents), availability);
       } catch (e) {
@@ -484,7 +613,7 @@ export async function executeForm9a(
       // (form9a:<id>), reservation consume. If the transaction
       // fails, nothing posts and the requisition state is not saved
       // (run() saves only after this returns).
-      const entryId = await inTx(db, async (tx) => {
+      const entryId = await inTx(tx, async (tx) => {
         await lockScopes(tx, actor.organizationId, {
           accountId: r.debitAccountId, clientId: r.clientId, matterId: r.matterId,
         });
@@ -525,37 +654,37 @@ export async function executeForm9a(
       `disbursement:${r.id}`,
       { requisitionId: r.id, ledgerEntryId: r.ledgerEntryId, amountCents: r.amountCents, method: r.method });
     return r;
-  });
+  }, id);
 }
 
 export async function failForm9aExecution(db: Db, actor: Actor, id: string, evidence: string) {
-  requireOrgPermission(actor, "trust", "write");
-  return run(db, actor, "trust.form9a.execution_failed", async (ctx, me) => {
+  await requireSlice3Write(db, actor);
+  return run(db, actor, "trust.form9a.execution_failed", async (ctx, me, tx) => {
     const r = coreFail(ctx.state, actor.organizationId, me, id, evidence);
     if (ctx.persisted && r.reservationId) {
-      await db.trustReservation.updateMany({
+      await tx.trustReservation.updateMany({
         where: { id: r.reservationId, status: "active" },
         data: { status: "released", releasedReason: "Bank execution failed", failureEvidence: evidence },
-      }).catch(() => undefined);
+      });
     }
     return r;
-  });
+  }, id);
 }
 
 export async function recordForm9aConfirmation(
   db: Db, actor: Actor, id: string,
   input: Parameters<typeof coreConfirmation>[4],
 ) {
-  requireOrgPermission(actor, "trust", "write");
-  return run(db, actor, "trust.form9a.confirmation", async (ctx, me) => {
+  await requireSlice3Write(db, actor);
+  return run(db, actor, "trust.form9a.confirmation", async (ctx, me, tx) => {
     // M3: debit-account compare against the masked account number on
     // file for the requisition's debit trust account (when captured;
     // legacy accounts without it are labelled unverifiable in the UI,
     // never silently passed).
     const r = getRequisition(ctx.state, actor.organizationId, id);
     let expectedDebitAccountMasked: string | null = null;
-    if (await ledgerAvailable(db)) {
-      const account = await db.financialAccount.findFirst({
+    if (await ledgerAvailable(tx)) {
+      const account = await tx.financialAccount.findFirst({
         where: { id: r.debitAccountId, organizationId: actor.organizationId },
         select: { accountNumberMasked: true },
       }).catch(() => null);
@@ -564,25 +693,28 @@ export async function recordForm9aConfirmation(
     return coreConfirmation(ctx.state, actor.organizationId, me, id, {
       ...input, expectedDebitAccountMasked,
     });
-  });
+  }, id);
 }
 
 export async function reviewForm9a(db: Db, actor: Actor, id: string, input: Parameters<typeof coreReview>[4]) {
   requireOrgPermission(actor, "trust", "approve");
   return run(db, actor, "trust.form9a.reviewed", (ctx, me) =>
-    coreReview(ctx.state, actor.organizationId, me, id, input));
+    coreReview(ctx.state, actor.organizationId, me, id, input), id);
 }
 
 export async function grantAuthority(db: Db, actor: Actor, input: Parameters<typeof coreGrant>[3]) {
+  requireSlice3Admin(actor);
   const target = await db.user.findFirst({
     where: { id: input.userId, organizationId: actor.organizationId }, select: { id: true },
   });
   if (!target) throw new ValidationError("That user is not in your firm.");
+  const targetIsLicensee = await isLicensee(db, input.userId);
   return run(db, actor, "trust.signing_authority.granted", (ctx, me) =>
-    coreGrant(ctx.state, actor.organizationId, me, input));
+    coreGrant(ctx.state, actor.organizationId, me, { ...input, targetIsLicensee }));
 }
 
 export async function revokeAuthority(db: Db, actor: Actor, authorityId: string, reason: string) {
+  requireSlice3Admin(actor);
   return run(db, actor, "trust.signing_authority.revoked", (ctx, me) =>
     coreRevoke(ctx.state, actor.organizationId, me, authorityId, reason));
 }
@@ -591,16 +723,23 @@ export async function revokeAuthority(db: Db, actor: Actor, authorityId: string,
 export async function listForm9aForApi(db: Db, actor: Actor) {
   requireFirmTrustRead(actor);
   const ctx = await loadSlice3(db, actor.organizationId);
+  const firmWide = actor.roles.includes("Firm Owner") || actor.roles.includes("Managing Partner");
+  const visibleMatters = firmWide ? [] : await db.matter.findMany({
+    where: visibleMattersWhere(actor), select: { id: true },
+  }).catch(() => [] as { id: string }[]);
+  const matterIds = new Set(visibleMatters.map((m) => m.id));
+  const visible = ctx.state.requisitions.filter((r) => firmWide || matterIds.has(r.matterId));
+  const visibleIds = new Set(visible.map((r) => r.id));
   return {
     persisted: ctx.persisted,
-    requisitions: ctx.state.requisitions.map((r) => ({
+    requisitions: visible.map((r) => ({
       id: r.id, number: r.number, status: r.status, mode: r.mode, method: r.method,
       amountCents: r.amountCents, debitAccountId: r.debitAccountId,
       clientId: r.clientId, matterId: r.matterId, purposeCode: r.purposeCode,
       signedAt: r.signedAt, enteredAt: r.enteredAt, authorizedAt: r.authorizedAt,
       executedAt: r.executedAt, reviewDueAt: r.reviewDueAt, ledgerEntryId: r.ledgerEntryId,
     })),
-    events: ctx.state.events.map((e) => ({
+    events: ctx.state.events.filter((e) => visibleIds.has(e.entityId)).map((e) => ({
       id: e.id, type: e.type, entityId: e.entityId, payload: e.payload,
       delivery: e.delivery, createdAt: e.createdAt,
     })),

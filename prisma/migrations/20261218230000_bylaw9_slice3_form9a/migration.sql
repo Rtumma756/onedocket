@@ -1,3 +1,6 @@
+-- H2 rework (2026-12-20, Preview round): added signedById + version
+-- (optimistic-concurrency guard) to electronic_transfer_requisitions.
+-- Migration still NOT applied to shared/production DB.
 -- By-Law 9 Slice 3 (Form 9A electronic transfers, confirmation review,
 -- SigningAuthority, typed source documents, trust event log;
 -- #8,#16-#20): additive expand-contract migration. NEW TABLES ONLY —
@@ -31,6 +34,8 @@ CREATE TABLE "electronic_transfer_requisitions" (
     "requisitionedAt" TIMESTAMP(3) NOT NULL,
     "signatureAttestation" TEXT,
     "signedAt" TIMESTAMP(3),
+    "signedById" UUID,
+    "version" INTEGER NOT NULL DEFAULT 1,
     "enteredById" UUID,
     "enteredAt" TIMESTAMP(3),
     "entryReference" TEXT,
