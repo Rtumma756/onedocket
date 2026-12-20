@@ -28,7 +28,9 @@ import {
   coerceSyncMode, externalSafeEvent, guardProtectedChange, isProtectedActivity,
   randomToken, sha256, type ConnectActor,
 } from "./connect-host";
-import { visibleMattersWhere } from "./access";
+import { mappingFrozenByQuarantine, visibleMattersWhere } from "./access";
+
+export { mappingFrozenByQuarantine };
 import { CONFLICT_QUARANTINE_STATUS } from "./screening-labels";
 import {
   decryptSecret, encryptSecret, fingerprintEvent, getAdapter, refreshTokens,
@@ -597,33 +599,6 @@ function eventTimes(e: NormalizedEvent): { startsAt: Date; endsAt: Date; allDay:
   };
 }
 
-/** Is this mapping (or an inbound event naming an internal
- *  activity) tied to a conflict-quarantined matter? Resolves the
- *  matter through the mapping AND through the internal activity,
- *  org-scoped and visibility-independent. */
-async function mappingFrozenByQuarantine(
-  db: ReturnType<typeof getDb>, organizationId: string,
-  mapping: { matterId?: string | null; internalEventId?: string | null } | null,
-  internalEventId?: string | null,
-): Promise<boolean> {
-  const matterIds = new Set<string>();
-  if (mapping?.matterId) matterIds.add(mapping.matterId);
-  const activityId = mapping?.internalEventId ?? internalEventId ?? null;
-  if (activityId) {
-    const activity = await db.calendarActivity.findFirst({
-      where: { id: activityId, organizationId },
-      select: { matterId: true },
-    });
-    if (activity?.matterId) matterIds.add(activity.matterId);
-  }
-  if (!matterIds.size) return false;
-  const frozen = await db.matter.findFirst({
-    where: { id: { in: [...matterIds] }, organizationId, status: CONFLICT_QUARANTINE_STATUS },
-    select: { id: true },
-  });
-  return Boolean(frozen);
-}
-
 export async function syncConnection(
   actor: ConnectActor, connectionId: string, kind = "incremental",
   opts: { jobId?: string; origin?: string } = {},
@@ -855,6 +830,17 @@ export async function syncConnection(
           }
         }
         // Per-calendar cursor (never shared across calendars, QA D-4).
+        // Cursor decision (QA fix round 3): the cursor ADVANCES past
+        // events skipped for conflict quarantine — holding it would
+        // wedge the whole connection re-delivering the same page on
+        // every sync and block unrelated events behind one frozen
+        // matter. A skipped external change is not applied and not
+        // parked while quarantined; after lawyer clearance it is
+        // recovered by the next full pull (initial/reconcile re-lists
+        // the sync window and re-evaluates every mapping), and for
+        // internal-origin events export reconciliation re-pushes the
+        // internal state. Incremental sync alone does not redeliver
+        // it — that is the accepted, documented trade-off.
         const nextCursor = result.nextSyncCursor !== undefined ? result.nextSyncCursor : cal.syncCursor;
         if (nextCursor !== cal.syncCursor) {
           await db.connectCalendar.update({ where: { id: cal.id }, data: { syncCursor: nextCursor } });

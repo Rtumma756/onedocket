@@ -14,7 +14,8 @@ import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { getDb, isDatabaseConfigured } from "./db";
 import { getCurrentSession } from "./session";
-import { assertMatterNotQuarantined, matterWriteAccessFor, type Actor } from "./access";
+import { mappingFrozenByQuarantine, matterWriteAccessFor, ValidationError, type Actor } from "./access";
+import { CONFLICT_QUARANTINE_LABEL } from "./screening-labels";
 import { isCalendarConnectEnabled } from "./calendar-connect/flag";
 import { LEGACY_OAUTH_ENV, oauthConfigFor } from "./calendar-connect/oauth";
 import type { ProviderId } from "./calendar-connect/types";
@@ -223,8 +224,13 @@ export async function associateMatter(actor: ConnectActor, mappingId: string, ma
     where: { id: mappingId, organizationId: actor.organizationId, connection: { userId: actor.userId } },
   });
   if (!mapping) throw new Error("Event not found.");
-  // Conflict-quarantine freeze on both sides of the association.
-  await assertMatterNotQuarantined(db, actor.organizationId, mapping.matterId);
+  // Conflict-quarantine freeze on both sides of the association,
+  // resolved through the internal activity too (QA fix round 3):
+  // a mapping with matterId null whose activity is quarantined can
+  // neither be relinked nor unlinked until lawyer clearance.
+  if (await mappingFrozenByQuarantine(db, actor.organizationId, mapping)) {
+    throw new ValidationError(CONFLICT_QUARANTINE_LABEL);
+  }
   if (matterId) await matterWriteAccessFor(db, actor, matterId);
   return db.connectEventMapping.update({ where: { id: mapping.id }, data: { matterId } });
 }

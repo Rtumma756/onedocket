@@ -40,14 +40,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   }).safeParse(await req.json().catch(() => null));
   if (!body.success) return apiError(400, "invalid_body", "Check the changes and try again.");
   const db = getDb();
-  // Conflict-quarantine freeze: no edit/protected-settle on an event
-  // linked to a quarantined matter until lawyer clearance.
-  if (m.matterId) {
-    const { assertMatterNotQuarantined, ValidationError } = await import("@/lib/access");
-    try { await assertMatterNotQuarantined(db, gate.actor.organizationId, m.matterId); }
-    catch (e) {
-      if (e instanceof ValidationError) return apiError(403, "conflict_quarantine", e.message);
-      throw e;
+  // Conflict-quarantine freeze (QA fix round 3): no edit, protected
+  // confirm/reject, relink or unlink on an event tied to a
+  // quarantined matter until lawyer clearance — resolved through
+  // the internal activity org-wide, so a mapping with matterId null
+  // whose activity is quarantined is frozen too, before any write.
+  {
+    const { mappingFrozenByQuarantine } = await import("@/lib/access");
+    const { CONFLICT_QUARANTINE_LABEL } = await import("@/lib/screening-labels");
+    if (await mappingFrozenByQuarantine(db, gate.actor.organizationId, m)) {
+      return apiError(403, "conflict_quarantine", CONFLICT_QUARANTINE_LABEL);
     }
   }
   const hasEdit = Boolean(body.data.title || body.data.startsAt || body.data.endsAt);
@@ -168,12 +170,13 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const { id } = await params;
   const m = await ownMapping(gate.actor, id);
   if (!m) return apiError(404, "not_found", "Event not found.");
-  if (m.matterId) {
-    const { assertMatterNotQuarantined, ValidationError } = await import("@/lib/access");
-    try { await assertMatterNotQuarantined(getDb(), gate.actor.organizationId, m.matterId); }
-    catch (e) {
-      if (e instanceof ValidationError) return apiError(403, "conflict_quarantine", e.message);
-      throw e;
+  // Conflict-quarantine freeze (QA fix round 3): resolved through
+  // the internal activity org-wide, before any provider/DB write.
+  {
+    const { mappingFrozenByQuarantine } = await import("@/lib/access");
+    const { CONFLICT_QUARANTINE_LABEL } = await import("@/lib/screening-labels");
+    if (await mappingFrozenByQuarantine(getDb(), gate.actor.organizationId, m)) {
+      return apiError(403, "conflict_quarantine", CONFLICT_QUARANTINE_LABEL);
     }
   }
   if (m.protectedRecord) return apiError(403, "protected_record", "Protected court dates and deadlines cannot be deleted through calendar sync.");

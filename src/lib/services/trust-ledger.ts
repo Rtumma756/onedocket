@@ -530,6 +530,25 @@ export async function createFinancialAccount(db: Db, actor: Actor, input: Create
   return account;
 }
 
+/** Conflict-quarantine freeze for account admin (QA fix round 3):
+ *  closing or attesting an account that links a quarantined matter
+ *  (client-specific trust link) is a matter-linked write and
+ *  refuses before writing. An account with no quarantined link
+ *  stays administrable; account-level interest/Law Foundation
+ *  entries (matterId null, mixed-trust only) remain the documented
+ *  exemption in access.ts. */
+async function assertAccountNotQuarantineLinked(
+  db: Db, organizationId: string, financialAccountId: string,
+): Promise<void> {
+  const links = await db.clientSpecificTrustAccount.findMany({
+    where: { organizationId, financialAccountId },
+    select: { matterId: true },
+  });
+  for (const link of links) {
+    await assertMatterNotQuarantined(db, organizationId, link.matterId);
+  }
+}
+
 /** Firm attestation for a migrated legacy account (P0-5): institution,
  *  designation and interest direction were not captured pre-package. */
 export async function attestLegacyAccount(
@@ -544,6 +563,7 @@ export async function attestLegacyAccount(
     where: { id: input.accountId, organizationId: actor.organizationId },
   });
   if (!account) throw new ValidationError("That account is not in your firm.");
+  await assertAccountNotQuarantineLinked(db, actor.organizationId, account.id);
   if (account.kind !== "general" && !/trust/i.test(input.accountDesignation)) {
     throw new ValidationError("A trust account designation must contain the word \"trust\".");
   }
@@ -574,6 +594,7 @@ export async function closeFinancialAccount(db: Db, actor: Actor, accountId: str
     where: { id: accountId, organizationId: actor.organizationId },
   });
   if (!account) throw new ValidationError("That account is not in your firm.");
+  await assertAccountNotQuarantineLinked(db, actor.organizationId, account.id);
   const bal = await accountBalances(db, actor.organizationId, accountId);
   if (bal.balanceCents !== 0n || bal.reservedCents !== 0n) {
     throw new ValidationError(

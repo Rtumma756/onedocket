@@ -282,11 +282,15 @@ export async function runDeadlineReminders(
   const overdueCritical = await db.docketEntry.findMany({
     where: { status: "confirmed", critical: true, dueAt: { lt: startOfToday } },
     include: {
-      matter: { select: { id: true, organizationId: true, reference: true, classification: true } },
+      matter: { select: { id: true, organizationId: true, reference: true, classification: true, status: true } },
       rule: { select: { firmRule: true } },
     },
   });
   for (const entry of overdueCritical) {
+    // Conflict-quarantined matters are frozen — no overdue-critical
+    // escalation either (QA fix round 3; the due-window loop above
+    // already skipped them).
+    if (entry.matter.status === CONFLICT_QUARANTINE_STATUS) continue;
     if (!isApplicableDocketEntry(entry, entry.matter.classification)) continue;
     const owners = await db.user.findMany({
       where: {

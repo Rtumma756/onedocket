@@ -119,11 +119,16 @@ export async function matterAccessFor(db: Db, actor: Actor, matterId: string): P
  *     disposition/decide/reopen and reopenMatter itself — the only
  *     release path, lawyer-only, never autonomous;
  *   - pre-matter intake: intake with no matterId yet (draft/submit/
- *     edit/documents, scan release, purge) — guarded the moment
- *     intakeRequest.matterId names a quarantined matter;
- *   - account-level trust: financial-account admin and account-level
- *     interest/Law Foundation entries with no matterId — guarded
- *     the moment an account/entry links a quarantined matter.
+ *     edit/documents/accept/decline/onboarding/engagement/conflict
+ *     check, scan release, purge) — every one of those writes is
+ *     guarded via intakeRequest.matterId the moment it names a
+ *     quarantined matter (fix round 3);
+ *   - account-level trust: account-level interest/Law Foundation
+ *     entries only (matterId null, mixed-trust accounts only —
+ *     client-specific interest is matter-linked and guarded).
+ *     Financial-account admin is NOT exempt when the account links
+ *     a quarantined matter: create (input matterId), close and
+ *     legacy attestation (client-specific links) all refuse.
  *  Everything else matter-linked refuses with zero business writes. */
 export function assertNotQuarantined(matter: { status: string }): void {
   if (matter.status === CONFLICT_QUARANTINE_STATUS) {
@@ -144,6 +149,39 @@ export async function assertMatterNotQuarantined(
     select: { status: true },
   });
   if (matter) assertNotQuarantined(matter);
+}
+
+/** Is this calendar-connect mapping (or an inbound event naming an
+ *  internal activity) tied to a conflict-quarantined matter?
+ *  Resolves the matter through the mapping AND through the internal
+ *  activity, org-scoped and visibility-independent (QA fix rounds
+ *  2–3): mappings created before matter association (or by import)
+ *  can carry matterId null while the activity they move/delete is
+ *  matter-linked, and losing sight of a quarantined matter must
+ *  never unfreeze it. Shared by connect-sync, the connect event
+ *  routes (PATCH/DELETE) and associateMatter — every connect write
+ *  resolves quarantine through here before writing. */
+export async function mappingFrozenByQuarantine(
+  db: Db, organizationId: string,
+  mapping: { matterId?: string | null; internalEventId?: string | null } | null,
+  internalEventId?: string | null,
+): Promise<boolean> {
+  const matterIds = new Set<string>();
+  if (mapping?.matterId) matterIds.add(mapping.matterId);
+  const activityId = mapping?.internalEventId ?? internalEventId ?? null;
+  if (activityId) {
+    const activity = await db.calendarActivity.findFirst({
+      where: { id: activityId, organizationId },
+      select: { matterId: true },
+    });
+    if (activity?.matterId) matterIds.add(activity.matterId);
+  }
+  if (!matterIds.size) return false;
+  const frozen = await db.matter.findFirst({
+    where: { id: { in: [...matterIds] }, organizationId, status: CONFLICT_QUARANTINE_STATUS },
+    select: { id: true },
+  });
+  return Boolean(frozen);
 }
 
 /** Write form of `matterAccessFor`: same access resolution, plus the

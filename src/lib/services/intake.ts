@@ -117,11 +117,23 @@ function requireLawyerActor(actor: Actor): void {
   if (!isLawyerActor(actor)) throw new PermissionDeniedError("intake.approve", "Only a lawyer can do that.");
 }
 
+/** Conflict-quarantine freeze for intake writes (QA fix round 3):
+ *  pre-matter intake (matterId null) is the documented exemption;
+ *  the moment intakeRequest.matterId names a quarantined matter,
+ *  EVERY intake write refuses before writing — edit/save/submit/
+ *  documents/accept/decline/onboarding/engagement/conflict check/
+ *  retainer/matter creation — whatever the intake status says. */
+async function assertIntakeNotQuarantined(
+  db: Db, actor: Actor, intake: { matterId?: string | null },
+): Promise<void> {
+  await assertMatterNotQuarantined(db, actor.organizationId, intake.matterId);
+}
+
 /** Client: save a draft intake (visible only to its owner).
  *  Pre-matter intake is an intentional conflict-quarantine
- *  exemption (see access.ts): no matter exists yet. Paths that act
- *  through intakeRequest.matterId are guarded once a matter is
- *  linked (setRetainerRequirement, scan release, purge). */
+ *  exemption (see access.ts): no matter exists yet. Every intake
+ *  write is guarded via intakeRequest.matterId once a matter is
+ *  linked (assertIntakeNotQuarantined, fix round 3). */
 export async function saveIntakeDraft(db: Db, actor: Actor, input: IntakeInput, intakeId?: string) {
   const client = await clientRecordForUser(db, actor);
   const data = {
@@ -134,6 +146,7 @@ export async function saveIntakeDraft(db: Db, actor: Actor, input: IntakeInput, 
   if (intakeId) {
     const existing = await db.intakeRequest.findFirst({ where: { id: intakeId, userId: actor.userId, organizationId: actor.organizationId } });
     if (!existing) throw new ValidationError("That request does not exist.");
+    await assertIntakeNotQuarantined(db, actor, existing);
     if (existing.status !== "draft") throw new ValidationError("A draft can only be edited before it is submitted.");
     return db.intakeRequest.update({ where: { id: existing.id }, data });
   }
@@ -146,6 +159,7 @@ export async function saveIntakeDraft(db: Db, actor: Actor, input: IntakeInput, 
     orderBy: { createdAt: "asc" },
   });
   if (openDraft) {
+    await assertIntakeNotQuarantined(db, actor, openDraft);
     return db.intakeRequest.update({ where: { id: openDraft.id }, data });
   }
   return db.intakeRequest.create({
@@ -170,6 +184,7 @@ export async function submitIntake(db: Db, actor: Actor, input: IntakeInput, int
   if (intakeId) {
     const existing = await db.intakeRequest.findFirst({ where: { id: intakeId, userId: actor.userId, organizationId: actor.organizationId } });
     if (!existing) throw new ValidationError("That request does not exist.");
+    await assertIntakeNotQuarantined(db, actor, existing);
     if (!["draft", "submitted", "in_review"].includes(existing.status)) {
       throw new ValidationError("This request can no longer be edited — submit a new request instead.");
     }
@@ -184,6 +199,7 @@ export async function submitIntake(db: Db, actor: Actor, input: IntakeInput, int
       orderBy: { createdAt: "asc" },
     });
     if (openDraft) {
+      await assertIntakeNotQuarantined(db, actor, openDraft);
       intake = await db.intakeRequest.update({ where: { id: openDraft.id }, data });
     } else {
       intake = await db.intakeRequest.create({
@@ -207,6 +223,7 @@ export async function editIntake(db: Db, actor: Actor, intakeId: string, input: 
   validateIntake(input);
   const existing = await db.intakeRequest.findFirst({ where: { id: intakeId, userId: actor.userId, organizationId: actor.organizationId } });
   if (!existing) throw new ValidationError("That request does not exist.");
+  await assertIntakeNotQuarantined(db, actor, existing);
   if (!["submitted", "in_review"].includes(existing.status)) {
     throw new ValidationError("This request can no longer be edited — submit a new request instead.");
   }
@@ -234,6 +251,7 @@ export async function addIntakeDocument(
 ) {
   const intake = await db.intakeRequest.findFirst({ where: { id: intakeId, userId: actor.userId, organizationId: actor.organizationId } });
   if (!intake) throw new ValidationError("That request does not exist.");
+  await assertIntakeNotQuarantined(db, actor, intake);
   if (!["draft", "submitted", "in_review"].includes(intake.status)) {
     throw new ValidationError("Documents can only be added while the request is open.");
   }
@@ -368,6 +386,7 @@ export async function runIntakeConflictCheck(db: Db, actor: Actor, intakeId: str
   requireOrgPermission(actor, "clients", "write");
   const intake = await db.intakeRequest.findFirst({ where: { id: intakeId, organizationId: actor.organizationId } });
   if (!intake) throw new ValidationError("That request does not exist in your firm.");
+  await assertIntakeNotQuarantined(db, actor, intake);
   const result = await runConflictCheck(db, actor, intake.clientId);
   await db.intakeRequest.update({
     where: { id: intake.id },
@@ -387,6 +406,7 @@ export async function acceptIntake(
     include: { client: true, user: true },
   });
   if (!intake) throw new ValidationError("That request does not exist in your firm.");
+  await assertIntakeNotQuarantined(db, actor, intake);
   if (intake.client.conflictCheckStatus !== "passed") {
     throw new ValidationError(
       "The conflict check for this client has not passed. Run the conflict check and clear any flag before accepting.",
@@ -450,6 +470,7 @@ export async function declineIntake(db: Db, actor: Actor, intakeId: string, reas
   if (!clean) throw new ValidationError("Tell the client why in plain words — the reason is shown to them.");
   const intake = await db.intakeRequest.findFirst({ where: { id: intakeId, organizationId: actor.organizationId } });
   if (!intake) throw new ValidationError("That request does not exist in your firm.");
+  await assertIntakeNotQuarantined(db, actor, intake);
   if (!["submitted", "in_review"].includes(intake.status)) {
     throw new ValidationError("Only a submitted request can be declined.");
   }
@@ -475,6 +496,7 @@ export async function completeOnboardingStep(
   requireLawyerActor(actor);
   const intake = await db.intakeRequest.findFirst({ where: { id: intakeId, organizationId: actor.organizationId } });
   if (!intake) throw new ValidationError("That request does not exist in your firm.");
+  await assertIntakeNotQuarantined(db, actor, intake);
   if (!["accepted", "onboarding", "engagement", "retainer"].includes(intake.status)) {
     throw new ValidationError("Onboarding can only happen on an accepted request.");
   }
@@ -507,6 +529,7 @@ export async function uploadEngagementLetter(
   requireLawyerActor(actor);
   const intake = await db.intakeRequest.findFirst({ where: { id: intakeId, organizationId: actor.organizationId } });
   if (!intake) throw new ValidationError("That request does not exist in your firm.");
+  await assertIntakeNotQuarantined(db, actor, intake);
   if (!["accepted", "onboarding"].includes(intake.status)) {
     throw new ValidationError("The engagement letter can only be uploaded while the case is being set up — before the client accepts it.");
   }
@@ -577,6 +600,7 @@ export async function acceptEngagement(db: Db, actor: Actor, intakeId: string, d
     where: { id: intakeId, userId: actor.userId, organizationId: actor.organizationId },
   });
   if (!intake) throw new ValidationError("That request does not exist.");
+  await assertIntakeNotQuarantined(db, actor, intake);
   if (!["accepted", "onboarding", "engagement"].includes(intake.status)) {
     throw new ValidationError("The engagement can only be accepted while your case is being set up.");
   }
@@ -615,6 +639,7 @@ export async function setRetainerRequirement(db: Db, actor: Actor, intakeId: str
     include: { matter: true },
   });
   if (!intake) throw new ValidationError("That request does not exist in your firm.");
+  await assertIntakeNotQuarantined(db, actor, intake);
   // I16 — the retainer step stays locked until the client accepts the
   // engagement; the pipeline order is engagement (E5) before retainer (E6).
   if (!["engagement", "retainer"].includes(intake.status)) {
@@ -635,7 +660,6 @@ export async function setRetainerRequirement(db: Db, actor: Actor, intakeId: str
     });
     return { intake: updated, retainer: null };
   }
-  await assertMatterNotQuarantined(db, actor.organizationId, intake.matterId);
   const existing = await db.retainer.findFirst({ where: { matterId: intake.matterId } });
   if (existing) throw new ValidationError("This matter already has a retainer.");
   const retainer = await db.retainer.create({
@@ -663,6 +687,7 @@ export async function createMatterFromIntake(db: Db, actor: Actor, intakeId: str
     include: { documents: true },
   });
   if (!intake) throw new ValidationError("That request does not exist in your firm.");
+  await assertIntakeNotQuarantined(db, actor, intake);
   // E5/E7 — matter creation gates on the engagement acceptance: the
   // journey cannot complete without the client's audited click.
   if (!["engagement", "retainer"].includes(intake.status)) {
