@@ -124,6 +124,25 @@ for (const rel of files) {
     buf = Buffer.from(stripSchemaComments(buf.toString("utf-8")));
     console.log(`  (schema comments stripped for upload: ${buf.length} bytes)`);
   }
+  // Large TS sources (conflict-engine-core.ts crossed 99 KB) also
+  // exceed the argv cap as base64. Strip comments from the UPLOADED
+  // copy only via the TypeScript compiler (committed file unchanged).
+  if (buf.length > 90000 && /\.tsx?$/.test(rel) && process.env.STRIP_SCHEMA_COMMENTS === "1") {
+    try {
+      const ts = (await import("typescript")).default;
+      const out = ts.transpileModule(buf.toString("utf-8"), {
+        compilerOptions: {
+          target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext,
+          jsx: ts.JsxEmit.Preserve, removeComments: true,
+        },
+        fileName: rel,
+      }).outputText;
+      buf = Buffer.from(out);
+      console.log(`  (TS comments stripped for upload: ${buf.length} bytes)`);
+    } catch (e) {
+      console.log(`  (TS comment strip unavailable: ${e.message})`);
+    }
+  }
   const sha = createHash("sha1").update(buf).digest("hex");
   console.log(`  ${rel} (${buf.length} bytes)`);
   const res = await callToolWithRetry("upload_file", {
