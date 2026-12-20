@@ -375,7 +375,9 @@ const delegate = (db: Db, name: string) =>
 const iso = (v: unknown): string | null =>
   v == null ? null : v instanceof Date ? v.toISOString() : String(v);
 
-async function loadPrismaState(db: Db, orgId: string): Promise<ConflictState> {
+async function loadPrismaState(
+  db: Db, orgId: string, beforeOut?: Map<string, string>,
+): Promise<ConflictState> {
   const where = { where: { organizationId: orgId } };
   const [parties, cases, matches, audit, anchor] = await Promise.all([
     delegate(db, "conflictPartyIdentity").findMany(where),
@@ -435,6 +437,8 @@ async function loadPrismaState(db: Db, orgId: string): Promise<ConflictState> {
       `(${problems[0]}) — failing closed. Nothing was changed.`,
     );
   }
+  // Snapshot BEFORE seeding so first-save diff creates seed rows.
+  if (beforeOut) for (const [k, v] of snapshotConflict(state)) beforeOut.set(k, v);
   seedSynthetic(state, orgId);
   return state;
 }
