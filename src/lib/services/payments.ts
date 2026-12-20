@@ -17,6 +17,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { writeAuditEvent } from "../audit";
 import { ValidationError, matterAccessFor, matterWriteAccessFor, type Actor, type Db } from "../access";
+import { CONFLICT_QUARANTINE_LABEL, CONFLICT_QUARANTINE_STATUS } from "../screening-labels";
 import { recordPayment } from "./billing";
 import { recordTrustReceipt } from "./trust";
 import { ledgerAvailable } from "./trust-ledger";
@@ -143,7 +144,7 @@ export interface WebhookEvent {
  *  provider-signed, not a user session. */
 export async function handlePaymentWebhook(
   db: PrismaClient, organizationId: string, event: WebhookEvent,
-): Promise<{ ok: boolean; duplicate?: boolean; error?: string }> {
+): Promise<{ ok: boolean; duplicate?: boolean; error?: string; retryable?: boolean }> {
   const portalPayment = await db.portalPayment.findUnique({
     where: { providerRef: event.providerRef },
     include: { matter: { select: { organizationId: true } } },
@@ -175,9 +176,18 @@ export async function handlePaymentWebhook(
   // Success — one transaction, ledger first, then the attempt row.
   const matter = await db.matter.findUnique({
     where: { id: portalPayment.matterId },
-    select: { id: true, reference: true, responsibleLawyerId: true, clientId: true },
+    select: { id: true, reference: true, responsibleLawyerId: true, clientId: true, status: true },
   });
   if (!matter) return { ok: false, error: "unknown_matter" };
+  // Conflict quarantine (QA fix round 2): the money succeeded at the
+  // provider but must not land on a frozen matter. This is neither
+  // a failed payment nor "already paid" — leave the attempt row
+  // untouched (zero business writes) and report retryable so the
+  // provider redelivers; the same event posts once a lawyer clears
+  // the matter. Marking it failed would misstate the payment.
+  if (matter.status === CONFLICT_QUARANTINE_STATUS) {
+    return { ok: false, error: "conflict_quarantine", retryable: true };
+  }
   const firmActor = await firmActorForWebhook(db, organizationId, matter.responsibleLawyerId);
   if (!firmActor) return { ok: false, error: "no_firm_actor" };
   try {
@@ -221,6 +231,12 @@ export async function handlePaymentWebhook(
       });
     });
   } catch (e) {
+    // Quarantine race (matter frozen between the pre-check and the
+    // ledger write): same retryable contract as the pre-check —
+    // never mark the attempt failed / "already paid".
+    if (e instanceof Error && e.message === CONFLICT_QUARANTINE_LABEL) {
+      return { ok: false, error: "conflict_quarantine", retryable: true };
+    }
     // Overpayment race (invoice became Paid between the amount screen
     // and the webhook): mark the attempt failed, move no money.
     await db.portalPayment.update({

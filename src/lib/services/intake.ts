@@ -117,7 +117,11 @@ function requireLawyerActor(actor: Actor): void {
   if (!isLawyerActor(actor)) throw new PermissionDeniedError("intake.approve", "Only a lawyer can do that.");
 }
 
-/** Client: save a draft intake (visible only to its owner). */
+/** Client: save a draft intake (visible only to its owner).
+ *  Pre-matter intake is an intentional conflict-quarantine
+ *  exemption (see access.ts): no matter exists yet. Paths that act
+ *  through intakeRequest.matterId are guarded once a matter is
+ *  linked (setRetainerRequirement, scan release, purge). */
 export async function saveIntakeDraft(db: Db, actor: Actor, input: IntakeInput, intakeId?: string) {
   const client = await clientRecordForUser(db, actor);
   const data = {

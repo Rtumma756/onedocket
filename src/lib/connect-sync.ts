@@ -109,6 +109,51 @@ export interface ExportActivity {
 export interface ExportMapping {
   id: string; internalEventId: string | null; externalEventId: string;
   fingerprint: string; status: string; providerVersion?: string | null;
+  matterId?: string | null;
+}
+
+// ---- Conflict-quarantine freeze (pure, tested; QA fix round 2) -----------
+//
+// A mapping is frozen when EITHER its own matterId OR its internal
+// activity's matter is quarantined — mappings created before matter
+// association (or by import) can carry matterId null while the
+// activity they move/delete is matter-linked. The freeze is
+// visibility-independent: quarantine status is resolved org-wide,
+// never through the actor's visible-matter set, so losing sight of
+// a quarantined matter cannot turn its export mapping into a
+// "vanished activity" delete (the ethical-wall delete still applies
+// to invisible NON-quarantined matters).
+
+export function mappingQuarantined(
+  mapping: { matterId?: string | null; internalEventId?: string | null },
+  quarantinedMatterIds: Set<string>,
+  activityMatterById: Map<string, string | null> = new Map(),
+): boolean {
+  if (mapping.matterId && quarantinedMatterIds.has(mapping.matterId)) return true;
+  const activityMatterId = mapping.internalEventId
+    ? activityMatterById.get(mapping.internalEventId) : null;
+  return Boolean(activityMatterId && quarantinedMatterIds.has(activityMatterId));
+}
+
+/** Export freeze split: quarantined activities never export and
+ *  their mappings never plan create/update/delete — regardless of
+ *  whether the actor can still see the matter. */
+export function planExportFreeze<A extends { id: string; matterId?: string | null },
+  M extends { matterId?: string | null; internalEventId: string | null }>(input: {
+  activities: A[]; mappings: M[];
+  visibleMatterIds: Set<string>; quarantinedMatterIds: Set<string>;
+  activityMatterById?: Map<string, string | null>;
+}): { exportable: A[]; liveMappings: M[] } {
+  const activityMatterById = new Map(input.activityMatterById ?? []);
+  for (const a of input.activities) activityMatterById.set(a.id, a.matterId ?? null);
+  const exportable = input.activities.filter(
+    (a) => !a.matterId
+      || (input.visibleMatterIds.has(a.matterId) && !input.quarantinedMatterIds.has(a.matterId)),
+  );
+  const liveMappings = input.mappings.filter(
+    (m) => !mappingQuarantined(m, input.quarantinedMatterIds, activityMatterById),
+  );
+  return { exportable, liveMappings };
 }
 
 /** The external form of an internal activity: confidentiality-stripped
@@ -552,6 +597,33 @@ function eventTimes(e: NormalizedEvent): { startsAt: Date; endsAt: Date; allDay:
   };
 }
 
+/** Is this mapping (or an inbound event naming an internal
+ *  activity) tied to a conflict-quarantined matter? Resolves the
+ *  matter through the mapping AND through the internal activity,
+ *  org-scoped and visibility-independent. */
+async function mappingFrozenByQuarantine(
+  db: ReturnType<typeof getDb>, organizationId: string,
+  mapping: { matterId?: string | null; internalEventId?: string | null } | null,
+  internalEventId?: string | null,
+): Promise<boolean> {
+  const matterIds = new Set<string>();
+  if (mapping?.matterId) matterIds.add(mapping.matterId);
+  const activityId = mapping?.internalEventId ?? internalEventId ?? null;
+  if (activityId) {
+    const activity = await db.calendarActivity.findFirst({
+      where: { id: activityId, organizationId },
+      select: { matterId: true },
+    });
+    if (activity?.matterId) matterIds.add(activity.matterId);
+  }
+  if (!matterIds.size) return false;
+  const frozen = await db.matter.findFirst({
+    where: { id: { in: [...matterIds] }, organizationId, status: CONFLICT_QUARANTINE_STATUS },
+    select: { id: true },
+  });
+  return Boolean(frozen);
+}
+
 export async function syncConnection(
   actor: ConnectActor, connectionId: string, kind = "incremental",
   opts: { jobId?: string; origin?: string } = {},
@@ -664,15 +736,16 @@ export async function syncConnection(
             // fingerprint to this exact external state (QA D-5).
             fingerprint,
           };
-          // Conflict-quarantine freeze: external changes never move a
-          // quarantined matter's internal activity/mapping.
-          if (existing?.matterId) {
-            const linked = await db.matter.findFirst({
-              where: { id: existing.matterId, organizationId: actor.organizationId },
-              select: { status: true },
-            });
-            if (linked?.status === CONFLICT_QUARANTINE_STATUS) { counts.skipped++; continue; }
-          }
+          // Conflict-quarantine freeze: external changes never move
+          // a quarantined matter's internal activity/mapping, park
+          // on it, or create a mapping for its activity. Resolved
+          // through the mapping AND the internal activity (QA fix
+          // round 2: mapping.matterId alone missed internal-origin
+          // mappings with matterId null).
+          if (await mappingFrozenByQuarantine(
+            db, actor.organizationId, existing,
+            isOurs ? e.originTag!.internalId : null,
+          )) { counts.skipped++; continue; }
           if (existing?.protectedRecord) {
             const guard = guardProtectedChange(existing, change);
             await db.connectEventMapping.update({
@@ -736,6 +809,11 @@ export async function syncConnection(
             where: { connectionId_externalEventId: { connectionId: connection.id, externalEventId: externalId } },
           });
           if (!existing || planExternalDeletion(existing) === "skip") continue;
+          // Conflict-quarantine freeze (QA fix round 2): a tombstone
+          // neither cancels nor parks on a quarantined matter.
+          if (await mappingFrozenByQuarantine(db, actor.organizationId, existing)) {
+            counts.skipped++; continue;
+          }
           if (planExternalDeletion(existing) === "park") {
             const guard = guardProtectedChange(existing, { deleted: true, status: "cancelled" });
             await db.connectEventMapping.update({
@@ -756,6 +834,12 @@ export async function syncConnection(
             where: { connectionId: connection.id, calendarId: cal.id },
           });
           for (const m of reconcileDeletionCandidates(mappings, seen, window)) {
+            // Conflict-quarantine freeze (QA fix round 2): absence
+            // from a full pull neither cancels nor parks on a
+            // quarantined matter.
+            if (await mappingFrozenByQuarantine(db, actor.organizationId, m)) {
+              counts.skipped++; continue;
+            }
             if (planExternalDeletion(m) === "park") {
               const guard = guardProtectedChange(m, { deleted: true, status: "cancelled" });
               await db.connectEventMapping.update({
@@ -795,37 +879,60 @@ export async function syncConnection(
           },
           orderBy: { startsAt: "asc" }, take: 500,
         });
-        // Ethical wall: never export an activity whose matter the user
-        // can no longer see (QA D-9).
-        const matterIds = [...new Set(activities.map((a) => a.matterId).filter(Boolean))] as string[];
-        const visibleMatters = matterIds.length
-          ? await db.matter.findMany({
-              where: { id: { in: matterIds }, ...visibleMattersWhere(actor) },
-              select: { id: true, status: true },
-            })
-          : [];
-        const visibleMatterIds = new Set(visibleMatters.map((m) => m.id));
-        // Conflict-quarantine freeze: quarantined matters neither
-        // export nor have their external copies deleted/updated.
-        const quarantinedMatterIds = new Set(
-          visibleMatters.filter((m) => m.status === CONFLICT_QUARANTINE_STATUS).map((m) => m.id),
-        );
-        const exportable = activities.filter(
-          (a) => !a.matterId || (visibleMatterIds.has(a.matterId) && !quarantinedMatterIds.has(a.matterId)),
-        );
-        const quarantinedActivityIds = new Set(
-          activities.filter((a) => a.matterId && quarantinedMatterIds.has(a.matterId)).map((a) => a.id),
-        );
         const mappings = await db.connectEventMapping.findMany({
           where: {
             connectionId: connection.id, origin: "internal",
             OR: [{ calendarId: exportTarget.id }, { calendarId: null }],
           },
         });
-        const liveMappings = mappings.filter(
-          (m) => !(m.matterId && quarantinedMatterIds.has(m.matterId))
-            && !(m.internalEventId && quarantinedActivityIds.has(m.internalEventId)),
+        // Ethical wall: never export an activity whose matter the user
+        // can no longer see (QA D-9) — visibility gates EXPORT only.
+        const activityMatterIds = [...new Set(activities.map((a) => a.matterId).filter(Boolean))] as string[];
+        const visibleMatters = activityMatterIds.length
+          ? await db.matter.findMany({
+              where: { id: { in: activityMatterIds }, ...visibleMattersWhere(actor) },
+              select: { id: true },
+            })
+          : [];
+        const visibleMatterIds = new Set(visibleMatters.map((m) => m.id));
+        // Conflict-quarantine freeze, visibility-INDEPENDENT (QA fix
+        // round 2): status is resolved org-wide for every matter
+        // named by an activity or a mapping — deriving it from the
+        // visible set let an invisible quarantined matter's mapping
+        // plan an external delete. Mapping activities outside the
+        // export window are resolved too (matterId may be null).
+        const knownActivityIds = new Set(activities.map((a) => a.id));
+        const mappingActivityIds = [...new Set(
+          mappings.map((m) => m.internalEventId).filter((id): id is string => Boolean(id) && !knownActivityIds.has(id!)),
+        )];
+        const mappingActivities = mappingActivityIds.length
+          ? await db.calendarActivity.findMany({
+              where: { id: { in: mappingActivityIds }, organizationId: actor.organizationId },
+              select: { id: true, matterId: true },
+            })
+          : [];
+        const activityMatterById = new Map<string, string | null>(
+          mappingActivities.map((a) => [a.id, a.matterId]),
         );
+        const freezeMatterIds = [...new Set([
+          ...activityMatterIds,
+          ...mappings.map((m) => m.matterId).filter(Boolean) as string[],
+          ...mappingActivities.map((a) => a.matterId).filter(Boolean) as string[],
+        ])];
+        const quarantinedMatters = freezeMatterIds.length
+          ? await db.matter.findMany({
+              where: {
+                id: { in: freezeMatterIds }, organizationId: actor.organizationId,
+                status: CONFLICT_QUARANTINE_STATUS,
+              },
+              select: { id: true },
+            })
+          : [];
+        const { exportable, liveMappings } = planExportFreeze({
+          activities, mappings, visibleMatterIds,
+          quarantinedMatterIds: new Set(quarantinedMatters.map((m) => m.id)),
+          activityMatterById,
+        });
         for (const action of planInternalExport(exportable, liveMappings, connection.id)) {
           try {
             if (action.type === "skip") { counts.skipped++; continue; }

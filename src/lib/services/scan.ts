@@ -364,8 +364,14 @@ export async function releaseQuarantine(
   }
   const row = await db.intakeDocument.findFirst({
     where: { id, intakeRequest: { organizationId: actor.organizationId } },
+    include: { intakeRequest: { select: { matterId: true } } },
   });
   if (!row) throw new ValidationError("That quarantined file does not exist in your firm.");
+  // QA fix round 2: once the intake names a matter, releasing its
+  // document is a matter-linked write — frozen while that matter is
+  // in conflict quarantine. Pre-matter intake (matterId null) is an
+  // intentional exemption (see access.ts).
+  await assertMatterNotQuarantined(db, actor.organizationId, row.intakeRequest.matterId);
   if (!isDownloadBlockedScanStatus(row.scanStatus)) throw new ValidationError("That file is not quarantined.");
   const updated = await db.intakeDocument.update({
     where: { id: row.id },

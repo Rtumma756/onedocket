@@ -41,6 +41,12 @@ export async function POST(req: NextRequest) {
     if (!result.ok && result.error === "unknown_payment") {
       return NextResponse.json({ error: "Unknown payment." }, { status: 400 });
     }
+    if (!result.ok && result.retryable) {
+      // e.g. conflict quarantine: nothing was written and the
+      // payment is NOT failed — 503 asks the provider to redeliver
+      // the same event after lawyer clearance.
+      return NextResponse.json({ error: "Payment held for lawyer conflict clearance — please retry." }, { status: 503 });
+    }
     return NextResponse.json({ received: true, duplicate: result.duplicate ?? false });
   } catch {
     return NextResponse.json({ error: "Webhook handling failed." }, { status: 500 });

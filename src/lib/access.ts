@@ -102,7 +102,29 @@ export async function matterAccessFor(db: Db, actor: Actor, matterId: string): P
  *  Every matter-linked write service must resolve the matter through
  *  `matterWriteAccessFor` (or call `assertMatterNotQuarantined` when
  *  it resolves the matter some other way). Read paths keep using
- *  `matterAccessFor` so the quarantined matter stays visible. */
+ *  `matterAccessFor` so the quarantined matter stays visible.
+ *
+ *  INTENTIONAL EXEMPTIONS (QA fix round 2, 2026-12-20 — documented
+ *  and regression-tested, not oversights). These stay writable on a
+ *  quarantined matter because they protect records, evidence the
+ *  freeze itself, or are not matter-linked business writes:
+ *   - legal holds: placeHold / releaseHold (preservation; purge
+ *     stays guarded);
+ *   - expireStaleReservations: time-based lazy expiry, so a frozen
+ *     matter's reservation is never trapped past its 5-day expiry
+ *     (manual failure-evidence release IS guarded);
+ *   - audit + read receipts: writeAuditEvent, message read receipts
+ *     (getThread), portal document-view audit, notification read;
+ *   - clearance administration: conflict-case create/review/
+ *     disposition/decide/reopen and reopenMatter itself — the only
+ *     release path, lawyer-only, never autonomous;
+ *   - pre-matter intake: intake with no matterId yet (draft/submit/
+ *     edit/documents, scan release, purge) — guarded the moment
+ *     intakeRequest.matterId names a quarantined matter;
+ *   - account-level trust: financial-account admin and account-level
+ *     interest/Law Foundation entries with no matterId — guarded
+ *     the moment an account/entry links a quarantined matter.
+ *  Everything else matter-linked refuses with zero business writes. */
 export function assertNotQuarantined(matter: { status: string }): void {
   if (matter.status === CONFLICT_QUARANTINE_STATUS) {
     throw new ValidationError(CONFLICT_QUARANTINE_LABEL);

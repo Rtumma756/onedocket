@@ -277,6 +277,9 @@ export async function getThread(
   });
   // Read receipts: upsert one MessageRead per sent message for the
   // opener (only for messages the opener did not author).
+  // INTENTIONAL conflict-quarantine exemption (see access.ts):
+  // reading a frozen matter stays possible and evidenced; sending/
+  // approving/hiding/discarding stay guarded.
   const toMark = rows.filter((r) => r.status === "sent" && r.authorId !== actor.userId);
   if (toMark.length) {
     for (const r of toMark) {

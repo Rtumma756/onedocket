@@ -677,6 +677,10 @@ export async function dispositionConflictMatch(
   return run(db, actor, "conflict.match_dispositioned", (state, me) =>
     dispositionMatch(state, actor.organizationId, me, caseId, matchId, status, note));
 }
+// Clearance administration (case create/review/disposition/decide/
+// reopen) is an intentional conflict-quarantine exemption — see
+// access.ts. It is the ONLY release path and stays lawyer-only;
+// the system never clears an intake by itself.
 export async function decideConflictCase(
   db: Db, actor: Actor, caseId: string,
   decision: "cleared" | "confirmed_conflict", rationale: string, conditions?: string | null,

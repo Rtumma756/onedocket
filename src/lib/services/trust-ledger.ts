@@ -678,7 +678,10 @@ export async function matterBalanceCents(db: Db, organizationId: string, matterI
 
 /** Lazy expiry (P0-4): pending requests past their 5-business-day
  *  reservation expiry release their reservation. Runs on trust reads
- *  and writes; each expiry is audited. */
+ *  and writes; each expiry is audited.
+ *  INTENTIONAL conflict-quarantine exemption (see access.ts): expiry
+ *  is time-based, not a business decision on the matter, and
+ *  exempting it means the freeze never traps reserved funds. */
 export async function expireStaleReservations(db: Db, organizationId: string): Promise<number> {
   if (await slice2Available(db)) {
     await db.trustAccountLevelRequest.updateMany({
@@ -1160,6 +1163,9 @@ export async function markReceiptDeposited(db: Db, actor: Actor, entryId: string
  *  Foundation; client-specific interest goes on the client ledger via
  *  a normal receipt with purpose interest — Slice 2 completes #14,
  *  the ledger shape lands here so comparisons can balance, P0-6). */
+/** Account-level trust (no matterId): intentional conflict-
+ *  quarantine exemption — see access.ts. Matter-linked receipts
+ *  (postTrustReceipt) stay guarded. */
 export async function postAccountInterest(
   db: Db, actor: Actor,
   input: { financialAccountId: string; amountCents: bigint; valueDate?: Date; documentNumber?: string; idempotencyKey?: string },
@@ -1690,6 +1696,11 @@ export async function releaseReservationWithFailureEvidence(
     if (!request || request.status !== "pending" || request.reservation?.status !== "active") {
       throw new ValidationError("That pending withdrawal request does not exist in your firm.");
     }
+    // Conflict-quarantine freeze (QA fix round 2): manual release is
+    // a matter-linked write like reject/cancel — refused, zero
+    // writes. Funds are not trapped: expireStaleReservations (an
+    // intentional exemption) still releases at the 5-day expiry.
+    await matterWriteAccessFor(tx, actor, request.matterId);
     await tx.trustReservation.update({
       where: { id: request.reservation.id },
       data: { status: "released", releasedReason: "Bank execution failed", failureEvidence: failureEvidence.trim() },

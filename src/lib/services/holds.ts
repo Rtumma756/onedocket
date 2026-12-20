@@ -133,6 +133,9 @@ export interface PlaceHoldInput {
   documentId?: string;
 }
 
+/** INTENTIONAL conflict-quarantine exemption (see access.ts):
+ *  placing/releasing a legal hold preserves records and must stay
+ *  possible on a quarantined matter. Purge paths below stay guarded. */
 export async function placeHold(db: Db, actor: Actor, input: PlaceHoldInput) {
   requireFirmOwner(actor, "place a legal hold");
   const name = input.name.trim();
