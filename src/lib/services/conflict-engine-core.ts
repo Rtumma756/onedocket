@@ -20,7 +20,8 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import {
-  acronymAlignment, alignTokens, distinctiveSingleToken,
+  acronymAlignment, alignTokens, distinctiveOrgPhonetic,
+  distinctiveSingleToken,
   GENERIC_ORG_TOKENS, givenNameRelation, KNOWN_GIVEN_NAMES,
   nameTokens, normalizeName,
   ORG_ABBREVIATIONS, particleJoinedTokens, particleStrippedTokens,
@@ -872,6 +873,7 @@ export function scorePartyMatch(
     const candidates = [party.normalizedName, ...party.normalizedAliases];
     let best = 0;
     let bestWhy = "";
+    let orgPhoneticWhy = "";
     const qForms = variantForms(qNorm);
     for (const cand of candidates) {
       const cT = nameTokens(cand);
@@ -925,6 +927,10 @@ export function scorePartyMatch(
       // distinctive single-token names ("Harbourview", "Northern")
       // — QA fix round 3. Compared on the original tokens and on
       // the surname-particle-joined forms.
+      const orgPhonetic = distinctiveOrgPhonetic(
+        qT, cT, party.kind === "organization",
+      );
+      if (orgPhonetic) orgPhoneticWhy = orgPhonetic.why;
       for (const hit of [
         acronymAlignment(qT, cT),
         acronymAlignment(particleJoinedTokens(qT), particleJoinedTokens(cT)),
@@ -933,6 +939,17 @@ export function scorePartyMatch(
       ]) {
         if (hit && hit.s > best) { best = hit.s; bestWhy = hit.why; }
       }
+    }
+    // Distinctive org phonetic (2026-12-20 decision): medium flag
+    // at 65% (possible band) unless stronger evidence already
+    // scored strong+ — phonetics alone never makes it strong,
+    // and the blended fuzzy score (inflated by an exact generic
+    // token, e.g. "Holdings") must not relabel it. The match
+    // still only flags: a lawyer dispositions it and decides;
+    // nothing auto-clears.
+    if (orgPhoneticWhy && best < 75) {
+      best = 65;
+      bestWhy = orgPhoneticWhy;
     }
     if (best >= 50) {
       score = Math.max(score, best);
@@ -1423,10 +1440,26 @@ function orgDistinctiveAnchor(qT: string[], cT: string[]): AnchorHit | null {
       }
     }
   }
-  if (!best) return null;
+  if (best) {
+    return {
+      description: `shared distinctive token “${best.token}”`,
+      surnameSim: best.sim, givenSim: 1,
+    };
+  }
+  // Distinctive org phonetic anchor (2026-12-20 decision): the
+  // differently-spelled sounds-alike distinctive token ("Fam" /
+  // "Pham Holdings") anchors at medium (0.65, below the 0.8 near
+  // threshold) so the gate blocks for lawyer review at the
+  // possible floor — search scores it 65% medium, so the floor
+  // is met by construction. Generic/given-name phonetics never
+  // anchor here (distinctiveOrgPhonetic guards). Never
+  // auto-cleared: the case stays awaiting_review until a lawyer
+  // dispositions the match and records the decision.
+  const phonetic = distinctiveOrgPhonetic(qT, cT, true);
+  if (!phonetic) return null;
   return {
-    description: `shared distinctive token “${best.token}”`,
-    surnameSim: best.sim, givenSim: 1,
+    description: `phonetically identical distinctive organisation token “${phonetic.queryToken}” / “${phonetic.candidateToken}” (medium flag)`,
+    surnameSim: 0.65, givenSim: 1,
   };
 }
 

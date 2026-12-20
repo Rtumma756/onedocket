@@ -1020,3 +1020,66 @@ export function sharedDistinctiveToken(qT: string[], cT: string[]): AcronymHit |
   return null;
 }
 
+export interface OrgPhoneticHit extends AcronymHit {
+  queryToken: string;
+  candidateToken: string;
+}
+
+/** Distinctive organisation phonetic match (Rakesh decision,
+ *  2026-12-20): a distinctive (non-generic, non-given-name) org
+ *  token that sounds like a distinctive token on file — "Fam
+ *  Holdings" / "Pham Holdings", "Leigh Holdings" / "Lee Holdings",
+ *  "Kane Developments" / "Cain Developments" — flags MEDIUM
+ *  (65%, possible band) for a lawyer to decide; it is never
+ *  auto-cleared and never, on phonetics alone, strong. Spelling
+ *  similarity >= 0.8 is the existing near-token path (stronger),
+ *  so this covers only the phonetic-but-differently-spelled gap
+ *  the near threshold misses. Generic organisation words
+ *  ("developments" / "developmentz", "insurance" / "insurence")
+ *  and known given names ("Mary" / "Marie" Holdings) are NOT
+ *  distinctive and never flag medium on their own — sharing only
+ *  a generic/given token must not manufacture a match. Org
+ *  context is required: the recorded party is an organisation,
+ *  or a generic organisation token/abbreviation appears on a
+ *  side, so a bare person surname pair is left to the person
+ *  phonetic anchor (compatible given name required there). The
+ *  skeleton is deliberately coarse (Lee/Leigh both "l"), so
+ *  same-skeleton collisions over-flag
+ *  at medium for lawyer review — the documented fail-safe cost,
+ *  bounded by the distinctive/org-context guards. */
+export function distinctiveOrgPhonetic(
+  qT: string[], cT: string[], orgContext = false,
+): OrgPhoneticHit | null {
+  const hasOrgWord = [...qT, ...cT].some(
+    (t) => GENERIC_ORG_TOKENS.has(t) || t in ORG_ABBREVIATIONS,
+  );
+  if (!orgContext && !hasOrgWord) return null;
+  const eligible = (token: string) =>
+    token.length >= 3
+    && !GENERIC_ORG_TOKENS.has(token)
+    && !SURNAME_PARTICLES.has(token)
+    && !(token in ORG_ABBREVIATIONS)
+    && (!KNOWN_GIVEN_NAMES.has(token) || token === "kim");
+  let best: { q: string; c: string; skeleton: string } | null = null;
+  for (const q of qT.filter(eligible)) {
+    const qSkeleton = phoneticSkeleton(q);
+    if (!qSkeleton) continue;
+    for (const c of cT.filter(eligible)) {
+      if (q === c || tokenSimilarity(q, c) >= 0.8) continue;
+      if (phoneticSkeleton(c) !== qSkeleton) continue;
+      // Prefer the most specific (longest skeleton, then longest
+      // tokens) pair so the reason names the strongest evidence.
+      const rank = qSkeleton.length * 100 + q.length + c.length;
+      const bestRank = best
+        ? best.skeleton.length * 100 + best.q.length + best.c.length : -1;
+      if (rank > bestRank) best = { q, c, skeleton: qSkeleton };
+    }
+  }
+  if (!best) return null;
+  return {
+    s: 65,
+    queryToken: best.q,
+    candidateToken: best.c,
+    why: `Medium flag: distinctive organisation token “${best.q}” sounds like “${best.c}” (phonetic match) — a lawyer must decide; this match is never auto-cleared`,
+  };
+}

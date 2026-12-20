@@ -2262,3 +2262,118 @@ describe("legacy seed through jsonb (QA round 3 blocker)", () => {
     resetConflictMemoryStore();
   });
 });
+
+describe("org phonetic distinctive = medium (Rakesh decision 2026-12-20)", () => {
+  function orgState(displayName: string) {
+    const s = emptyConflictState();
+    const { party } = addParty(s, ORG, lawyer, {
+      kind: "organization", displayName, relationship: "client",
+      matterRefs: ["SYN-2026-001"],
+    });
+    return { s, party };
+  }
+
+  it("147. distinctive org phonetic flags medium (65% possible), both directions + single token", () => {
+    for (const [onFile, query] of [
+      ["Pham Holdings", "Fam Holdings"],
+      ["Fam Holdings", "Pham Holdings"],
+      ["Lee Holdings", "Leigh Holdings"],
+      ["Cain Developments", "Kane Developments"],
+      ["Pham Holdings", "Fam"],
+      ["Lee Holdings", "Leigh"],
+    ] as const) {
+      const { s, party } = orgState(onFile);
+      const m = searchConflicts(s, ORG, paralegal, { name: query, role: "opposing party" });
+      expect(m[0]?.partyName, `${query} vs ${onFile}`).toBe(onFile);
+      expect(m[0].score).toBe(65);
+      expect(m[0].band).toBe("possible");
+      expect(m[0].reasons.join(" ")).toMatch(
+        /Medium flag: distinctive organisation token .* sounds like .* \(phonetic match\) — a lawyer must decide; this match is never auto-cleared/,
+      );
+      const gate = gateMatch({ name: query, role: "matter client" }, party);
+      expect(gate?.score).toBe(65);
+      expect(gate?.anchor).toMatch(/phonetically identical distinctive organisation token .* \(medium flag\)/);
+    }
+    // Real-path gate: an unresolved org-phonetic case blocks matter
+    // opening in both directions until a lawyer clears it.
+    for (const [caseName, clientName] of [
+      ["Pham Holdings", "Fam Holdings"],
+      ["Fam Holdings", "Pham Holdings"],
+    ] as const) {
+      const s = emptyConflictState();
+      createConflictCase(s, ORG, paralegal, {
+        title: `Synthetic intake — ${caseName}`,
+        prospectiveClientName: caseName,
+        parties: [{ name: "Quentin Nobodyhere", role: "opposing party" }],
+      });
+      expect(() => assertNoUnresolvedConflict(s, ORG, clientName, lawyer))
+        .toThrow(/awaiting lawyer clearance/);
+    }
+  });
+
+  it("148. non-distinctive (generic/given) phonetic sharing is not medium and does not gate-block", () => {
+    for (const [onFile, query] of [
+      ["Harbourview Developments Inc.", "Zebra Developmentz"],
+      ["Northern Shield Insurance Ltd.", "Zebra Insurence"],
+      ["Harbourview Developments Inc.", "Zebra Developments"],
+    ] as const) {
+      const { s, party } = orgState(onFile);
+      const m = searchConflicts(s, ORG, paralegal, { name: query, role: "opposing party" });
+      expect(m.flatMap((x) => x.reasons).join(" ")).not.toMatch(/Medium flag/);
+      expect(gateMatch({ name: query, role: "matter client" }, party)).toBeNull();
+    }
+    // Known given name token is not a distinctive org token.
+    const { party } = orgState("Marie Holdings");
+    const hit = scorePartyMatch({ name: "Mary Holdings", role: "x" }, party);
+    expect(hit?.reasons.join(" ") ?? "").not.toMatch(/Medium flag/);
+    // No org context: a bare sounds-alike person surname is not an
+    // org phonetic medium flag.
+    const s = emptyConflictState();
+    addParty(s, ORG, lawyer, { kind: "person", displayName: "John Pham", relationship: "client" });
+    const m = searchConflicts(s, ORG, paralegal, { name: "Fam", role: "opposing party" });
+    expect(m.flatMap((x) => x.reasons).join(" ")).not.toMatch(/Medium flag/);
+  });
+
+  it("149. medium org phonetic never auto-clears: lawyer disposition + decision required", () => {
+    const { s } = orgState("Pham Holdings");
+    const { conflictCase: c } = createConflictCase(s, ORG, paralegal, {
+      title: "Synthetic intake — Fam Holdings",
+      prospectiveClientName: "Fam Holdings",
+      parties: [{ name: "Quentin Nobodyhere", role: "opposing party" }],
+    });
+    const medium = c.matches.find((m) => m.reasons.join(" ").includes("Medium flag"));
+    expect(medium?.score).toBe(65);
+    expect(c.status).toBe("awaiting_review");
+    expect(c.decision).toBeNull();
+    // Staff cannot clear; even a lawyer cannot clear while the
+    // medium match is undispositioned; matter cannot open.
+    expect(() => decideCase(s, ORG, paralegal, c.id, "cleared",
+      "Staff attempting to clear this case.")).toThrow(/Only a lawyer/);
+    expect(() => decideCase(s, ORG, lawyer, c.id, "cleared",
+      "Lawyer clearing before dispositioning the match.")).toThrow();
+    expect(() => openMatterFromCase(s, ORG, lawyer, c.id)).toThrow();
+    expect(c.status).toBe("awaiting_review");
+    // Lawyer decides: disposition every match, then record decision.
+    for (const m of [...c.matches]) {
+      dispositionMatch(s, ORG, lawyer, c.id, m.id, "dismissed",
+        "Lawyer reviewed the phonetic flag; different synthetic organisation.");
+    }
+    const decided = decideCase(s, ORG, lawyer, c.id, "cleared",
+      "Lawyer decision after reviewing the medium phonetic flag.");
+    expect(decided.status).toBe("cleared");
+    expect(validateConflictStateIntegrity(s)).toEqual([]);
+    // Firm isolation: the same search in another firm flags nothing.
+    const other = searchConflicts(s, OTHER, paralegal,
+      { name: "Fam Holdings", role: "opposing party" });
+    expect(other).toEqual([]);
+  });
+
+  it("150. stronger spelling evidence is not downgraded to medium", () => {
+    const { s } = orgState("Northern Shield Insurance Ltd.");
+    const m = searchConflicts(s, ORG, paralegal,
+      { name: "Northern Sheeld Insurance", role: "opposing party" });
+    expect(m[0].band).toBe("strong");
+    expect(m[0].score).toBeGreaterThanOrEqual(75);
+    expect(m[0].reasons.join(" ")).not.toMatch(/Medium flag/);
+  });
+});

@@ -647,3 +647,31 @@ fail closed. Rollout residual: an old-code instance writing v1
 between a new-code gate check and matter creation could split
 brain for that one decision; every later load fails closed.
 Retire old Preview URLs at transition.
+
+## Org phonetic distinctive = medium (Rakesh decision, 2026-12-20)
+
+Decision implemented: a distinctive organisation token that sounds
+like a distinctive token on file flags **medium** — 65%, possible
+band, explainable reason ("Medium flag: distinctive organisation
+token “fam” sounds like “pham” (phonetic match) — a lawyer must
+decide; this match is never auto-cleared") — and anchors the
+real-path gate at the possible floor, so an unresolved
+"Fam Holdings" / "Pham Holdings" intake blocks matter opening in
+both directions until a lawyer dispositions the match and records
+the decision. Examples: Fam/Pham Holdings, Leigh/Lee Holdings,
+Kane/Cain Developments, including single-token ("Fam", "Leigh")
+and alias forms. Spelling similarity >= 0.8 stays on the existing
+near-token path (stronger evidence is not downgraded to medium).
+Generic organisation words (Developments/Developmentz,
+Insurance/Insurence) and known given names (Mary/Marie Holdings)
+are not distinctive and never flag medium on their own; org
+context is required (organisation party, or a generic org token
+present), so bare person surname phonetics stay with the person
+anchor. Lawyer-only clearance, no autonomous clearance, Beta/Ana
+wording and synthetic-only labelling unchanged. Tests 147-150
+(medium both directions + gate, non-distinctive not medium,
+never auto-clear / staff cannot clear / lawyer decides,
+stronger evidence not downgraded): conflict suite 202 passed,
+full regression 553 passed / 221 skipped (37 files),
+`tsc --noEmit` clean. Preview only; no migration, no promotion,
+production untouched.

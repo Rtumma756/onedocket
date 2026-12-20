@@ -89,7 +89,9 @@ async function ConflictsContent() {
           <h2 className="text-[18px] font-semibold">1 · Search for conflicts</h2>
           <p className="mt-1 text-[13px] text-[#5b6577]">
             Exact, alias, nickname, spelling-variant and phonetic matches are
-            flagged with reasons. A search never clears anything.
+            flagged with reasons. A distinctive organisation name that sounds
+            like one on file flags medium for a lawyer to decide. A search
+            never clears anything.
           </p>
           <ActionForm action={searchAction} submitLabel="Run conflict search">
             <Field label="Name to search" htmlFor="search-name">
