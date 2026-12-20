@@ -15,7 +15,9 @@ import { writeAuditEvent } from "../audit";
 import { ValidationError, type Actor, type Db } from "../access";
 import {
   addParty, assertNoUnresolvedConflict, caseHistory, createConflictCase,
-  decideCase, dispositionMatch, emptyConflictState, isConflictLawyer,
+  canonicalStringify, caseDedupeKey, decideCase, dispositionMatch,
+  emptyConflictState,
+  isConflictLawyer,
   isConflictStaff, listCases, listParties, openMatterFromCase,
   reconstructFromAudit, reopenCase, requestReview, searchConflicts,
   validateConflictStateIntegrity, verifyAuditChain, ConflictBlockError,
@@ -100,7 +102,90 @@ function loadState(orgId: string): ConflictState {
 }
 
 // ---------- shared Preview store (Slice 4 pattern, no migration) ----------
-const SHARED_KEY = "conflict-engine-preview-synthetic-v1";
+// v2 (2026-12-20): v1 audit hashes were computed over
+// insertion-ordered JSON, which Postgres jsonb reorders on save —
+// every v1 chain breaks at seq 1 on reload and cannot be
+// re-verified (the original key order is unrecoverable). The v1
+// row is left untouched in the database; this labelled
+// Preview-synthetic store (synthetic identities only; signed-in
+// UAT had never got past MFA before 2026-12-20, and that UAT
+// cleared nothing) reseeds under v2 with
+// canonical hashing. Never bump this key to escape a genuinely
+// tampered store — only for a proven hash-format defect like this.
+const SHARED_KEY = "conflict-engine-preview-synthetic-v2";
+const LEGACY_SHARED_KEY = "conflict-engine-preview-synthetic-v1";
+/** A v1 row may be left behind for a v2 reseed ONLY if its
+ *  provenance is exactly the synthetic seed — shape alone is not
+ *  proof (QA round 2: a non-demo firm's first user intake has the
+ *  same shape as a seed and must not be abandoned out of the
+ *  matter gate). Exactly two shapes pass:
+ *  1. Empty non-demo state (seeded flag set, no records), or
+ *  2. The exact demo seed: the 6 named seed parties created by
+ *     "synthetic-seed", the one seed intake (exact title /
+ *     prospective client / parties / dedupe key), and exactly the
+ *     8 seed audit events in order, all in this firm.
+ *  Anything else — user intake, standalone searches, decisions,
+ *  spoofed names, other-firm records — fails closed for manual
+ *  repair. Checked on EVERY load, not only before first reseed,
+ *  so an old-code writer changing v1 later also fails closed. */
+const SEED_PARTIES: Record<string, {
+  kind: string; aliases: string[]; dob: string | null;
+  orgIdentifier: string | null; relationship: string; matterRefs: string[];
+}> = {
+  "Robert J. Tremblay": { kind: "person", aliases: ["Bob Tremblay"], dob: "1978-03-04", orgIdentifier: null, relationship: "former_client", matterRefs: ["SYN-2024-011"] },
+  "Harbourview Developments Inc.": { kind: "organization", aliases: ["Harbourview Dev"], dob: null, orgIdentifier: "SYN-CORP-1001", relationship: "client", matterRefs: ["SYN-2025-042"] },
+  "Priya Nair": { kind: "person", aliases: ["P. Nair"], dob: "1990-07-19", orgIdentifier: null, relationship: "opposing", matterRefs: ["SYN-2025-042"] },
+  "José Alvarez": { kind: "person", aliases: [], dob: "1985-11-02", orgIdentifier: null, relationship: "related", matterRefs: ["SYN-2023-007"] },
+  "Northern Shield Insurance Ltd.": { kind: "organization", aliases: ["Northern Shield"], dob: null, orgIdentifier: "SYN-CORP-2002", relationship: "opposing", matterRefs: ["SYN-2024-099"] },
+  "Margaret Chen": { kind: "person", aliases: ["Peggy Chen"], dob: "1969-01-25", orgIdentifier: null, relationship: "client", matterRefs: ["SYN-2025-013"] },
+};
+function isSeedOnlyLegacyState(v: unknown, orgId: string): boolean {
+  if (!validState(v)) return false;
+  const s = v as ConflictState;
+  if (s.seeded !== true) return false;
+  if (s.parties.length === 0 && s.cases.length === 0 && s.audit.length === 0) {
+    return true;
+  }
+  if (s.parties.length !== 6 || s.cases.length !== 1 || s.audit.length !== 8) {
+    return false;
+  }
+  if (!s.parties.every((p) => {
+    const seed = p?.displayName ? SEED_PARTIES[p.displayName] : undefined;
+    return !!seed && p?.organizationId === orgId
+      && p?.source === "synthetic-seed" && p?.synthetic === true
+      && p?.createdById === "synthetic-seed"
+      && p?.kind === seed.kind && p?.dob === seed.dob
+      && p?.orgIdentifier === seed.orgIdentifier
+      && p?.relationship === seed.relationship
+      && canonicalStringify(p?.aliases) === canonicalStringify(seed.aliases)
+      && canonicalStringify(p?.matterRefs) === canonicalStringify(seed.matterRefs);
+  })) return false;
+  if (new Set(s.parties.map((p) => p.displayName)).size !== 6) return false;
+  const c = s.cases[0];
+  const seedTitle = "Synthetic intake — Tremblay v. Harbourview (demo)";
+  const seedParties = [{
+    name: "Harbourview Developments", role: "opposing party",
+    dob: null, orgIdentifier: null,
+  }];
+  if (c?.organizationId !== orgId || c?.title !== seedTitle
+      || c?.prospectiveClientName !== "Bob Tremblay"
+      || c?.createdById !== "synthetic-seed" || c?.synthetic !== true
+      || c?.status !== "awaiting_review" || c?.decision !== null
+      || c?.matterStub !== null
+      || !Array.isArray(c?.reviewRequests) || c.reviewRequests.length !== 0
+      || !Array.isArray(c?.matches)
+      || !c.matches.every((m) => m?.disposition === null)
+      || canonicalStringify(c?.parties) !== canonicalStringify(seedParties)
+      || c?.dedupeKey !== caseDedupeKey(orgId, {
+        title: seedTitle, prospectiveClientName: "Bob Tremblay",
+        parties: seedParties, idempotencyKey: "synthetic-seed-case-1",
+      })) return false;
+  const seedActions = [
+    ...Array(6).fill("party.created"), "case.created", "case.search_run",
+  ];
+  return s.audit.every((e, i) => e?.organizationId === orgId
+    && e?.actorId === "synthetic-seed" && e?.action === seedActions[i]);
+}
 interface SharedRef { version: string | null; available: boolean }
 function idem(db: Db) {
   return (db as unknown as { idempotencyKey?: {
@@ -117,6 +202,27 @@ function validState(v: unknown): v is ConflictState {
 async function loadSharedState(db: Db, orgId: string): Promise<SharedRef> {
   const delegate = idem(db);
   if (!delegate?.findUnique) return { version: null, available: false };
+  // Legacy v1 guard on every load (see isSeedOnlyLegacyState).
+  let legacy: { responseBody: unknown; updatedAt: Date } | null;
+  try {
+    legacy = await delegate.findUnique({
+      where: { organizationId_key: { organizationId: orgId, key: LEGACY_SHARED_KEY } },
+      select: { responseBody: true, updatedAt: true },
+    });
+  } catch {
+    throw new ValidationError(
+      "The Preview conflict store could not be read — retry in a moment. Nothing was changed.",
+    );
+  }
+  if (legacy && !isSeedOnlyLegacyState(
+    (legacy.responseBody as { state?: unknown } | null)?.state, orgId,
+  )) {
+    throw new ValidationError(
+      "The legacy Preview conflict store holds workflow history beyond the synthetic seed " +
+      "and cannot be reseeded automatically — failing closed. Nothing was changed or reset; " +
+      "conflict checks and matter opening stay blocked until it is repaired.",
+    );
+  }
   let row: { responseBody: unknown; updatedAt: Date } | null;
   try {
     row = await delegate.findUnique({
@@ -211,7 +317,7 @@ async function saveSharedState(
         data: {
           organizationId: orgId, key: SHARED_KEY, method: "CONFLICT_PREVIEW_STATE",
           path: "/app/conflicts",
-          requestFingerprint: "conflict-engine-preview-synthetic-v1",
+          requestFingerprint: "conflict-engine-preview-synthetic-v2",
           state: "completed", responseStatus: 200, responseBody, expiresAt,
         },
       });

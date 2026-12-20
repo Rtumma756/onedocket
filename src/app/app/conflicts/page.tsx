@@ -340,14 +340,22 @@ async function ConflictsContent() {
         </div>
       ) : (
         <Card className="mt-3 overflow-x-auto">
-          <table className="w-full min-w-[560px] border-collapse text-[14px]">
+          {/* No min-width: at 390px the table must wrap inside the
+              card, not extend past the right edge behind an
+              internal horizontal scroll (live UAT 2026-12-20). */}
+          <table className="w-full table-fixed border-collapse text-[13px] sm:text-[14px]">
+            <colgroup>
+              <col className="w-[26%]" /><col className="w-[22%]" />
+              <col className="w-[16%]" /><col className="w-[20%]" />
+              <col className="w-[16%]" />
+            </colgroup>
             <thead>
               <tr className="border-b border-[#d9dee6] text-left text-[12px] text-[#8a94a6]">
-                <th className="py-2 pr-2 font-medium">Name</th>
-                <th className="py-2 pr-2 font-medium">Aliases</th>
-                <th className="py-2 pr-2 font-medium">Relationship</th>
-                <th className="py-2 pr-2 font-medium">Identifiers (synthetic)</th>
-                <th className="py-2 font-medium">Matters</th>
+                <th className="break-words py-2 pr-2 font-medium">Name</th>
+                <th className="break-words py-2 pr-2 font-medium">Aliases</th>
+                <th className="break-words py-2 pr-2 font-medium">Relationship</th>
+                <th className="break-words py-2 pr-2 font-medium">Identifiers (synthetic)</th>
+                <th className="break-words py-2 font-medium">Matters</th>
               </tr>
             </thead>
             <tbody>
@@ -355,7 +363,7 @@ async function ConflictsContent() {
                 <tr key={p.id} className="border-b border-[#d9dee6] last:border-0">
                   <td className="break-words py-2.5 pr-2 font-semibold">{p.displayName}</td>
                   <td className="break-words py-2.5 pr-2">{p.aliases.join(", ") || "—"}</td>
-                  <td className="py-2.5 pr-2">{p.relationship.replace("_", " ")}</td>
+                  <td className="break-words py-2.5 pr-2">{p.relationship.replace("_", " ")}</td>
                   <td className="break-words py-2.5 pr-2">{p.dob ?? p.orgIdentifier ?? "—"}</td>
                   <td className="break-words py-2.5">{p.matterRefs.join(", ") || "—"}</td>
                 </tr>

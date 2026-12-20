@@ -193,9 +193,33 @@ export function emptyConflictState(): ConflictState {
     auditAnchor: { count: 0, headHash: GENESIS },
   };
 }
+/** Canonical JSON: object keys sorted recursively, so the string
+ *  is identical regardless of key insertion order. This matters
+ *  because the Preview store persists state in a Postgres `jsonb`
+ *  column, and jsonb does NOT preserve object key order (it
+ *  reorders keys by length, then bytewise). Hashing plain
+ *  JSON.stringify(detail) therefore produced hashes that verified
+ *  in memory (page banner: chain verified) but broke at seq 1
+ *  after the first save/load round-trip through jsonb (standalone
+ *  search failing closed as "corrupt or tampered") — live UAT
+ *  2026-12-20. Every hash input must be canonicalised. */
+export function canonicalStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalStringify(v)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalStringify(v)}`)
+    .join(",")}}`;
+}
 function auditHash(e: Omit<ConflictAuditEvent, "hash">): string {
   return createHash("sha256")
-    .update(JSON.stringify([
+    .update(canonicalStringify([
       e.seq, e.organizationId, e.at, e.actorId, e.actorRoles, e.action,
       e.entityType, e.entityId, e.detail, e.prevHash,
     ]))
@@ -629,11 +653,11 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
         && Array.isArray(e.detail.aliases));
     const last = snapshots[snapshots.length - 1];
     if (last) {
-      if (JSON.stringify(last.detail.aliases) !== JSON.stringify(p.aliases)) {
+      if (canonicalStringify(last.detail.aliases) !== canonicalStringify(p.aliases)) {
         problems.push(`party ${p.id} aliases do not match its last merge snapshot`);
       }
       if (Array.isArray(last.detail.matterRefs)
-          && JSON.stringify(last.detail.matterRefs) !== JSON.stringify(p.matterRefs)) {
+          && canonicalStringify(last.detail.matterRefs) !== canonicalStringify(p.matterRefs)) {
         problems.push(`party ${p.id} matter refs do not match its last merge snapshot`);
       }
     } else {
@@ -644,11 +668,11 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
       // creation detail carries the snapshot, so state written by
       // earlier Preview builds still loads.)
       if (Array.isArray(d.aliases)
-          && JSON.stringify(d.aliases) !== JSON.stringify(p.aliases)) {
+          && canonicalStringify(d.aliases) !== canonicalStringify(p.aliases)) {
         problems.push(`party ${p.id} aliases do not match its creation snapshot (no merge recorded)`);
       }
       if (Array.isArray(d.matterRefs)
-          && JSON.stringify(d.matterRefs) !== JSON.stringify(p.matterRefs)) {
+          && canonicalStringify(d.matterRefs) !== canonicalStringify(p.matterRefs)) {
         problems.push(`party ${p.id} matter refs do not match its creation snapshot (no merge recorded)`);
       }
     }
@@ -671,7 +695,7 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
         problems.push(`case ${c.id} party count does not match its creation event`);
       }
       if (Array.isArray(d.parties)
-          && JSON.stringify(d.parties) !== JSON.stringify(c.parties)) {
+          && canonicalStringify(d.parties) !== canonicalStringify(c.parties)) {
         problems.push(`case ${c.id} named parties do not match its creation event`);
       }
     }
@@ -688,7 +712,7 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
         problems.push(`case ${c.id} match count does not match its search event`);
       }
       if (Array.isArray(d.bands)
-          && JSON.stringify(d.bands) !== JSON.stringify(c.matches.map((m) => m.band))) {
+          && canonicalStringify(d.bands) !== canonicalStringify(c.matches.map((m) => m.band))) {
         problems.push(`case ${c.id} match bands do not match its search event`);
       }
       if (Array.isArray(d.matches)) {
@@ -707,7 +731,7 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
           id: m.id, partyId: m.partyId, partyName: m.partyName,
           queryName: m.queryName, score: m.score, band: m.band,
         });
-        if (JSON.stringify(snapshot) !== JSON.stringify(live)) {
+        if (canonicalStringify(snapshot) !== canonicalStringify(live)) {
           problems.push(`case ${c.id} matches do not match its search snapshot (including reasons)`);
         }
       }
@@ -763,7 +787,7 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
         problems.push(`case ${c.id} carries a lawyer decision with no audit event`);
       } else if (last.actorId !== c.decision.byId
           || last.at !== c.decision.at
-          || JSON.stringify(last.actorRoles) !== JSON.stringify(c.decision.byRoles)
+          || canonicalStringify(last.actorRoles) !== canonicalStringify(c.decision.byRoles)
           || last.detail.rationale !== c.decision.rationale
           || (last.detail.conditions ?? null) !== c.decision.conditions) {
         problems.push(`case ${c.id} lawyer decision (actor/roles/timestamp/rationale/conditions) does not match its audit event`);
@@ -784,7 +808,7 @@ export function validateConflictStateIntegrity(state: unknown): string[] {
         const noteOk = e.detail.note === r.note
           || (e.detail.note === "" && r.note === "Please review this conflict check.");
         if (e.actorId !== r.byId || e.at !== r.at
-            || JSON.stringify(e.actorRoles) !== JSON.stringify(r.byRoles)
+            || canonicalStringify(e.actorRoles) !== canonicalStringify(r.byRoles)
             || !noteOk) {
           problems.push(`case ${c.id} review request ${i} (actor/roles/timestamp/note) does not match its audit event`);
         }

@@ -597,3 +597,53 @@ No migration, no reseeding, no re-enrolment, no promotion:
 Preview-only, synthetic only, Beta unchanged. Signed-in
 live-browser UAT remains owed (parent-arranged) using the current
 enrolment record above.
+
+## Standalone-search chain fix (Dec 20, 2026) — jsonb key reorder
+
+Live UAT on the MFA-fix Preview: sign-in + MFA PASS (stale
+enrolment root cause confirmed), page/Beta/synthetic wording/
+seeded Tremblay intake/controls PASS, banner "chain verified,
+8 events, reconstruction complete" — but standalone searches
+"Bob Tremblay" and "Robert Tremble" both failed closed:
+"Preview conflict store is corrupt or tampered … audit hash
+chain does not verify (broken at seq 1)".
+
+Root cause: `auditHash` hashed `JSON.stringify(detail)` in
+object-insertion order, while the Preview store persists in a
+Postgres `jsonb` column (`idempotency_keys.responseBody`, Prisma
+`Json`), and jsonb reorders object keys (by length, then
+bytewise). The banner verified the in-memory seeded state; the
+first save/load round-trip through jsonb reordered every audit
+detail object, so seq 1 no longer hashed to its recorded value
+and every later load (search first) failed closed. The same
+order sensitivity existed in integrity snapshot comparisons
+(case parties, match snapshot).
+
+Fix: `canonicalStringify` (recursive key sort) for the audit
+hash and every integrity equality comparison; regression tests
+139–141 simulate the jsonb reorder through save/load, the exact
+two searches, banner/search consistency, and tamper-after-reorder
+still failing closed. Because v1 hashes cannot be re-verified
+(the original key order is unrecoverable), the synthetic store
+key moves to `conflict-engine-preview-synthetic-v2`; the v1 row
+is left untouched. Guard (independent QA condition): a v1 row
+may be left behind only if provably seed-only (synthetic seed
+parties, at most the awaiting demo intake, no
+disposition/decision/review/stub, seed audit actions only) —
+any workflow history fails closed for manual repair instead of
+being abandoned out of the matter gate (test 143). Identities
+table: removed the 560px min-width that forced internal
+horizontal scroll at 390px; table now wraps (`table-fixed` +
+column widths + break-words headers/cells, test 142). No
+migration, no promotion, synthetic only, nothing cleared, org
+phonetic-name decision still owed. Signed-in re-UAT of the two
+searches + widths remains owed (parent-arranged).
+Guard wording note (QA rounds 2–3): the legacy guard is
+provenance-anchored, not proof against a database writer (who
+could delete/rewrite rows directly; the unkeyed chain is
+self-consistency only). It closes the legitimate-code paths:
+non-demo first intake, search-only history, decided cases all
+fail closed. Rollout residual: an old-code instance writing v1
+between a new-code gate check and matter creation could split
+brain for that one decision; every later load fails closed.
+Retire old Preview URLs at transition.

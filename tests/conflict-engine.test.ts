@@ -676,7 +676,8 @@ describe("QA fix round — shared store fail-closed + service gate audit (LOW)",
     const store: { row: { responseBody: unknown; updatedAt: Date } | null } = { row: null };
     const db = {
       idempotencyKey: {
-        findUnique: async () => store.row,
+        findUnique: async (a: { where: { organizationId_key: { key: string } } }) =>
+          a.where.organizationId_key.key.endsWith("-v1") ? null : store.row,
         create: async (a: { data: { responseBody: unknown } }) => {
           store.row = { responseBody: a.data.responseBody, updatedAt: new Date() };
           return store.row;
@@ -966,7 +967,8 @@ describe("QA fix round 2 — tampered/truncated state blob fails closed", () => 
     };
     const db = {
       idempotencyKey: {
-        findUnique: async () => store.row,
+        findUnique: async (a: { where: { organizationId_key: { key: string } } }) =>
+          a.where.organizationId_key.key.endsWith("-v1") ? null : store.row,
         create: async (a: { data: { responseBody: unknown } }) => {
           writes++;
           store.row = { responseBody: a.data.responseBody, updatedAt: new Date() };
@@ -1952,5 +1954,311 @@ describe("QA fix round 7 (FINAL, freeze) — combined anchors, phonetic token-pr
     decideCase(s, ORG, lawyer, c.id, "cleared", "Lawyer reviewed; different person confirmed.");
     expect(() => assertNoUnresolvedConflict(s, ORG, "Mary Leigh-Jones")).not.toThrow();
     expect(() => assertNoUnresolvedConflict(s, ORG, "Mary Leigh Developments")).not.toThrow();
+  });
+});
+
+describe("jsonb key-reorder regression (live UAT 2026-12-20)", () => {
+  // Postgres jsonb reorders object keys (length, then bytewise) and
+  // Prisma Json columns are jsonb. Simulate that round-trip exactly:
+  // every object in the persisted blob comes back with reordered keys.
+  function jsonbRoundTrip<T>(value: T): T {
+    if (Array.isArray(value)) return value.map(jsonbRoundTrip) as T;
+    if (value && typeof value === "object") {
+      const entries = Object.entries(value as Record<string, unknown>)
+        .sort(([a], [b]) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+      return Object.fromEntries(
+        entries.map(([k, v]) => [k, jsonbRoundTrip(v)]),
+      ) as T;
+    }
+    return value;
+  }
+  function jsonbFakeDb() {
+    const store: { row: { responseBody: unknown; updatedAt: Date } | null } = { row: null };
+    const db = {
+      idempotencyKey: {
+        findUnique: async (a: { where: { organizationId_key: { key: string } } }) =>
+          a.where.organizationId_key.key.endsWith("-v1") ? null : store.row,
+        create: async (a: { data: { responseBody: unknown } }) => {
+          store.row = { responseBody: jsonbRoundTrip(a.data.responseBody), updatedAt: new Date() };
+          return store.row;
+        },
+        updateMany: async (a: { data: { responseBody: unknown; updatedAt: Date } }) => {
+          if (!store.row) return { count: 0 };
+          store.row = { responseBody: jsonbRoundTrip(a.data.responseBody), updatedAt: a.data.updatedAt };
+          return { count: 1 };
+        },
+      },
+    };
+    return { db: db as never, store };
+  }
+
+  it("139. audit chain + integrity survive a jsonb key-reorder round-trip", () => {
+    const s = seeded();
+    flaggedCase(s);
+    expect(verifyAuditChain(s).ok).toBe(true);
+    const reloaded = jsonbRoundTrip(JSON.parse(JSON.stringify(s)) as ConflictState);
+    // The exact live failure: banner verified in memory, then the
+    // reloaded store broke at seq 1 on standalone search.
+    expect(verifyAuditChain(reloaded)).toMatchObject({ ok: true, brokenAtSeq: null });
+    expect(validateConflictStateIntegrity(reloaded)).toEqual([]);
+    const bob = searchConflicts(reloaded, ORG, lawyer, { name: "Bob Tremblay", role: "search" });
+    expect(bob.some((m) => m.partyName === "Robert J. Tremblay")).toBe(true);
+    const robert = searchConflicts(reloaded, ORG, lawyer, { name: "Robert Tremble", role: "search" });
+    expect(robert.some((m) => m.partyName === "Robert J. Tremblay")).toBe(true);
+    expect(verifyAuditChain(jsonbRoundTrip(reloaded)).ok).toBe(true);
+  });
+
+  it("140. service: seeded overview, then standalone searches after jsonb reload", async () => {
+    process.env.CONFLICT_DEMO_SEED = "1";
+    try {
+      resetConflictMemoryStore();
+      const { db } = jsonbFakeDb();
+      const actor = { userId: "svc-lawyer-jsonb", organizationId: "svc-org-jsonb", roles: ["Lawyer"] };
+      const overview = await getConflictOverview(db, actor);
+      expect(overview.chain).toMatchObject({ ok: true, events: 8 });
+      expect(overview.reconstruction.complete).toBe(true);
+      // Fresh instance: memory cleared, state must reload from the
+      // jsonb-round-tripped shared row — banner and search must agree.
+      resetConflictMemoryStore();
+      const { searchConflictParties } = await import("@/lib/services/conflict-engine");
+      const bob = await searchConflictParties(db, actor, { name: "Bob Tremblay", role: "search" });
+      expect(bob.some((m) => m.partyName === "Robert J. Tremblay")).toBe(true);
+      resetConflictMemoryStore();
+      const robert = await searchConflictParties(db, actor, { name: "Robert Tremble", role: "search" });
+      expect(robert.some((m) => m.partyName === "Robert J. Tremblay")).toBe(true);
+      resetConflictMemoryStore();
+      const after = await getConflictOverview(db, actor);
+      expect(after.chain.ok).toBe(true);
+      expect(after.chain.events).toBe(10);
+      expect(after.reconstruction.complete).toBe(true);
+    } finally {
+      delete process.env.CONFLICT_DEMO_SEED;
+      resetConflictMemoryStore();
+    }
+  });
+
+  it("141. tampering still fails closed after a jsonb round-trip", async () => {
+    process.env.CONFLICT_DEMO_SEED = "1";
+    try {
+      resetConflictMemoryStore();
+      const { db, store } = jsonbFakeDb();
+      const actor = { userId: "svc-lawyer-jsonb2", organizationId: "svc-org-jsonb2", roles: ["Lawyer"] };
+      await getConflictOverview(db, actor);
+      const body = store.row!.responseBody as { state: ConflictState };
+      body.state.audit[0].detail.displayName = "Mallory Tampered";
+      resetConflictMemoryStore();
+      await expect(getConflictOverview(db, actor)).rejects.toThrow(/corrupt or tampered/);
+    } finally {
+      delete process.env.CONFLICT_DEMO_SEED;
+      resetConflictMemoryStore();
+    }
+  });
+
+  it("142. identities table wraps at 390px (no fixed min-width scroll)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const page = readFileSync("src/app/app/conflicts/page.tsx", "utf8");
+    expect(page).not.toMatch(/min-w-\[560px\]/);
+    expect(page).toMatch(/table-fixed/);
+  });
+});
+
+describe("legacy v1 store guard (QA condition, 2026-12-20)", () => {
+  function keyedFakeDb(rows: Map<string, { responseBody: unknown; updatedAt: Date }>) {
+    let writes = 0;
+    const db = {
+      idempotencyKey: {
+        findUnique: async (a: { where: { organizationId_key: { key: string } } }) =>
+          rows.get(a.where.organizationId_key.key) ?? null,
+        create: async (a: { data: { key: string; responseBody: unknown } }) => {
+          writes++;
+          rows.set(a.data.key, { responseBody: a.data.responseBody, updatedAt: new Date() });
+          return rows.get(a.data.key);
+        },
+        updateMany: async () => { writes++; return { count: 1 }; },
+      },
+    };
+    return { db: db as never, writes: () => writes };
+  }
+  function seedOnlyState(): ConflictState {
+    // Exact demo seed, mirroring seedSynthetic in the service.
+    const s = emptyConflictState();
+    s.seeded = true;
+    const seed: ConflictActor = { userId: "synthetic-seed", roles: ["Lawyer"] };
+    const parties: [string, string, Record<string, unknown>][] = [
+      ["person", "Robert J. Tremblay", { aliases: ["Bob Tremblay"], dob: "1978-03-04", relationship: "former_client", matterRefs: ["SYN-2024-011"] }],
+      ["organization", "Harbourview Developments Inc.", { aliases: ["Harbourview Dev"], orgIdentifier: "SYN-CORP-1001", relationship: "client", matterRefs: ["SYN-2025-042"] }],
+      ["person", "Priya Nair", { aliases: ["P. Nair"], dob: "1990-07-19", relationship: "opposing", matterRefs: ["SYN-2025-042"] }],
+      ["person", "José Alvarez", { aliases: [], dob: "1985-11-02", relationship: "related", matterRefs: ["SYN-2023-007"] }],
+      ["organization", "Northern Shield Insurance Ltd.", { aliases: ["Northern Shield"], orgIdentifier: "SYN-CORP-2002", relationship: "opposing", matterRefs: ["SYN-2024-099"] }],
+      ["person", "Margaret Chen", { aliases: ["Peggy Chen"], dob: "1969-01-25", relationship: "client", matterRefs: ["SYN-2025-013"] }],
+    ];
+    for (const [kind, displayName, rest] of parties) {
+      addParty(s, ORG, seed, {
+        kind: kind as "person" | "organization", displayName,
+        source: "synthetic-seed", ...rest,
+      } as never);
+    }
+    createConflictCase(s, ORG, seed, {
+      title: "Synthetic intake — Tremblay v. Harbourview (demo)",
+      prospectiveClientName: "Bob Tremblay",
+      parties: [{ name: "Harbourview Developments", role: "opposing party" }],
+      idempotencyKey: "synthetic-seed-case-1",
+    });
+    return s;
+  }
+
+  it("143. seed-only v1 row reseeds under v2; workflow-history v1 fails closed", async () => {
+    const actor = { userId: "svc-lawyer-legacy", organizationId: ORG, roles: ["Lawyer"] };
+    // Seed-only legacy: reseed allowed.
+    resetConflictMemoryStore();
+    const seedRows = new Map([
+      ["conflict-engine-preview-synthetic-v1",
+        { responseBody: { state: seedOnlyState() }, updatedAt: new Date() }],
+    ]);
+    const seedDb = keyedFakeDb(seedRows);
+    const overview = await getConflictOverview(seedDb.db, actor);
+    expect(overview.chain.ok).toBe(true);
+    expect(seedRows.has("conflict-engine-preview-synthetic-v2")).toBe(true);
+    // Workflow history (lawyer decision recorded): fail closed, no writes.
+    resetConflictMemoryStore();
+    const decided = seedOnlyState();
+    decideCase(decided, ORG, lawyer, decided.cases[0].id,
+      "confirmed_conflict", "Lawyer confirmed this conflict on the facts.");
+    const historyRows = new Map([
+      ["conflict-engine-preview-synthetic-v1",
+        { responseBody: { state: decided }, updatedAt: new Date() }],
+    ]);
+    const historyDb = keyedFakeDb(historyRows);
+    await expect(getConflictOverview(historyDb.db, actor))
+      .rejects.toThrow(/legacy Preview conflict store.*failing closed/);
+    await expect(assertConflictGateForClient(historyDb.db, actor, "Bob Tremblay"))
+      .rejects.toThrow(/failing closed/);
+    expect(historyDb.writes()).toBe(0);
+    expect(historyRows.has("conflict-engine-preview-synthetic-v2")).toBe(false);
+    resetConflictMemoryStore();
+  });
+});
+
+describe("legacy guard provenance attacks (QA round 2)", () => {
+  function keyedDb(rows: Map<string, { responseBody: unknown; updatedAt: Date }>) {
+    let writes = 0;
+    const db = {
+      idempotencyKey: {
+        findUnique: async (a: { where: { organizationId_key: { key: string } } }) =>
+          rows.get(a.where.organizationId_key.key) ?? null,
+        create: async (a: { data: { key: string; responseBody: unknown } }) => {
+          writes++;
+          rows.set(a.data.key, { responseBody: a.data.responseBody, updatedAt: new Date() });
+        },
+        updateMany: async () => { writes++; return { count: 1 }; },
+      },
+    };
+    return { db: db as never, writes: () => writes };
+  }
+  const legacyRow = (state: ConflictState) => new Map([
+    ["conflict-engine-preview-synthetic-v1",
+      { responseBody: { state }, updatedAt: new Date() }],
+  ]);
+
+  it("144. non-demo first user intake in v1 fails closed on every path", async () => {
+    const org = "org-nondemo-legacy";
+    const actor = { userId: "user-1", organizationId: org, roles: ["Lawyer"] };
+    const s = emptyConflictState();
+    s.seeded = true; // seedSynthetic sets this for every org
+    createConflictCase(s, org, { userId: "user-1", roles: ["Lawyer"] }, {
+      title: "Real intake", prospectiveClientName: "Zelda Client",
+      parties: [{ name: "Acme Opposing", role: "opposing party" }],
+    });
+    for (const attempt of [
+      (db: never) => getConflictOverview(db, actor),
+      (db: never) => assertConflictGateForClient(db, actor, "Zelda Client"),
+    ]) {
+      resetConflictMemoryStore();
+      const { db, writes } = keyedDb(legacyRow(s));
+      await expect(attempt(db)).rejects.toThrow(/legacy Preview conflict store.*failing closed/);
+      expect(writes()).toBe(0);
+    }
+    resetConflictMemoryStore();
+  });
+
+  it("145. search-only v1 history fails closed; empty v1 reseeds", async () => {
+    const org = "org-search-only-legacy";
+    const actor = { userId: "user-2", organizationId: org, roles: ["Lawyer"] };
+    const s = emptyConflictState();
+    s.seeded = true;
+    searchConflicts(s, org, { userId: "user-2", roles: ["Lawyer"] },
+      { name: "Bob Tremblay", role: "search" });
+    resetConflictMemoryStore();
+    const searchDb = keyedDb(legacyRow(s));
+    await expect(getConflictOverview(searchDb.db, actor))
+      .rejects.toThrow(/failing closed/);
+    expect(searchDb.writes()).toBe(0);
+    // Empty non-demo state is the one other legitimate shape.
+    resetConflictMemoryStore();
+    const empty = emptyConflictState();
+    empty.seeded = true;
+    const emptyDb = keyedDb(legacyRow(empty));
+    const overview = await getConflictOverview(emptyDb.db, actor);
+    expect(overview.chain.ok).toBe(true);
+    resetConflictMemoryStore();
+  });
+});
+
+describe("legacy seed through jsonb (QA round 3 blocker)", () => {
+  it("146. exact demo seed loaded from jsonb reseeds under v2", async () => {
+    // The real v1 row comes back from Postgres jsonb with every
+    // object key-reordered; the guard must still recognise the seed.
+    const jsonb = (v: unknown): unknown => {
+      if (Array.isArray(v)) return v.map(jsonb);
+      if (v && typeof v === "object") {
+        return Object.fromEntries(Object.entries(v as Record<string, unknown>)
+          .sort(([a], [b]) => a.length - b.length || (a < b ? -1 : 1))
+          .map(([k, val]) => [k, jsonb(val)]));
+      }
+      return v;
+    };
+    const seed: ConflictActor = { userId: "synthetic-seed", roles: ["Lawyer"] };
+    const s = emptyConflictState();
+    s.seeded = true;
+    const seedParties: [string, string, Record<string, unknown>][] = [
+      ["person", "Robert J. Tremblay", { aliases: ["Bob Tremblay"], dob: "1978-03-04", relationship: "former_client", matterRefs: ["SYN-2024-011"] }],
+      ["organization", "Harbourview Developments Inc.", { aliases: ["Harbourview Dev"], orgIdentifier: "SYN-CORP-1001", relationship: "client", matterRefs: ["SYN-2025-042"] }],
+      ["person", "Priya Nair", { aliases: ["P. Nair"], dob: "1990-07-19", relationship: "opposing", matterRefs: ["SYN-2025-042"] }],
+      ["person", "José Alvarez", { aliases: [], dob: "1985-11-02", relationship: "related", matterRefs: ["SYN-2023-007"] }],
+      ["organization", "Northern Shield Insurance Ltd.", { aliases: ["Northern Shield"], orgIdentifier: "SYN-CORP-2002", relationship: "opposing", matterRefs: ["SYN-2024-099"] }],
+      ["person", "Margaret Chen", { aliases: ["Peggy Chen"], dob: "1969-01-25", relationship: "client", matterRefs: ["SYN-2025-013"] }],
+    ];
+    for (const [kind, displayName, rest] of seedParties) {
+      addParty(s, ORG, seed, {
+        kind: kind as "person" | "organization", displayName,
+        source: "synthetic-seed", ...rest,
+      } as never);
+    }
+    createConflictCase(s, ORG, seed, {
+      title: "Synthetic intake — Tremblay v. Harbourview (demo)",
+      prospectiveClientName: "Bob Tremblay",
+      parties: [{ name: "Harbourview Developments", role: "opposing party" }],
+      idempotencyKey: "synthetic-seed-case-1",
+    });
+    const rows = new Map<string, { responseBody: unknown; updatedAt: Date }>([
+      ["conflict-engine-preview-synthetic-v1",
+        { responseBody: jsonb({ state: s }), updatedAt: new Date() }],
+    ]);
+    const db = {
+      idempotencyKey: {
+        findUnique: async (a: { where: { organizationId_key: { key: string } } }) =>
+          rows.get(a.where.organizationId_key.key) ?? null,
+        create: async (a: { data: { key: string; responseBody: unknown } }) => {
+          rows.set(a.data.key, { responseBody: jsonb(a.data.responseBody), updatedAt: new Date() });
+        },
+        updateMany: async () => ({ count: 1 }),
+      },
+    } as never;
+    resetConflictMemoryStore();
+    const actor = { userId: "svc-lawyer-jsonb-legacy", organizationId: ORG, roles: ["Lawyer"] };
+    const overview = await getConflictOverview(db, actor);
+    expect(overview.chain.ok).toBe(true);
+    expect(rows.has("conflict-engine-preview-synthetic-v2")).toBe(true);
+    resetConflictMemoryStore();
   });
 });
