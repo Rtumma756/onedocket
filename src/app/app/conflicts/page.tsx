@@ -12,7 +12,8 @@ import { PageHeader, Callout, Card, EmptyState, Field, Input, Pill, StatCard, Te
 import { ActionForm } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import {
-  CONFLICT_BETA_LABEL, CONFLICT_STORE_LABEL, getConflictOverview,
+  CONFLICT_BETA_LABEL, CONFLICT_DOB_LABEL, CONFLICT_MANDATORY_LABEL,
+  CONFLICT_MIGRATION_PENDING_LABEL, CONFLICT_STORE_LABEL, getConflictOverview,
   type ConflictCase,
 } from "@/lib/services/conflict-engine";
 import {
@@ -64,6 +65,9 @@ async function ConflictsContent() {
           “awaiting lawyer review” until a lawyer records the decision.
           Opening a matter here creates a synthetic Preview matter stub only.
         </p>
+        <p className="mt-1">{CONFLICT_MANDATORY_LABEL}</p>
+        <p className="mt-1">{CONFLICT_DOB_LABEL}</p>
+        <p className="mt-1">{CONFLICT_MIGRATION_PENDING_LABEL}</p>
       </Callout>
 
       <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">

@@ -43,6 +43,13 @@ export const CONFLICT_STORE_LABEL =
   "Preview-synthetic store — no migration applied to the shared/production " +
   "database. Synthetic identities only; do not enter real client data. " +
   "Email notifications are disabled (no provider).";
+export const CONFLICT_MANDATORY_LABEL =
+  "A conflict check is mandatory for every intake: no matter opens until a lawyer " +
+  "has cleared a conflict case for that client. The system flags; a lawyer decides — " +
+  "clearance is never automatic, even with zero matches.";
+export const CONFLICT_DOB_LABEL =
+  "Real dates of birth are not stored (privacy review pending) — synthetic DOB only, " +
+  "in the synthetic demo firm. Matching runs on names, aliases and org identifiers.";
 
 export class ConflictBlockError extends Error {
   constructor(message: string) {
@@ -151,6 +158,10 @@ export interface ConflictCase {
   } | null;
   reviewRequests: { byId: string; byRoles: string[]; at: string; note: string }[];
   matterStub: { id: string; reference: string; openedById: string; at: string } | null;
+  /** Real Matter row id — set only in persisted mode (migration
+   *  applied); Preview-synthetic mode uses matterStub instead. */
+  matterId: string | null;
+  version: number; // optimistic-concurrency guard (persisted mode)
   dedupeKey: string;
   synthetic: true;
   createdById: string;
@@ -1160,7 +1171,7 @@ export function createConflictCase(
     searchSummary: matches.length
       ? `${matches.length} possible match(es) flagged for lawyer review — system has not decided anything.`
       : "No matches flagged. A lawyer must still record the clearance decision — the system does not clear intakes by itself.",
-    decision: null, reviewRequests: [], matterStub: null,
+    decision: null, reviewRequests: [], matterStub: null, matterId: null, version: 1,
     dedupeKey, synthetic: true, createdById: actor.userId,
     createdAt: now.toISOString(),
   };
@@ -1221,6 +1232,7 @@ export function requestReview(
     return conflictCase;
   }
   const storedNote = note.trim() || "Please review this conflict check.";
+  conflictCase.version = (conflictCase.version ?? 1) + 1;
   conflictCase.reviewRequests.push({
     byId: actor.userId, byRoles: [...actor.roles], at: now.toISOString(),
     note: storedNote,
@@ -1244,6 +1256,7 @@ export function dispositionMatch(
   const match = conflictCase.matches.find((m) => m.id === matchId);
   if (!match) throw new ConflictBlockError("That match does not exist on this case.");
   if (!note.trim()) throw new ConflictBlockError("Record why — a note is required for every disposition.");
+  conflictCase.version = (conflictCase.version ?? 1) + 1;
   match.disposition = { status, byId: actor.userId, at: now.toISOString(), note: note.trim() };
   appendAudit(state, orgId, actor, "case.match_dispositioned", "ConflictCase",
     conflictCase.id, { matchId, partyName: match.partyName, status, note: note.trim() }, now);
@@ -1282,6 +1295,7 @@ export function decideCase(
       throw new ConflictBlockError("A match is confirmed as the same party — this case cannot be cleared; confirm the conflict instead.");
     }
   }
+  conflictCase.version = (conflictCase.version ?? 1) + 1;
   conflictCase.status = decision;
   conflictCase.decision = {
     decision, byId: actor.userId, byRoles: [...actor.roles],
@@ -1312,6 +1326,7 @@ export function reopenCase(
   }
   if (!reason.trim()) throw new ConflictBlockError("Record why the case is being reopened.");
   const prior = conflictCase.status;
+  conflictCase.version = (conflictCase.version ?? 1) + 1;
   conflictCase.status = "awaiting_review";
   conflictCase.decision = null;
   appendAudit(state, orgId, actor, "case.reopened", "ConflictCase",
@@ -1357,6 +1372,7 @@ export function openMatterFromCase(
     reference: `SYN-M-${String(seq).padStart(4, "0")}`,
     openedById: actor.userId, at: now.toISOString(),
   };
+  conflictCase.version = (conflictCase.version ?? 1) + 1;
   conflictCase.status = "matter_opened";
   appendAudit(state, orgId, actor, "case.matter_opened", "ConflictCase",
     conflictCase.id, { reference: conflictCase.matterStub.reference,
@@ -1957,6 +1973,63 @@ export function assertNoUnresolvedConflict(
       );
     }
   }
+}
+
+/** Mandatory conflict check for EVERY intake (Rakesh decision
+ *  2026-12-20): matter creation requires a lawyer-cleared conflict
+ *  case for this client in this firm — not merely the absence of an
+ *  unresolved case. Zero-match cases still sit in awaiting_review
+ *  until a lawyer clears them, so there is no autonomous clearance
+ *  path. A cleared case matches by exact normalised name or a
+ *  strong (>=75) name match to the prospective client (nickname
+ *  variants of the cleared person pass; same-surname strangers do
+ *  not inherit someone else's clearance). */
+export function hasClearedCaseForClient(
+  state: ConflictState, orgId: string, clientName: string,
+): ConflictCase | null {
+  const clientNorm = normalizeName(clientName);
+  if (!clientNorm) return null;
+  for (const c of state.cases) {
+    if (c.organizationId !== orgId) continue;
+    if (c.status !== "cleared" && c.status !== "matter_opened") continue;
+    if (c.decision?.decision !== "cleared") continue;
+    if (normalizeName(c.prospectiveClientName) === clientNorm) return c;
+    const hit = scorePartyMatch(
+      { name: clientName, role: "matter client" },
+      {
+        id: c.id, organizationId: orgId, kind: "person",
+        displayName: c.prospectiveClientName,
+        normalizedName: normalizeName(c.prospectiveClientName),
+        aliases: [], normalizedAliases: [], dob: null, orgIdentifier: null,
+        relationship: "other", matterRefs: [], source: "conflict-case",
+        dedupeKey: c.dedupeKey, synthetic: true,
+        createdById: c.createdById, createdAt: c.createdAt,
+      },
+    );
+    if (hit && hit.score >= 75) return c;
+  }
+  return null;
+}
+export function assertMandatoryConflictCheck(
+  state: ConflictState, orgId: string, clientName: string,
+  actor?: ConflictActor, now = new Date(),
+): void {
+  assertNoUnresolvedConflict(state, orgId, clientName, actor, now);
+  if (!normalizeName(clientName)) return;
+  if (hasClearedCaseForClient(state, orgId, clientName)) return;
+  if (actor) {
+    appendAudit(state, orgId, actor, "case.matter_open_blocked", "ConflictSearch",
+      null, {
+        via: "mandatory_conflict_check", clientName,
+        reason: "no_lawyer_cleared_case",
+      }, now);
+  }
+  throw new ConflictBlockError(
+    `Hard block: a conflict check is mandatory for every intake and no lawyer-cleared ` +
+    `conflict case exists for ${clientName} in your firm. Run the conflict check in ` +
+    `Conflicts and have a lawyer record the clearance decision before opening a matter. ` +
+    `The system never clears an intake by itself.`,
+  );
 }
 
 export function caseHistory(

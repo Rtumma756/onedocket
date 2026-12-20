@@ -2040,3 +2040,110 @@ model TrustAccountLevelRequest {
   @@index([organizationId, status])
   @@map("trust_account_level_requests")
 }
+
+// ---------- Conflict engine real schema (2026-12-20 Preview round) ----------
+// Migration authored, NOT applied to shared/production DB (separate
+// approval). Preview stays on the labelled synthetic store until then.
+// Decisions baked in: mandatory conflict check for every intake
+// (service gate), lawyer-only clearance, NO real DOB storage until
+// privacy review (syntheticDob only, synthetic rows only), org
+// phonetic distinctive matches flag medium for lawyer decision and
+// never auto-clear (core matching, unchanged).
+model ConflictPartyIdentity {
+  id                String   @id
+  organizationId    String   @db.Uuid
+  kind              String // person | organization
+  displayName       String
+  normalizedName    String
+  aliases           Json     @default("[]")
+  normalizedAliases Json     @default("[]")
+  syntheticDob      String? // synthetic only; real DOB not stored (privacy review)
+  orgIdentifier     String?
+  relationship      String
+  matterRefs        Json     @default("[]")
+  source            String
+  dedupeKey         String
+  synthetic         Boolean  @default(true)
+  createdById       String
+  createdAt         DateTime @default(now())
+
+  @@unique([organizationId, dedupeKey])
+  @@index([organizationId, normalizedName])
+  @@map("conflict_party_identities")
+}
+
+model ConflictCase {
+  id                    String    @id
+  organizationId        String    @db.Uuid
+  title                 String
+  prospectiveClientName String
+  parties               Json      @default("[]") // snapshot, DOB stripped on save
+  status                String // awaiting_review | cleared | confirmed_conflict | matter_opened
+  searchRunAt           DateTime
+  searchSummary         String
+  decision              Json?
+  reviewRequests        Json      @default("[]")
+  matterStub            Json? // synthetic Preview stub only
+  matterId              String?   @db.Uuid // real Matter linkage (persisted mode)
+  dedupeKey             String
+  synthetic             Boolean   @default(true)
+  version               Int       @default(1)
+  createdById           String
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([organizationId, dedupeKey])
+  @@index([organizationId, status])
+  @@map("conflict_cases")
+}
+
+model ConflictMatch {
+  id                String    @id
+  organizationId    String    @db.Uuid
+  caseId            String
+  partyId           String
+  partyName         String
+  partyRelationship String
+  matterRefs        Json      @default("[]")
+  queryName         String
+  queryRole         String
+  score             Int
+  band              String // exact | strong | possible
+  reasons           Json      @default("[]")
+  dispositionStatus String? // dismissed | confirmed | needs_info
+  dispositionById   String?
+  dispositionAt     DateTime?
+  dispositionNote   String?
+
+  @@index([organizationId, caseId])
+  @@map("conflict_matches")
+}
+
+model ConflictAuditEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  seq            Int
+  at             DateTime
+  actorId        String
+  actorRoles     Json     @default("[]")
+  action         String
+  entityType     String
+  entityId       String?
+  detail         Json     @default("{}")
+  prevHash       String
+  hash           String
+  createdAt      DateTime @default(now())
+
+  @@unique([organizationId, seq])
+  @@index([organizationId, entityId])
+  @@map("conflict_audit_events")
+}
+
+model ConflictAuditAnchor {
+  organizationId String   @id @db.Uuid
+  count          Int      @default(0)
+  headHash       String
+  updatedAt      DateTime @updatedAt
+
+  @@map("conflict_audit_anchors")
+}

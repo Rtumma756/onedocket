@@ -739,8 +739,9 @@ describe("QA fix round — shared store fail-closed + service gate audit (LOW)",
     });
     await expect(assertConflictGateForClient(db, svcPara2, "Robert Tremblay"))
       .rejects.toThrow(/Hard block/);
+    // Mandatory check (2026-12-20): no cleared case for Zelda either.
     await expect(assertConflictGateForClient(db, svcPara2, "Zelda Unrelatedperson"))
-      .resolves.toBeUndefined();
+      .rejects.toThrow(/mandatory for every intake/);
     const saved = (store.row!.responseBody as { state: ConflictState }).state;
     expect(saved.audit.some((e) => e.action === "case.matter_open_blocked"
       && e.detail.via === "real_matter_path")).toBe(true);
@@ -1007,7 +1008,7 @@ describe("QA fix round 2 — tampered/truncated state blob fails closed", () => 
     await expect(assertConflictGateForClient(db, svcActor, "Robbie Tremblay"))
       .rejects.toThrow(/Hard block/);
     await expect(assertConflictGateForClient(db, svcActor, "Zelda Unrelatedperson"))
-      .resolves.toBeUndefined();
+      .rejects.toThrow(/mandatory for every intake/);
     expect(writes()).toBeGreaterThanOrEqual(0);
   });
   it("97. deleting cases from the blob fails closed, zero writes, gate blocked", async () => {
