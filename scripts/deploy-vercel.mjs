@@ -130,13 +130,11 @@ for (const rel of files) {
   if (buf.length > 90000 && /\.tsx?$/.test(rel) && process.env.STRIP_SCHEMA_COMMENTS === "1") {
     try {
       const ts = (await import("typescript")).default;
-      const out = ts.transpileModule(buf.toString("utf-8"), {
-        compilerOptions: {
-          target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext,
-          jsx: ts.JsxEmit.Preserve, removeComments: true,
-        },
-        fileName: rel,
-      }).outputText;
+      // Printer (not transpileModule): preserves type annotations,
+      // removes comments only. Transpiling stripped types and broke
+      // the Vercel type-check (2026-12-20 build ERROR).
+      const sf = ts.createSourceFile(rel, buf.toString("utf-8"), ts.ScriptTarget.Latest, true);
+      const out = ts.createPrinter({ removeComments: true }).printFile(sf);
       buf = Buffer.from(out);
       console.log(`  (TS comments stripped for upload: ${buf.length} bytes)`);
     } catch (e) {
