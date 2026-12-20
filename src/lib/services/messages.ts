@@ -9,7 +9,7 @@
 // hard-deletes. Text only, 10,000 characters max. Read receipts via
 // MessageRead; opening a thread marks every sent message read.
 import { writeAuditEvent } from "../audit";
-import { ValidationError, matterAccessFor, requireOrgPermission, visibleMattersWhere, type Actor, type Db } from "../access";
+import { ValidationError, matterAccessFor, matterWriteAccessFor, requireOrgPermission, visibleMattersWhere, type Actor, type Db, assertMatterNotQuarantined } from "../access";
 import { PermissionDeniedError } from "../permissions";
 import { notifyUser } from "./notifications";
 import { requireClientActor } from "./portal";
@@ -61,7 +61,7 @@ export async function sendMessage(
   const isClient = actor.roles.includes("External Client");
   if (isClient) {
     requireClientActor(actor);
-    const access = await matterAccessFor(db, actor, input.matterId);
+    const access = await matterWriteAccessFor(db, actor, input.matterId);
     if (access.matter.status === "closed") {
       throw new ValidationError("This case is closed — messages are read-only.");
     }
@@ -88,7 +88,7 @@ export async function sendMessage(
   }
   // Firm side.
   requireFirmMessaging(actor);
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   if (access.matter.status === "closed") {
     throw new ValidationError("This case is closed — messages are read-only.");
   }
@@ -130,8 +130,9 @@ export async function approveMessage(db: Db, actor: Actor, communicationId: stri
     include: { matter: true },
   });
   if (!row) throw new ValidationError("That message does not exist in your firm.");
+  await assertMatterNotQuarantined(db, actor.organizationId, row.matterId);
   if (row.status !== "draft") throw new ValidationError("Only a draft can be approved.");
-  await matterAccessFor(db, actor, row.matterId);
+  await matterWriteAccessFor(db, actor, row.matterId);
   const updated = await db.communication.update({
     where: { id: row.id }, data: { status: "sent", approvedById: actor.userId },
   });
@@ -165,6 +166,7 @@ export async function discardMessageDraft(db: Db, actor: Actor, communicationId:
     where: { id: communicationId, matter: { organizationId: actor.organizationId } },
   });
   if (!row) throw new ValidationError("That message does not exist in your firm.");
+  await assertMatterNotQuarantined(db, actor.organizationId, row.matterId);
   if (row.status !== "draft") throw new ValidationError("Only a draft can be discarded.");
   await db.communication.delete({ where: { id: row.id } });
   await writeAuditEvent(db, {
@@ -181,6 +183,7 @@ export async function hideMessage(db: Db, actor: Actor, communicationId: string)
     where: { id: communicationId, matter: { organizationId: actor.organizationId } },
   });
   if (!row) throw new ValidationError("That message does not exist in your firm.");
+  await assertMatterNotQuarantined(db, actor.organizationId, row.matterId);
   if (row.status !== "sent") throw new ValidationError("Only a sent message can be hidden.");
   const updated = await db.communication.update({
     where: { id: row.id }, data: { hiddenAt: new Date(), hiddenById: actor.userId },

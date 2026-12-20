@@ -29,6 +29,7 @@ import {
   randomToken, sha256, type ConnectActor,
 } from "./connect-host";
 import { visibleMattersWhere } from "./access";
+import { CONFLICT_QUARANTINE_STATUS } from "./screening-labels";
 import {
   decryptSecret, encryptSecret, fingerprintEvent, getAdapter, refreshTokens,
   validateWebhook, type NormalizedEvent, type ProviderId, type TokenSet,
@@ -663,6 +664,15 @@ export async function syncConnection(
             // fingerprint to this exact external state (QA D-5).
             fingerprint,
           };
+          // Conflict-quarantine freeze: external changes never move a
+          // quarantined matter's internal activity/mapping.
+          if (existing?.matterId) {
+            const linked = await db.matter.findFirst({
+              where: { id: existing.matterId, organizationId: actor.organizationId },
+              select: { status: true },
+            });
+            if (linked?.status === CONFLICT_QUARANTINE_STATUS) { counts.skipped++; continue; }
+          }
           if (existing?.protectedRecord) {
             const guard = guardProtectedChange(existing, change);
             await db.connectEventMapping.update({
@@ -788,19 +798,35 @@ export async function syncConnection(
         // Ethical wall: never export an activity whose matter the user
         // can no longer see (QA D-9).
         const matterIds = [...new Set(activities.map((a) => a.matterId).filter(Boolean))] as string[];
-        const visibleMatterIds = matterIds.length
-          ? new Set((await db.matter.findMany({
-              where: { id: { in: matterIds }, ...visibleMattersWhere(actor) }, select: { id: true },
-            })).map((m) => m.id))
-          : new Set<string>();
-        const exportable = activities.filter((a) => !a.matterId || visibleMatterIds.has(a.matterId));
+        const visibleMatters = matterIds.length
+          ? await db.matter.findMany({
+              where: { id: { in: matterIds }, ...visibleMattersWhere(actor) },
+              select: { id: true, status: true },
+            })
+          : [];
+        const visibleMatterIds = new Set(visibleMatters.map((m) => m.id));
+        // Conflict-quarantine freeze: quarantined matters neither
+        // export nor have their external copies deleted/updated.
+        const quarantinedMatterIds = new Set(
+          visibleMatters.filter((m) => m.status === CONFLICT_QUARANTINE_STATUS).map((m) => m.id),
+        );
+        const exportable = activities.filter(
+          (a) => !a.matterId || (visibleMatterIds.has(a.matterId) && !quarantinedMatterIds.has(a.matterId)),
+        );
+        const quarantinedActivityIds = new Set(
+          activities.filter((a) => a.matterId && quarantinedMatterIds.has(a.matterId)).map((a) => a.id),
+        );
         const mappings = await db.connectEventMapping.findMany({
           where: {
             connectionId: connection.id, origin: "internal",
             OR: [{ calendarId: exportTarget.id }, { calendarId: null }],
           },
         });
-        for (const action of planInternalExport(exportable, mappings, connection.id)) {
+        const liveMappings = mappings.filter(
+          (m) => !(m.matterId && quarantinedMatterIds.has(m.matterId))
+            && !(m.internalEventId && quarantinedActivityIds.has(m.internalEventId)),
+        );
+        for (const action of planInternalExport(exportable, liveMappings, connection.id)) {
           try {
             if (action.type === "skip") { counts.skipped++; continue; }
             if (action.type === "delete") {

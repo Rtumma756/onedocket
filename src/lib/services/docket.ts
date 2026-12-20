@@ -9,8 +9,8 @@
 import { computeDeadline, computeLimitation, DEMO_NOTICE, iso, isLitigationClassification, previewDragMove, RULE_SETS, type DocketDeadlineLike } from "../engines/rules";
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db,
-} from "../access";
+  matterAccessFor, matterWriteAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db, assertMatterNotQuarantined } from "../access";
+import { CONFLICT_QUARANTINE_STATUS } from "../screening-labels";
 
 export const DOCKET_TYPES = ["appearance", "filing", "service", "limitation", "procedural", "manual"] as const;
 export const DOCKET_STATUSES = ["suggested", "pending-confirmation", "confirmed", "completed"] as const;
@@ -91,7 +91,7 @@ export interface CreateRuleEntryInput {
  *  on the entry so "Why this date?" can show it later. */
 export async function createRuleDocketEntry(db: Db, actor: Actor, input: CreateRuleEntryInput) {
   requireOrgPermission(actor, "docket", "write");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   const matter = await db.matter.findUnique({ where: { id: access.matter.id }, select: { jurisdiction: true, classification: true } });
   const jur = matter?.jurisdiction ?? "ON";
   const ruleSet = RULE_SETS[jur];
@@ -176,7 +176,7 @@ export interface CreateManualEntryInput {
 
 export async function createManualDocketEntry(db: Db, actor: Actor, input: CreateManualEntryInput) {
   requireOrgPermission(actor, "docket", "write");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   const title = input.title.trim();
   if (!title) throw new ValidationError("Enter a title for this deadline.", { title: "Enter a title for this deadline." });
   if (!DOCKET_TYPES.includes(input.type as (typeof DOCKET_TYPES)[number])) {
@@ -231,7 +231,7 @@ export async function submitDocketEntry(db: Db, actor: Actor, entryId: string) {
   requireOrgPermission(actor, "docket", "write");
   const entry = await loadEntryForAction(db, actor, entryId);
   if (!entry) throw new ValidationError("That deadline does not exist in your firm.");
-  await matterAccessFor(db, actor, entry.matterId);
+  await matterWriteAccessFor(db, actor, entry.matterId);
   assertApplicableForAction(entry, entry.matter.classification);
   if (entry.status !== "suggested") throw new ValidationError(`Only a suggested deadline can be submitted (this one is ${entry.status}).`);
   const updated = await db.docketEntry.update({ where: { id: entry.id }, data: { status: "pending-confirmation" } });
@@ -252,7 +252,7 @@ export async function confirmDocketEntry(db: Db, actor: Actor, entryId: string) 
   }
   const entry = await loadEntryForAction(db, actor, entryId);
   if (!entry) throw new ValidationError("That deadline does not exist in your firm.");
-  await matterAccessFor(db, actor, entry.matterId);
+  await matterWriteAccessFor(db, actor, entry.matterId);
   assertApplicableForAction(entry, entry.matter.classification);
   if (entry.status === "confirmed") throw new ValidationError("This deadline is already confirmed.");
   if (entry.status === "completed") throw new ValidationError("A completed deadline cannot be confirmed again.");
@@ -273,7 +273,7 @@ export async function completeDocketEntry(db: Db, actor: Actor, entryId: string)
   requireOrgPermission(actor, "docket", "write");
   const entry = await loadEntryForAction(db, actor, entryId);
   if (!entry) throw new ValidationError("That deadline does not exist in your firm.");
-  await matterAccessFor(db, actor, entry.matterId);
+  await matterWriteAccessFor(db, actor, entry.matterId);
   assertApplicableForAction(entry, entry.matter.classification);
   if (entry.status !== "confirmed") {
     throw new ValidationError(`Only a confirmed deadline can be completed (this one is ${entry.status}). Confirm it first.`);
@@ -291,7 +291,7 @@ export async function deleteDocketEntry(db: Db, actor: Actor, entryId: string): 
   requireOrgPermission(actor, "docket", "write");
   const entry = await loadEntryForAction(db, actor, entryId);
   if (!entry) throw new ValidationError("That deadline does not exist in your firm.");
-  await matterAccessFor(db, actor, entry.matterId);
+  await matterWriteAccessFor(db, actor, entry.matterId);
   if (entry.status === "confirmed" || entry.status === "completed") {
     throw new ValidationError("A confirmed or completed deadline cannot be deleted — it is part of the matter record. Ask a lawyer if it was created in error.");
   }
@@ -401,6 +401,9 @@ export async function previewDeadlineDrag(db: Db, actor: Actor, entryId: string,
  *  cleared), refresh the "Why this date?" evidence, audit every row. */
 export async function applyDeadlineDragMove(db: Db, actor: Actor, entryId: string, newDateISO: string) {
   const { entry, preview, statusById } = await loadDragContext(db, actor, entryId, newDateISO);
+  // Preview stays readable; applying the move is a write — frozen
+  // while the matter is in conflict quarantine.
+  await assertMatterNotQuarantined(db, actor.organizationId, entry.matterId);
   const oldDateISO = iso(entry.dueAt);
   if (newDateISO === oldDateISO) {
     throw new ValidationError("That deadline is already on that date — nothing was moved.");
@@ -480,7 +483,7 @@ export interface CreateCourtEventInput {
 
 export async function createCourtEvent(db: Db, actor: Actor, input: CreateCourtEventInput) {
   requireOrgPermission(actor, "docket", "write");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   if (!input.startsAt) throw new ValidationError("Enter when the event starts.", { startsAt: "Enter when the event starts." });
   const startsAt = new Date(input.startsAt);
   const endsAt = input.endsAt ? new Date(input.endsAt) : null;
@@ -511,7 +514,7 @@ export async function deleteCourtEvent(db: Db, actor: Actor, eventId: string): P
     where: { id: eventId, matter: { organizationId: actor.organizationId } },
   });
   if (!event) throw new ValidationError("That event does not exist in your firm.");
-  await matterAccessFor(db, actor, event.matterId);
+  await matterWriteAccessFor(db, actor, event.matterId);
   await db.courtEvent.delete({ where: { id: event.id } });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
@@ -531,7 +534,8 @@ export async function escalateOverdueEntries(db: Db, actor: Actor): Promise<numb
     where: {
       status: "confirmed",
       dueAt: { lt: now },
-      matter: visibleMattersWhere(actor),
+      // Conflict-quarantined matters never escalate — frozen until cleared.
+      matter: { ...visibleMattersWhere(actor), status: { not: CONFLICT_QUARANTINE_STATUS } },
     },
     include: {
       matter: { select: { id: true, responsibleLawyerId: true, title: true, reference: true, classification: true } },

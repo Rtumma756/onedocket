@@ -32,8 +32,7 @@ import {
 } from "../engines/assistant";
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, requireOrgPermission, ValidationError, type Actor, type Db,
-} from "../access";
+  matterAccessFor, matterWriteAccessFor, requireOrgPermission, ValidationError, type Actor, type Db, assertMatterNotQuarantined } from "../access";
 import { PermissionDeniedError } from "../permissions";
 import { isInternalClassification } from "./documents";
 import { createRuleDocketEntry, filterApplicableDocketEntries } from "./docket";
@@ -234,6 +233,9 @@ export async function generateAssistantDraft(
   actor: Actor,
   input: { matterId: string; template: DraftTemplate },
 ): Promise<GeneratedDraft & { communicationId: string }> {
+  // Draft creation is a matter-linked write — frozen in quarantine
+  // (snapshot reads/ask stay available).
+  await assertMatterNotQuarantined(db, actor.organizationId, input.matterId);
   const snap = await loadMatterSnapshot(db, actor, input.matterId);
   const draft = generateDraft(snap, input.template);
   // Drafts are saved as Communication rows with status "draft" — the
@@ -285,7 +287,7 @@ export async function suggestAssistantDates(
 ): Promise<SuggestDatesResult> {
   requireOrgPermission(actor, "matters", "read");
   assertFirmAssistantUser(actor);
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   const matter = await db.matter.findUnique({
     where: { id: access.matter.id },
     select: { jurisdiction: true, classification: true, triggerDate: true, triggerEvent: true },

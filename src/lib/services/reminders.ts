@@ -22,6 +22,7 @@
 // reminder due today is sent on today's drain, not at an exact hour.
 // The UI labels this; it is never presented as real-time.
 import type { Db } from "../access";
+import { CONFLICT_QUARANTINE_STATUS } from "../screening-labels";
 import { isApplicableDocketEntry, REMINDER_OFFSETS } from "./docket";
 import { notifyUser, parsePrefs } from "./notifications";
 import { sendMail, type MailFetch } from "./mail";
@@ -201,7 +202,7 @@ export async function runDeadlineReminders(
     include: {
       matter: {
         select: {
-          id: true, organizationId: true, reference: true, classification: true,
+          id: true, organizationId: true, reference: true, classification: true, status: true,
           responsibleLawyerId: true,
           participants: { select: { userId: true, role: true, permissions: true } },
         },
@@ -211,6 +212,8 @@ export async function runDeadlineReminders(
   });
 
   for (const entry of entries) {
+    // Conflict-quarantined matters are frozen — no reminders/escalations.
+    if (entry.matter.status === CONFLICT_QUARANTINE_STATUS) continue;
     if (!isApplicableDocketEntry(entry, entry.matter.classification)) continue;
     const offset = dueReminderOffset(entry.dueAt, now);
     if (offset === null) continue;

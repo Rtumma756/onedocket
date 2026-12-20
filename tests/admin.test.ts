@@ -133,6 +133,11 @@ function makeDb() {
         return row;
       },
     },
+    // Matter m1 is an ordinary open matter (not conflict-quarantined),
+    // so the quarantine write guard passes for message discard/hide.
+    matter: {
+      findFirst: async () => ({ id: "m1", organizationId: ORG, status: "open" }),
+    },
     communication: {
       findFirst: async ({ where }: { where: FakeRow }) => {
         const row = communications.find((c) => c.id === where.id);

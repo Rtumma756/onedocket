@@ -11,8 +11,7 @@
 import { buildTimeEntry, entryDollars, entryRate, findOverlap, UNBILLED_BILLABLE_STATUSES, type EntryStatus, type TimeEntryLike } from "../engines/finance";
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, nextInvoiceNumber, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db,
-} from "../access";
+  matterAccessFor, matterWriteAccessFor, nextInvoiceNumber, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db, assertMatterNotQuarantined } from "../access";
 import { requireCanDo } from "../permissions";
 import { canEditEntry } from "../permissions";
 import { activityWallSpan, loggedEntryMatchesActivity, orgTimezone } from "./calendar";
@@ -39,7 +38,7 @@ export interface CreateTimeEntryInput {
 
 export async function createTimeEntry(db: Db, actor: Actor, input: CreateTimeEntryInput): Promise<{ entry: Awaited<ReturnType<typeof db.timeEntry.create>>; overlapWarning: string | null }> {
   requireOrgPermission(actor, "time", "write");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   const matter = await db.matter.findUnique({ where: { id: access.matter.id } });
   if (!matter) throw new ValidationError("That matter does not exist.");
   const built = buildTimeEntry({
@@ -138,7 +137,7 @@ export async function logTimeFromActivity(
   if (activity.matterId !== input.matterId) {
     throw new ValidationError("That activity belongs to a different matter.");
   }
-  await matterAccessFor(db, actor, activity.matterId);
+  await matterWriteAccessFor(db, actor, activity.matterId);
   const date = new Date(input.date);
   const existing = await db.timeEntry.findFirst({
     where: { calendarActivityId: activity.id, date },
@@ -198,9 +197,10 @@ export async function updateTimeEntry(
     include: { invoiceItems: true },
   });
   if (!entry) throw new ValidationError("That time entry does not exist in your firm.");
+  await assertMatterNotQuarantined(db, actor.organizationId, entry.matterId);
   assertNotInvoiced(entry, "edited");
   assertCanEditEntry(actor, entry.userId, "edit");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   const matter = await db.matter.findUnique({ where: { id: access.matter.id } });
   if (!matter) throw new ValidationError("That matter does not exist.");
   const built = buildTimeEntry({
@@ -285,7 +285,7 @@ export async function unlinkTimeEntry(db: Db, actor: Actor, entryId: string) {
   assertNotInvoiced(entry, "unlinked");
   assertCanEditEntry(actor, entry.userId, "unlink");
   if (!entry.calendarActivityId) throw new ValidationError("That time entry is not linked to a calendar activity.");
-  await matterAccessFor(db, actor, entry.matterId);
+  await matterWriteAccessFor(db, actor, entry.matterId);
   const updated = await db.timeEntry.update({
     where: { id: entry.id },
     data: { calendarActivityId: null },
@@ -508,7 +508,7 @@ export async function reviewTimeEntry(db: Db, actor: Actor, entryId: string) {
     where: { id: entryId, matter: { organizationId: actor.organizationId } },
   });
   if (!entry) throw new ValidationError("That time entry does not exist in your firm.");
-  await matterAccessFor(db, actor, entry.matterId);
+  await matterWriteAccessFor(db, actor, entry.matterId);
   if (entry.status !== "draft") throw new ValidationError("Only a draft entry can be reviewed.");
   const updated = await db.timeEntry.update({ where: { id: entry.id }, data: { status: "reviewed" } });
   await writeAuditEvent(db, {
@@ -527,7 +527,7 @@ export async function deleteTimeEntry(db: Db, actor: Actor, entryId: string): Pr
   });
   if (!entry) throw new ValidationError("That time entry does not exist in your firm.");
   if (entry.invoiceItems.length) throw new ValidationError("This entry is already on an invoice — it cannot be deleted.");
-  await matterAccessFor(db, actor, entry.matterId);
+  await matterWriteAccessFor(db, actor, entry.matterId);
   // Owner-or-lawyer rule (permissions.canEditEntry).
   const isLawyer = actor.roles.some((r) => ["Lawyer", "Firm Owner", "Managing Partner"].includes(r));
   if (!isLawyer && entry.userId !== actor.userId) {
@@ -543,7 +543,7 @@ export async function deleteTimeEntry(db: Db, actor: Actor, entryId: string): Pr
 
 export async function createExpenseEntry(db: Db, actor: Actor, input: { matterId: string; item: string; amount: number; date: string; receiptRef?: string }) {
   requireOrgPermission(actor, "time", "write");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   const item = input.item.trim();
   if (!item) throw new ValidationError("Describe the disbursement.", { item: "Describe the disbursement." });
   if (!(input.amount > 0)) throw new ValidationError("Enter an amount greater than zero.", { amount: "Enter an amount greater than zero." });
@@ -573,7 +573,7 @@ export interface GenerateInvoiceInput {
  *  billing="Invoiced" (the only path to Invoiced, EasyLaw rule). */
 export async function generateInvoice(db: Db, actor: Actor, input: GenerateInvoiceInput) {
   requireOrgPermission(actor, "invoices", "write");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   if (!input.timeEntryIds.length && !input.expenseEntryIds.length) {
     throw new ValidationError("Select at least one unbilled time entry or disbursement to invoice.");
   }
@@ -639,7 +639,7 @@ export async function issueInvoice(db: Db, actor: Actor, invoiceId: string) {
     include: { items: true },
   });
   if (!invoice) throw new ValidationError("That invoice does not exist in your firm.");
-  await matterAccessFor(db, actor, invoice.matterId);
+  await matterWriteAccessFor(db, actor, invoice.matterId);
   if (invoice.status !== "draft") throw new ValidationError(`Only a draft invoice can be issued (this one is ${invoice.status}).`);
   if (!invoice.items.length) throw new ValidationError("An invoice with no items cannot be issued.");
   const updated = await db.invoice.update({
@@ -662,7 +662,7 @@ export async function recordPayment(db: Db, actor: Actor, input: { invoiceId: st
     include: { items: true, payments: true },
   });
   if (!invoice) throw new ValidationError("That invoice does not exist in your firm.");
-  await matterAccessFor(db, actor, invoice.matterId);
+  await matterWriteAccessFor(db, actor, invoice.matterId);
   if (invoice.status === "draft") throw new ValidationError("A draft invoice cannot take payments — issue it first.");
   if (!(input.amount > 0)) throw new ValidationError("Enter an amount greater than zero.", { amount: "Enter an amount greater than zero." });
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.receivedAt)) throw new ValidationError("Enter a valid received date.", { receivedAt: "Enter a valid received date." });

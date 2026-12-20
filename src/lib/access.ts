@@ -15,6 +15,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { forbidden } from "next/navigation";
 import { hasPermission, resolveMatterAccess, type MatterAccess } from "./permissions";
 import { PermissionDeniedError } from "./permissions";
+import { CONFLICT_QUARANTINE_LABEL, CONFLICT_QUARANTINE_STATUS } from "./screening-labels";
 
 export interface Actor {
   userId: string;
@@ -89,6 +90,46 @@ export async function matterAccessFor(db: Db, actor: Actor, matterId: string): P
   });
   if (!access.canRead) throw new PermissionDeniedError("matters.read", "You are not assigned to this matter.");
   return { ...access, matter };
+}
+
+/** Conflict-quarantine write guard (QA HIGH, 2026-12-20): a restored/
+ *  imported matter with no lawyer-cleared conflict case in this firm
+ *  is frozen — readable and labelled, but NO matter-linked write may
+ *  land on it (tasks, documents, billing/time, docket, calendar,
+ *  trust, requests, messages/portal, participants, …) until a lawyer
+ *  records the clearance and the matter is released through
+ *  reopenMatter. The system never clears an intake by itself.
+ *  Every matter-linked write service must resolve the matter through
+ *  `matterWriteAccessFor` (or call `assertMatterNotQuarantined` when
+ *  it resolves the matter some other way). Read paths keep using
+ *  `matterAccessFor` so the quarantined matter stays visible. */
+export function assertNotQuarantined(matter: { status: string }): void {
+  if (matter.status === CONFLICT_QUARANTINE_STATUS) {
+    throw new ValidationError(CONFLICT_QUARANTINE_LABEL);
+  }
+}
+
+/** Guard by matter id for write paths that fetch a linked row first
+ *  (task, request, message, …) instead of resolving matter access.
+ *  A null/undefined matterId is a firm-level row — not quarantined.
+ *  A missing matter is left to the caller's own not-found handling. */
+export async function assertMatterNotQuarantined(
+  db: Db, organizationId: string, matterId: string | null | undefined,
+): Promise<void> {
+  if (!matterId) return;
+  const matter = await db.matter.findFirst({
+    where: { id: matterId, organizationId },
+    select: { status: true },
+  });
+  if (matter) assertNotQuarantined(matter);
+}
+
+/** Write form of `matterAccessFor`: same access resolution, plus the
+ *  conflict-quarantine freeze. Use in every matter-linked mutation. */
+export async function matterWriteAccessFor(db: Db, actor: Actor, matterId: string) {
+  const access = await matterAccessFor(db, actor, matterId);
+  assertNotQuarantined(access.matter);
+  return access;
 }
 
 /** Page-load form of `matterAccessFor`: returns the access when the

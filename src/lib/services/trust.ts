@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { retainerSummary } from "../engines/finance";
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db,
+  matterAccessFor, matterWriteAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db,
 } from "../access";
 import { canApproveTrustWithdrawal, PermissionDeniedError } from "../permissions";
 import {
@@ -232,7 +232,7 @@ export async function recordTrustReceipt(db: Db, actor: Actor, input: RecordTrus
     throw new ValidationError("Choose Received or Replenished for a trust receipt.", { type: "Choose Received or Replenished." });
   }
   if (!(input.amount > 0)) throw new ValidationError("Enter an amount greater than zero.", { amount: "Enter an amount greater than zero." });
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   const amountDollars = Math.round(input.amount);
 
   if (await ledgerAvailable(db)) {
@@ -326,7 +326,7 @@ export async function requestTrustWithdrawal(
 ): Promise<string> {
   requireOrgPermission(actor, "trust", "write");
   if (!(input.amount > 0)) throw new ValidationError("Enter an amount greater than zero.", { amount: "Enter an amount greater than zero." });
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
 
   if (await ledgerAvailable(db)) {
     const account = await ensureFinancialAccount(db, actor.organizationId);
@@ -482,7 +482,7 @@ export async function approveTrustWithdrawal(db: Db, actor: Actor, requestId: st
   if (req.requestedBy === actor.userId) {
     throw new ValidationError("You requested this withdrawal — a second person must approve it. Dual control means the requester cannot approve their own withdrawal.");
   }
-  const access = await matterAccessFor(db, actor, req.matterId);
+  const access = await matterWriteAccessFor(db, actor, req.matterId);
   const summary = await matterTrustSummary(db, actor, access.matter.id);
   if (req.amount > summary.balance) {
     throw new ValidationError(`That withdrawal ($${req.amount}) is more than the trust balance for this matter ($${summary.balance}) — the balance has changed since it was requested.`);
@@ -532,7 +532,7 @@ export async function rejectTrustWithdrawal(db: Db, actor: Actor, requestId: str
   if (req.requestedBy === actor.userId) {
     throw new ValidationError("You requested this withdrawal — a second person must decide it.");
   }
-  await matterAccessFor(db, actor, req.matterId);
+  await matterWriteAccessFor(db, actor, req.matterId);
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
     action: "trust.withdrawal.reject", entityType: "TrustTransaction", entityId: requestId,
@@ -593,7 +593,7 @@ export async function createRetainer(db: Db, actor: Actor, input: CreateRetainer
   if (input.thresholdAlertAt != null && !(input.thresholdAlertAt >= 0)) {
     throw new ValidationError("The alert threshold cannot be below zero.", { thresholdAlertAt: "The alert threshold cannot be below zero." });
   }
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   const existing = await db.retainer.findFirst({ where: { matterId: access.matter.id } });
   if (existing) throw new ValidationError("This matter already has a retainer — replenish it from the Trust page instead of creating another one.");
   const retainer = await db.retainer.create({

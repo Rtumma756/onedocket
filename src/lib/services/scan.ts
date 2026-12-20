@@ -19,7 +19,7 @@
 // 'legacy_unscanned' (download allowed, labelled in UI); new uploads are
 // screened BEFORE they become visible, so 'pending' should not persist.
 import { writeAuditEvent } from "../audit";
-import { ValidationError, type Actor, type Db } from "../access";
+import { ValidationError, type Actor, type Db, assertMatterNotQuarantined } from "../access";
 import { PermissionDeniedError } from "../permissions";
 
 import { BASIC_SCREENING_LABEL } from "../screening-labels";
@@ -346,6 +346,9 @@ export async function releaseQuarantine(
       include: { document: { select: { id: true, name: true, matterId: true } } },
     });
     if (!row) throw new ValidationError("That quarantined file does not exist in your firm.");
+    // Upload-screening release is still a matter-linked write: frozen
+    // while the matter itself is in conflict quarantine.
+    await assertMatterNotQuarantined(db, actor.organizationId, row.document.matterId);
     if (!isDownloadBlockedScanStatus(row.scanStatus)) throw new ValidationError("That file is not quarantined.");
     const updated = await db.documentVersion.update({
       where: { id: row.id },

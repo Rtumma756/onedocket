@@ -44,7 +44,7 @@
 import { RRule } from "rrule";
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db,
+  matterAccessFor, matterWriteAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db,
 } from "../access";
 import { wallTimeToUtc, utcToWallDate, utcToWallTime } from "../timezone";
 
@@ -389,7 +389,7 @@ async function resolveMatterAndAssignee(
 ): Promise<{ matterId: string | null; assigneeId: string | null; docketEntryId: string | null }> {
   let matterId: string | null = null;
   if (input.matterId) {
-    const access = await matterAccessFor(db, actor, input.matterId);
+    const access = await matterWriteAccessFor(db, actor, input.matterId);
     matterId = access.matter.id;
   }
   let assigneeId: string | null = null;
@@ -410,7 +410,7 @@ async function resolveMatterAndAssignee(
     if (matterId && entry.matterId !== matterId) {
       throw new ValidationError("That deadline belongs to a different matter.", { docketEntryId: "That deadline belongs to a different matter." });
     }
-    await matterAccessFor(db, actor, entry.matterId);
+    await matterWriteAccessFor(db, actor, entry.matterId);
     docketEntryId = entry.id;
     matterId = matterId ?? entry.matterId;
   }
@@ -501,7 +501,7 @@ export async function updateActivity(db: Db, actor: Actor, activityId: string, i
     where: { id: activityId, organizationId: actor.organizationId },
   });
   if (!existing) throw new ValidationError("That activity does not exist in your firm.");
-  if (existing.matterId) await matterAccessFor(db, actor, existing.matterId);
+  if (existing.matterId) await matterWriteAccessFor(db, actor, existing.matterId);
   if (existing.status === "cancelled") throw new ValidationError("A cancelled activity cannot be edited — duplicate it to schedule it again.");
   if (existing.status === "completed") throw new ValidationError("A completed activity is part of the record — duplicate it to schedule it again.");
   const timeZone = existing.timezone || (await orgTimezone(db, actor));
@@ -551,7 +551,7 @@ export async function moveActivity(
     where: { id: activityId, organizationId: actor.organizationId },
   });
   if (!existing) throw new ValidationError("That activity does not exist in your firm.");
-  if (existing.matterId) await matterAccessFor(db, actor, existing.matterId);
+  if (existing.matterId) await matterWriteAccessFor(db, actor, existing.matterId);
   if (existing.status !== "scheduled") {
     throw new ValidationError("Only a scheduled activity can be moved — a completed or cancelled one is part of the record.");
   }
@@ -594,7 +594,7 @@ export async function completeActivity(db: Db, actor: Actor, activityId: string)
     where: { id: activityId, organizationId: actor.organizationId },
   });
   if (!existing) throw new ValidationError("That activity does not exist in your firm.");
-  if (existing.matterId) await matterAccessFor(db, actor, existing.matterId);
+  if (existing.matterId) await matterWriteAccessFor(db, actor, existing.matterId);
   if (existing.status !== "scheduled") throw new ValidationError(`Only a scheduled activity can be completed (this one is ${existing.status}).`);
   const updated = await db.calendarActivity.update({ where: { id: existing.id }, data: { status: "completed" } });
   await writeAuditEvent(db, {
@@ -618,7 +618,7 @@ export async function reopenActivity(db: Db, actor: Actor, activityId: string) {
     where: { id: activityId, organizationId: actor.organizationId },
   });
   if (!existing) throw new ValidationError("That activity does not exist in your firm.");
-  if (existing.matterId) await matterAccessFor(db, actor, existing.matterId);
+  if (existing.matterId) await matterWriteAccessFor(db, actor, existing.matterId);
   if (existing.status !== "completed") {
     throw new ValidationError(`Only a completed activity can be reopened (this one is ${existing.status}).`);
   }
@@ -653,7 +653,7 @@ export async function cancelActivity(db: Db, actor: Actor, activityId: string) {
     where: { id: activityId, organizationId: actor.organizationId },
   });
   if (!existing) throw new ValidationError("That activity does not exist in your firm.");
-  if (existing.matterId) await matterAccessFor(db, actor, existing.matterId);
+  if (existing.matterId) await matterWriteAccessFor(db, actor, existing.matterId);
   if (existing.status === "cancelled") throw new ValidationError("This activity is already cancelled.");
   await assertNoLinkedTimeEntries(db, existing.id);
   const updated = await db.calendarActivity.update({ where: { id: existing.id }, data: { status: "cancelled" } });
@@ -671,7 +671,7 @@ export async function deleteActivity(db: Db, actor: Actor, activityId: string): 
     where: { id: activityId, organizationId: actor.organizationId },
   });
   if (!existing) throw new ValidationError("That activity does not exist in your firm.");
-  if (existing.matterId) await matterAccessFor(db, actor, existing.matterId);
+  if (existing.matterId) await matterWriteAccessFor(db, actor, existing.matterId);
   // BUG-2 fix (4d): completed activities CAN be deleted — with the same
   // permission checks as every other edit, and an audit event, so the
   // record is never silently destroyed. (Previously: "part of the
@@ -694,7 +694,7 @@ export async function duplicateActivity(db: Db, actor: Actor, activityId: string
     where: { id: activityId, organizationId: actor.organizationId },
   });
   if (!existing) throw new ValidationError("That activity does not exist in your firm.");
-  if (existing.matterId) await matterAccessFor(db, actor, existing.matterId);
+  if (existing.matterId) await matterWriteAccessFor(db, actor, existing.matterId);
   const copy = await db.calendarActivity.create({
     data: {
       organizationId: existing.organizationId,

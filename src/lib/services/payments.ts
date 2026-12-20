@@ -16,7 +16,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { writeAuditEvent } from "../audit";
-import { ValidationError, matterAccessFor, type Actor, type Db } from "../access";
+import { ValidationError, matterAccessFor, matterWriteAccessFor, type Actor, type Db } from "../access";
 import { recordPayment } from "./billing";
 import { recordTrustReceipt } from "./trust";
 import { ledgerAvailable } from "./trust-ledger";
@@ -74,7 +74,7 @@ export async function createPortalPaymentIntent(
   db: Db, actor: Actor, input: PaymentIntentInput,
 ): Promise<{ portalPaymentId: string; provider: string; checkoutUrl: string | null }> {
   requireClientActor(actor);
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   const matter = await db.matter.findUnique({ where: { id: access.matter.id }, include: { client: true } });
   if (!matter) throw new ValidationError("That case does not exist.");
   if (!(input.amount > 0) || !Number.isInteger(input.amount)) {

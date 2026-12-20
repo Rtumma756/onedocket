@@ -6,7 +6,7 @@
 // rule, L1 unique-violation probe, H2/M1 atomic inadvertent pair).
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, ValidationError, type Actor, type Db,
+  matterWriteAccessFor, ValidationError, type Actor, type Db,
 } from "../access";
 import { canApproveTrustWithdrawal, PermissionDeniedError } from "../permissions";
 import { fmtCents, lockScopes, TRUST_TO_GENERAL_PURPOSES } from "./trust-ledger";
@@ -135,7 +135,7 @@ export async function postInadvertentCorrectionReversalPair(
   if (input.matterId && input.matterId !== original.matterId) {
     throw new ValidationError("That correction belongs to a different client or matter — the reversal credits the same client ledger it was taken from.");
   }
-  await matterAccessFor(tx, actor, original.matterId);
+  await matterWriteAccessFor(tx, actor, original.matterId);
   // Serialize every reversal of this original (both doors) so the
   // cumulative cap check cannot race.
   await lockScopes(tx, actor.organizationId, {

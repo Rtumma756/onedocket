@@ -513,8 +513,12 @@ describe("service layer (shared Preview store, in-memory fallback)", () => {
     const opened = await openMatterFromConflictCase(fakeDb, svcPara, conflictCase.id);
     expect(opened.status).toBe("matter_opened");
   });
-  it("63. assertConflictGateForClient passes with no shared store (legacy gate remains)", async () => {
-    await expect(assertConflictGateForClient(fakeDb, svcLawyer, "Anyone")).resolves.toBeUndefined();
+  it("63. assertConflictGateForClient fails closed with no shared store delegate (QA LOW)", async () => {
+    // A real Prisma client always carries the idempotency delegate;
+    // its absence means no lawyer clearance can be evidenced, so the
+    // mandatory gate refuses instead of passing on the legacy check.
+    await expect(assertConflictGateForClient(fakeDb, svcLawyer, "Anyone"))
+      .rejects.toThrow(/failing closed/);
   });
 });
 

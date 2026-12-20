@@ -733,10 +733,12 @@ export async function getConflictCaseHistory(db: Db, actor: Actor, caseId: strin
 /** Real matter-creation gate — MANDATORY conflict check for every
  *  intake (2026-12-20): hard-block unless a lawyer-cleared conflict
  *  case exists for this client in this firm (unresolved/confirmed
- *  cases block as before; no case at all now blocks too). When the
- *  store is unavailable (unit-test fakes) the legacy client conflict
- *  gate remains the guard; when it exists but cannot be read, fail
- *  closed. Persisted mode reads the conflict_* tables. */
+ *  cases block as before; no case at all now blocks too). Fail
+ *  CLOSED when the store cannot be read — including when the
+ *  idempotency delegate is absent (QA LOW, 2026-12-20): a real
+ *  Prisma client always carries it, so absence means the clearance
+ *  cannot be evidenced and the gate must refuse, never pass.
+ *  Persisted mode reads the conflict_* tables. */
 export async function assertConflictGateForClient(
   db: Db, actor: Actor, clientName: string,
 ): Promise<void> {
@@ -746,7 +748,12 @@ export async function assertConflictGateForClient(
     return;
   }
   const delegate = idem(db);
-  if (!delegate?.findUnique) return;
+  if (!delegate?.findUnique) {
+    throw new ValidationError(
+      "The conflict store could not be read, so no lawyer-cleared conflict case can be evidenced for this client — failing closed. " +
+      "Nothing was opened. The system never clears an intake by itself.",
+    );
+  }
   await withLock(actor.organizationId, async () => {
     const shared = await loadSharedState(db, actor.organizationId);
     const state = loadState(actor.organizationId);

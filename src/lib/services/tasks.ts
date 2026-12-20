@@ -3,7 +3,7 @@
 // carries recurringRule (e.g. "weekly"); the next occurrence is
 // computed on display, never materialised as duplicate rows.
 import { writeAuditEvent } from "../audit";
-import { matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db } from "../access";
+import { matterWriteAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db, assertMatterNotQuarantined } from "../access";
 
 export const TASK_PRIORITIES = ["Low", "Medium", "High"] as const;
 export const RECURRING_OPTIONS = ["", "daily", "weekly", "biweekly", "monthly"] as const;
@@ -41,7 +41,7 @@ export async function createTask(db: Db, actor: Actor, input: CreateTaskInput) {
   }
   let matterId: string | null = null;
   if (input.matterId) {
-    const access = await matterAccessFor(db, actor, input.matterId);
+    const access = await matterWriteAccessFor(db, actor, input.matterId);
     matterId = access.matter.id;
   }
   let assigneeId: string | null = null;
@@ -78,7 +78,9 @@ export async function completeTask(db: Db, actor: Actor, taskId: string) {
   if (!task) throw new ValidationError("That task does not exist in your firm.");
   // The assignee may complete their own task even when they cannot see
   // the whole matter; anyone else needs matter access.
-  if (task.assigneeId !== actor.userId && task.matterId) await matterAccessFor(db, actor, task.matterId);
+  if (task.assigneeId !== actor.userId && task.matterId) await matterWriteAccessFor(db, actor, task.matterId);
+  // Assignee path skips matter access — quarantine freeze still applies.
+  await assertMatterNotQuarantined(db, actor.organizationId, task.matterId);
   if (task.status === "Done") throw new ValidationError("This task is already done.");
   const updated = await db.task.update({ where: { id: task.id }, data: { status: "Done" } });
   await writeAuditEvent(db, {
@@ -95,7 +97,8 @@ export async function reopenTask(db: Db, actor: Actor, taskId: string) {
     where: { id: taskId, organizationId: actor.organizationId },
   });
   if (!task) throw new ValidationError("That task does not exist in your firm.");
-  if (task.assigneeId !== actor.userId && task.matterId) await matterAccessFor(db, actor, task.matterId);
+  if (task.assigneeId !== actor.userId && task.matterId) await matterWriteAccessFor(db, actor, task.matterId);
+  await assertMatterNotQuarantined(db, actor.organizationId, task.matterId);
   if (task.status !== "Done") throw new ValidationError("Only a completed task can be reopened.");
   const updated = await db.task.update({ where: { id: task.id }, data: { status: "Open" } });
   await writeAuditEvent(db, {
@@ -112,7 +115,7 @@ export async function deleteTask(db: Db, actor: Actor, taskId: string): Promise<
     where: { id: taskId, organizationId: actor.organizationId },
   });
   if (!task) throw new ValidationError("That task does not exist in your firm.");
-  if (task.matterId) await matterAccessFor(db, actor, task.matterId);
+  if (task.matterId) await matterWriteAccessFor(db, actor, task.matterId);
   await db.task.delete({ where: { id: task.id } });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,

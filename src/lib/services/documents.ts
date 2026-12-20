@@ -9,7 +9,7 @@
 // clientVisible=true rows; this service is the enforcement point.
 import { createHash } from "node:crypto";
 import { writeAuditEvent } from "../audit";
-import { matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db } from "../access";
+import { matterAccessFor, matterWriteAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere, type Actor, type Db } from "../access";
 import { canSeeDocument, resolveMatterAccess, type MatterAccess } from "../permissions";
 import { notifyUser } from "./notifications";
 import { emitOutboxEvent } from "./api-platform";
@@ -58,7 +58,7 @@ export interface UploadInput {
 
 export async function uploadDocument(db: Db, actor: Actor, input: UploadInput) {
   requireOrgPermission(actor, "documents", "write");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   if (!access.canSeeDocuments) throw new ValidationError("You do not have document access on this matter.");
   if (input.bytes.length === 0) throw new ValidationError("The file is empty.", { file: "The file is empty." });
   if (input.bytes.length > MAX_FILE_BYTES) {
@@ -150,7 +150,7 @@ export async function setDocumentClientVisible(db: Db, actor: Actor, documentId:
     include: { matter: true },
   });
   if (!doc) throw new ValidationError("That document does not exist in your firm.");
-  const access = await matterAccessFor(db, actor, doc.matterId);
+  const access = await matterWriteAccessFor(db, actor, doc.matterId);
   if (!access.canSeeDocuments) throw new ValidationError("You do not have document access on this matter.");
   // A quarantined current version can never be shared with the client.
   if (clientVisible && doc.currentVersionId) {
@@ -190,7 +190,7 @@ export async function updateDocumentClassification(db: Db, actor: Actor, documen
     where: { id: documentId, matter: { organizationId: actor.organizationId } },
   });
   if (!doc) throw new ValidationError("That document does not exist in your firm.");
-  await matterAccessFor(db, actor, doc.matterId);
+  await matterWriteAccessFor(db, actor, doc.matterId);
   // Reclassifying to an internal class also clears client visibility (G4).
   const clientVisible = resolveClientVisible(classification, doc.clientVisible);
   const updated = await db.document.update({ where: { id: doc.id }, data: { classification, clientVisible } });
@@ -247,7 +247,7 @@ export async function addEvidenceRecord(
   input: { matterId: string; documentId?: string; exhibitRef: string; indexedTerms: string[] },
 ) {
   requireOrgPermission(actor, "documents", "write");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   if (!access.canSeeDocuments) throw new ValidationError("You do not have document access on this matter.");
   const exhibitRef = input.exhibitRef.trim();
   if (!exhibitRef) throw new ValidationError("Enter an exhibit reference (e.g. Exhibit A).", { exhibitRef: "Enter an exhibit reference." });

@@ -49,7 +49,7 @@ import { retainerSummary } from "../engines/finance";
 import { trustRowsForMatters } from "./trust-ledger";
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, requireOrgPermission, visibleMattersWhere, type Actor, type Db,
+  matterAccessFor, matterWriteAccessFor, requireOrgPermission, visibleMattersWhere, type Actor, type Db,
 } from "../access";
 import { PermissionDeniedError } from "../permissions";
 import { filterApplicableDocketEntries } from "./docket";
@@ -470,7 +470,7 @@ export async function uploadClientDocument(
   input: { matterId: string; documentId?: string; name: string; classification?: string; requestId?: string; bytes: Buffer; mimeType: string },
 ) {
   requireClientActor(actor);
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   if (access.matter.status === "closed") throw new Error("This case is closed — uploads are closed too.");
   const classification = input.classification || "Disclosure";
   if (isInternalClassification(classification)) {

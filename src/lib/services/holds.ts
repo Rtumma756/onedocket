@@ -7,7 +7,7 @@
 // auto-deletes legal records, whatever a policy's `action` says. That
 // label is shown in the UI and written to the audit log.
 import { writeAuditEvent } from "../audit";
-import { ValidationError, type Actor, type Db } from "../access";
+import { ValidationError, type Actor, type Db, assertMatterNotQuarantined } from "../access";
 import { PermissionDeniedError } from "../permissions";
 
 import { RETENTION_ENTITY_TYPES, RETENTION_REPORT_ONLY_LABEL } from "../screening-labels";
@@ -222,6 +222,7 @@ export async function purgeDocumentVersion(db: Db, actor: Actor, versionId: stri
     include: { document: { select: { id: true, name: true, matterId: true, currentVersionId: true } } },
   });
   if (!row) throw new ValidationError("That document version does not exist in your firm.");
+  await assertMatterNotQuarantined(db, actor.organizationId, row.document.matterId);
   await assertNotHeld(
     db, actor.organizationId,
     { documentId: row.documentId, matterId: row.document.matterId },
@@ -250,6 +251,7 @@ export async function purgeIntakeDocument(db: Db, actor: Actor, intakeDocumentId
     include: { intakeRequest: { select: { id: true, clientId: true, matterId: true } } },
   });
   if (!row) throw new ValidationError("That intake document does not exist in your firm.");
+  await assertMatterNotQuarantined(db, actor.organizationId, row.intakeRequest.matterId);
   await assertNotHeld(
     db, actor.organizationId,
     { clientId: row.intakeRequest.clientId, matterId: row.intakeRequest.matterId },

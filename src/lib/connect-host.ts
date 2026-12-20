@@ -1,7 +1,7 @@
 // SecurCase host integration for Calendar Connect (SyncBridge).
 // Server-side auth + tenant isolation for every Connect operation:
 // a connection belongs to one user in one organization; every query
-// is scoped by both. Matter association goes through matterAccessFor
+// is scoped by both. Matter association goes through matterWriteAccessFor
 // (ethical walls). Protected records (court hearings / statutory
 // deadlines) are never mutated by external sync — changes land in
 // pendingExternalChange for lawyer re-confirmation (Gate G3).
@@ -14,7 +14,7 @@ import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { getDb, isDatabaseConfigured } from "./db";
 import { getCurrentSession } from "./session";
-import { matterAccessFor, type Actor } from "./access";
+import { assertMatterNotQuarantined, matterWriteAccessFor, type Actor } from "./access";
 import { isCalendarConnectEnabled } from "./calendar-connect/flag";
 import { LEGACY_OAUTH_ENV, oauthConfigFor } from "./calendar-connect/oauth";
 import type { ProviderId } from "./calendar-connect/types";
@@ -223,7 +223,9 @@ export async function associateMatter(actor: ConnectActor, mappingId: string, ma
     where: { id: mappingId, organizationId: actor.organizationId, connection: { userId: actor.userId } },
   });
   if (!mapping) throw new Error("Event not found.");
-  if (matterId) await matterAccessFor(db, actor, matterId);
+  // Conflict-quarantine freeze on both sides of the association.
+  await assertMatterNotQuarantined(db, actor.organizationId, mapping.matterId);
+  if (matterId) await matterWriteAccessFor(db, actor, matterId);
   return db.connectEventMapping.update({ where: { id: mapping.id }, data: { matterId } });
 }
 

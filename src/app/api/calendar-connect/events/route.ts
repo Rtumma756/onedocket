@@ -80,11 +80,14 @@ export async function POST(req: Request) {
   }
   let matterReference: string | null = null;
   if (b.matterId) {
-    const { matterAccessFor } = await import("@/lib/access");
+    const { matterWriteAccessFor, ValidationError } = await import("@/lib/access");
     try {
-      const { matter } = await matterAccessFor(getDb(), gate.actor, b.matterId);
+      const { matter } = await matterWriteAccessFor(getDb(), gate.actor, b.matterId);
       matterReference = matter.reference;
-    } catch { return apiError(403, "matter_forbidden", "You are not assigned to that matter."); }
+    } catch (e) {
+      if (e instanceof ValidationError) return apiError(403, "conflict_quarantine", e.message);
+      return apiError(403, "matter_forbidden", "You are not assigned to that matter.");
+    }
   }
   const safe = externalSafeEvent({ title: b.title, description: b.description, matterReference, shareMatterDetails: b.shareMatterDetails });
   try {

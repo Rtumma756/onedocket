@@ -30,9 +30,8 @@
 import type { Prisma } from "@prisma/client";
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere,
-  type Actor, type Db,
-} from "../access";
+  matterWriteAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere,
+  type Actor, type Db, assertMatterNotQuarantined } from "../access";
 import { canApproveTrustWithdrawal, hasPermission, PermissionDeniedError } from "../permissions";
 import {
   assertTrustToGeneralPurpose, isUniqueViolation, postInadvertentCorrectionReversalPair,
@@ -478,6 +477,9 @@ export async function createFinancialAccount(db: Db, actor: Actor, input: Create
     throw new PermissionDeniedError("trust.admin", "Only the Firm Owner administers trust accounts.");
   }
   if (!(await ledgerAvailable(db))) throw new ValidationError(LEDGER_MIGRATION_PENDING_LABEL);
+  // Linking a client-specific account to a quarantined matter is a
+  // matter-linked write — frozen until lawyer clearance.
+  await assertMatterNotQuarantined(db, actor.organizationId, input.matterId);
   const kind = input.kind;
   if (!["trust_mixed", "trust_client_specific", "general"].includes(kind)) {
     throw new ValidationError("Choose mixed trust, client-specific trust, or general account.");
@@ -956,7 +958,7 @@ export async function postTrustReceipt(db: Db, actor: Actor, input: PostTrustRec
   if (input.depositedAt && input.depositedAt < receivedAt) {
     throw new ValidationError("The deposit date cannot be before the received date.");
   }
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   // Records current (QA P1): backdating more than 5 business days
   // needs a licensee and a reason.
   if (businessDaysBetween(receivedAt, new Date()) > 5) {
@@ -1135,7 +1137,7 @@ export async function markReceiptDeposited(db: Db, actor: Actor, entryId: string
     where: { id: entryId, organizationId: actor.organizationId, direction: "receipt" },
   });
   if (!entry) throw new ValidationError("That trust receipt is not in your firm.");
-  if (entry.matterId) await matterAccessFor(db, actor, entry.matterId);
+  if (entry.matterId) await matterWriteAccessFor(db, actor, entry.matterId);
   if (entry.receivedAt && depositedAt < entry.receivedAt) {
     throw new ValidationError("The deposit date cannot be before the received date.");
   }
@@ -1339,7 +1341,7 @@ export async function requestTrustDisbursement(db: Db, actor: Actor, input: Requ
     throw new ValidationError("A general-account destination only applies to fees, disbursement reimbursement or inadvertent correction paid to the firm.");
   }
   if (input.generalAccountId) await requireSlice2(db);
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   if (input.idempotencyKey) {
     const existing = await db.trustWithdrawalRequest.findFirst({
       where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
@@ -1495,7 +1497,7 @@ export async function approveTrustDisbursement(
       // non-permitted purpose, and permitted purposes still need the
       // firm general account as payee.
       assertTrustToGeneralPurpose(request.purposeCode, request.payeeType);
-      await matterAccessFor(tx, actor, request.matterId);
+      await matterWriteAccessFor(tx, actor, request.matterId);
       await lockScopes(tx, actor.organizationId, {
         accountId: request.financialAccountId, clientId: request.clientId, matterId: request.matterId,
       });
@@ -1644,7 +1646,7 @@ async function decideRequest(
     if (!mustBeSecondPerson && request.requestedById !== actor.userId && !actor.roles.includes("Firm Owner")) {
       throw new ValidationError("Only the requester or the Firm Owner can cancel this withdrawal request.");
     }
-    await matterAccessFor(tx, actor, request.matterId);
+    await matterWriteAccessFor(tx, actor, request.matterId);
     if (request.reservation?.status === "active") {
       await tx.trustReservation.update({
         where: { id: request.reservation.id },
@@ -1760,7 +1762,7 @@ export async function reverseTrustEntry(
       if (original.postedById === actor.userId && original.direction === "disbursement") {
         throw new ValidationError("You posted this disbursement — a second licensee must reverse it.");
       }
-      if (original.matterId) await matterAccessFor(tx, actor, original.matterId);
+      if (original.matterId) await matterWriteAccessFor(tx, actor, original.matterId);
       await lockScopes(tx, actor.organizationId, {
         accountId: original.financialAccountId,
         clientId: original.clientId ?? undefined, matterId: original.matterId ?? undefined,

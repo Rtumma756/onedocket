@@ -5,12 +5,12 @@
 // createMatter refuses a client whose conflict check has not passed.
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, nextMatterReference, requireOrgPermission, ValidationError,
-  visibleMattersWhere, type Actor, type Db,
+  matterAccessFor, matterWriteAccessFor, nextMatterReference, requireOrgPermission,
+  ValidationError, visibleMattersWhere, type Actor, type Db,
 } from "../access";
 import { emitOutboxEvent } from "./api-platform";
 import { assertConflictGateForClient } from "./conflict-engine";
-import { CONFLICT_QUARANTINE_LABEL, CONFLICT_QUARANTINE_STATUS } from "../screening-labels";
+import { CONFLICT_QUARANTINE_STATUS } from "../screening-labels";
 import { escapeLikePattern } from "../utils";
 
 export const MATTER_CLASSIFICATIONS = [
@@ -135,10 +135,7 @@ export async function createMatter(db: Db, actor: Actor, input: CreateMatterInpu
 
 export async function updateMatter(db: Db, actor: Actor, matterId: string, input: Partial<CreateMatterInput>) {
   requireOrgPermission(actor, "matters", "write");
-  const { matter } = await matterAccessFor(db, actor, matterId);
-  if (matter.status === CONFLICT_QUARANTINE_STATUS) {
-    throw new ValidationError(CONFLICT_QUARANTINE_LABEL);
-  }
+  const { matter } = await matterWriteAccessFor(db, actor, matterId);
   const title = (input.title ?? matter.title).trim();
   if (!title) throw new ValidationError("Enter a matter title.", { title: "Enter a matter title." });
   const updated = await db.matter.update({
@@ -170,14 +167,11 @@ export async function updateMatter(db: Db, actor: Actor, matterId: string, input
 /** Close a matter — an audited event; the matter stays readable. */
 export async function closeMatter(db: Db, actor: Actor, matterId: string) {
   requireOrgPermission(actor, "matters", "write");
-  const { matter } = await matterAccessFor(db, actor, matterId);
+  // Write access: a quarantined (restored/imported) matter cannot be
+  // closed to launder it into the ordinary reopen path — release goes
+  // through the lawyer-clearance gate in reopenMatter only.
+  const { matter } = await matterWriteAccessFor(db, actor, matterId);
   if (matter.status === "closed") throw new ValidationError("This matter is already closed.");
-  // A quarantined (restored/imported) matter cannot be closed to
-  // launder it into the ordinary reopen path — release goes through
-  // the lawyer-clearance gate in reopenMatter only.
-  if (matter.status === CONFLICT_QUARANTINE_STATUS) {
-    throw new ValidationError(CONFLICT_QUARANTINE_LABEL);
-  }
   const updated = await db.matter.update({ where: { id: matter.id }, data: { status: "closed", closedAt: new Date() } });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
@@ -202,11 +196,15 @@ export async function closeMatter(db: Db, actor: Actor, matterId: string) {
 }
 
 /** Reopen a closed matter — an audited event. Also the ONLY release
- *  path for a conflict-quarantined restored/imported matter: release
- *  requires the client's conflict check to have passed AND a
- *  lawyer-cleared conflict case in this firm (mandatory gate). The
- *  same gate applies to reopening any closed matter whose client
- *  has not passed, so import-then-close-then-reopen cannot bypass it. */
+ *  path for a conflict-quarantined restored/imported matter. The
+ *  mandatory gate ALWAYS applies — quarantined or closed, legacy
+ *  client check passed or not: reopening requires the client's
+ *  conflict check to have passed AND a lawyer-cleared conflict case
+ *  in this firm. An imported closed matter whose client later
+ *  legacy-passes (e.g. zero-match auto-pass by a non-lawyer) must
+ *  NOT reopen without that lawyer clearance (QA HIGH, 2026-12-20:
+ *  imported-closed laundering). The system never clears an intake
+ *  by itself. */
 export async function reopenMatter(db: Db, actor: Actor, matterId: string) {
   requireOrgPermission(actor, "matters", "write");
   const { matter } = await matterAccessFor(db, actor, matterId);
@@ -218,16 +216,16 @@ export async function reopenMatter(db: Db, actor: Actor, matterId: string) {
     where: { id: matter.clientId, organizationId: actor.organizationId },
   });
   if (!client) throw new ValidationError("That matter's client does not exist in your firm.");
-  if (quarantined || client.conflictCheckStatus !== "passed") {
-    if (client.conflictCheckStatus !== "passed") {
-      throw new ValidationError(
-        `The conflict check for ${client.name} has not passed (status: ${client.conflictCheckStatus}). ` +
-        "Run the conflict check in Conflicts and have a lawyer record the clearance decision before opening this matter. " +
-        "The system never clears an intake by itself.",
-      );
-    }
-    await assertConflictGateForClient(db, actor, client.name);
+  if (client.conflictCheckStatus !== "passed") {
+    throw new ValidationError(
+      `The conflict check for ${client.name} has not passed (status: ${client.conflictCheckStatus}). ` +
+      "Run the conflict check in Conflicts and have a lawyer record the clearance decision before opening this matter. " +
+      "The system never clears an intake by itself.",
+    );
   }
+  // ALWAYS — even for a closed matter with a legacy pass. A legacy
+  // pass is not a lawyer clearance and never opens a matter alone.
+  await assertConflictGateForClient(db, actor, client.name);
   const updated = await db.matter.update({ where: { id: matter.id }, data: { status: "reopened", closedAt: null } });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
@@ -242,10 +240,7 @@ export async function addParticipant(
   input: { userId?: string; contactId?: string; role: string; permissions?: string[] },
 ) {
   requireOrgPermission(actor, "matters", "write");
-  const { matter } = await matterAccessFor(db, actor, matterId);
-  if (matter.status === CONFLICT_QUARANTINE_STATUS) {
-    throw new ValidationError(CONFLICT_QUARANTINE_LABEL);
-  }
+  const { matter } = await matterWriteAccessFor(db, actor, matterId);
   if (!input.userId && !input.contactId) throw new ValidationError("Choose a firm user or an external contact to add.");
   if (input.userId) {
     const u = await db.user.findFirst({ where: { id: input.userId, organizationId: actor.organizationId } });
@@ -274,7 +269,7 @@ export async function removeParticipant(db: Db, actor: Actor, participantId: str
     where: { id: participantId, matter: { organizationId: actor.organizationId } },
   });
   if (!p) throw new ValidationError("That participant does not exist.");
-  await matterAccessFor(db, actor, p.matterId);
+  await matterWriteAccessFor(db, actor, p.matterId);
   await db.matterParticipant.delete({ where: { id: p.id } });
   await writeAuditEvent(db, {
     organizationId: actor.organizationId, actorId: actor.userId,
@@ -288,10 +283,7 @@ export async function removeParticipant(db: Db, actor: Actor, participantId: str
  *  client portal can only ever query audience=client rows). */
 export async function addMatterNote(db: Db, actor: Actor, matterId: string, body: string, audience: "internal" | "client" = "internal") {
   requireOrgPermission(actor, "matters", "write");
-  const access = await matterAccessFor(db, actor, matterId);
-  if (access.matter.status === CONFLICT_QUARANTINE_STATUS) {
-    throw new ValidationError(CONFLICT_QUARANTINE_LABEL);
-  }
+  const access = await matterWriteAccessFor(db, actor, matterId);
   if (audience === "client" && !access.canSeeInternalNotes) {
     throw new ValidationError("Only the responsible lawyer can share a note with the client.");
   }

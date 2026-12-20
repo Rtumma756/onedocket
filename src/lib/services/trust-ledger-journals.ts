@@ -4,7 +4,7 @@
 import type { Prisma } from "@prisma/client";
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere,
+  matterWriteAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere,
   type Actor, type Db,
 } from "../access";
 import { canApproveTrustWithdrawal, hasPermission, PermissionDeniedError } from "../permissions";
@@ -279,7 +279,7 @@ export async function assignQuarantine(
   input: { quarantineId: string; matterId: string; financialAccountId: string },
 ) {
   requireOrgPermission(actor, "trust", "write");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   return inTx(db, async (tx) => {
     const row = await tx.trustMigrationQuarantine.findFirst({
       where: { id: input.quarantineId, organizationId: actor.organizationId, status: "quarantined" },

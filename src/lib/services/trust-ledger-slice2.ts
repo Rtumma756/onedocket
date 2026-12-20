@@ -4,9 +4,8 @@
 import type { Prisma } from "@prisma/client";
 import { writeAuditEvent } from "../audit";
 import {
-  matterAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere,
-  type Actor, type Db,
-} from "../access";
+  matterWriteAccessFor, requireOrgPermission, ValidationError, visibleMattersWhere,
+  type Actor, type Db, assertMatterNotQuarantined } from "../access";
 import { canApproveTrustWithdrawal, hasPermission, PermissionDeniedError } from "../permissions";
 import {
   DISABLED_DISBURSEMENT_METHOD_LABELS, GENERAL_DISBURSEMENT_PURPOSES,
@@ -124,8 +123,8 @@ export async function requestTrustTransfer(db: Db, actor: Actor, input: RequestT
   if (input.fromMatterId === input.toMatterId && input.fromFinancialAccountId === input.toFinancialAccountId) {
     throw new ValidationError("That transfer goes nowhere — same matter and same account. Choose a different destination matter or account.");
   }
-  const fromAccess = await matterAccessFor(db, actor, input.fromMatterId);
-  const toAccess = await matterAccessFor(db, actor, input.toMatterId);
+  const fromAccess = await matterWriteAccessFor(db, actor, input.fromMatterId);
+  const toAccess = await matterWriteAccessFor(db, actor, input.toMatterId);
   if (input.idempotencyKey) {
     const existing = await db.trustTransfer.findFirst({
       where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },
@@ -219,8 +218,8 @@ export async function approveTrustTransfer(db: Db, actor: Actor, transferId: str
       if (transfer.requestedById === actor.userId) {
         throw new ValidationError("You requested this transfer — a second licensee must approve it. Dual control means the requester cannot approve their own transfer.");
       }
-      await matterAccessFor(tx, actor, transfer.fromMatterId);
-      await matterAccessFor(tx, actor, transfer.toMatterId);
+      await matterWriteAccessFor(tx, actor, transfer.fromMatterId);
+      await matterWriteAccessFor(tx, actor, transfer.toMatterId);
       await lockScopes(tx, actor.organizationId, {
         accountIds: [transfer.fromFinancialAccountId, transfer.toFinancialAccountId],
         clientIds: [transfer.fromClientId, transfer.toClientId],
@@ -310,7 +309,8 @@ async function decideTransfer(
     if (status === "cancelled" && transfer.requestedById !== actor.userId && !actor.roles.includes("Firm Owner")) {
       throw new ValidationError("Only the requester or the Firm Owner can cancel this transfer.");
     }
-    await matterAccessFor(tx, actor, transfer.fromMatterId);
+    await matterWriteAccessFor(tx, actor, transfer.fromMatterId);
+    await matterWriteAccessFor(tx, actor, transfer.toMatterId);
     if (transfer.reservationId) {
       await tx.trustReservation.updateMany({
         where: { id: transfer.reservationId, status: "active" },
@@ -545,7 +545,7 @@ export async function postGeneralEntry(db: Db, actor: Actor, input: PostGeneralE
   }
   let clientId: string | null = null;
   if (input.matterId) {
-    const access = await matterAccessFor(db, actor, input.matterId);
+    const access = await matterWriteAccessFor(db, actor, input.matterId);
     clientId = access.matter.clientId;
   }
   if (input.idempotencyKey) {
@@ -586,6 +586,7 @@ export async function postGeneralEntry(db: Db, actor: Actor, input: PostGeneralE
         select: { id: true, matterId: true, clientId: true },
       });
       if (!invoice) throw new ValidationError("That invoice is not in your firm.");
+      await assertMatterNotQuarantined(tx, actor.organizationId, invoice.matterId);
       if (input.matterId && invoice.matterId !== input.matterId) {
         throw new ValidationError("That invoice belongs to a different matter.");
       }
@@ -658,7 +659,7 @@ export async function reverseGeneralEntry(
     if (original.postedById === actor.userId && original.direction === "disbursement") {
       throw new ValidationError("You posted this disbursement — a second licensee must reverse it.");
     }
-    if (original.matterId) await matterAccessFor(tx, actor, original.matterId);
+    if (original.matterId) await matterWriteAccessFor(tx, actor, original.matterId);
     const reversal = await tx.generalLedgerEntry.create({
       data: {
         organizationId: actor.organizationId, financialAccountId: original.financialAccountId,
@@ -853,7 +854,7 @@ export async function createReferralFeeEntry(db: Db, actor: Actor, input: Create
   if (!input.disclosureEvidenceNote?.trim()) {
     throw new ValidationError("Record the client disclosure evidence for this referral fee.", { disclosureEvidenceNote: "Disclosure evidence is required." });
   }
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   if (input.idempotencyKey) {
     const existing = await db.referralFeeEntry.findFirst({
       where: { organizationId: actor.organizationId, idempotencyKey: input.idempotencyKey },

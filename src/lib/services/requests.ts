@@ -7,7 +7,7 @@
 // lawyer (actionRef dedupe, same pattern as the docket escalation).
 // A request never writes to the ledger, never creates a deadline.
 import { writeAuditEvent } from "../audit";
-import { ValidationError, matterAccessFor, requireOrgPermission, visibleMattersWhere, type Actor, type Db } from "../access";
+import { ValidationError, matterAccessFor, matterWriteAccessFor, requireOrgPermission, visibleMattersWhere, type Actor, type Db, assertMatterNotQuarantined } from "../access";
 import { PermissionDeniedError } from "../permissions";
 import { notifyUser } from "./notifications";
 import { requireClientActor } from "./portal";
@@ -105,7 +105,7 @@ export async function createClientRequest(
   // matters.write); gating on matters.write refused their submits
   // while the thread page still showed them the form.
   requireOrgPermission(actor, "requests", "write");
-  const access = await matterAccessFor(db, actor, input.matterId);
+  const access = await matterWriteAccessFor(db, actor, input.matterId);
   if (access.matter.status === "closed") throw new ValidationError("This case is closed — new requests cannot be created.");
   if (!REQUEST_KINDS.includes(input.kind as (typeof REQUEST_KINDS)[number])) {
     throw new ValidationError("Choose what kind of request this is.");
@@ -202,6 +202,7 @@ export async function submitClientRequest(
     include: { matter: { select: { reference: true, responsibleLawyerId: true } } },
   });
   if (!row) throw new PermissionDeniedError("requests.write", "That request does not exist for you.");
+  await assertMatterNotQuarantined(db, actor.organizationId, row.matterId);
   if (row.status === "completed") throw new ValidationError("This requirement is already completed.");
   if (row.status === "cancelled") throw new ValidationError("This requirement is no longer needed.");
   const updated = await db.clientRequest.update({
@@ -231,7 +232,7 @@ export async function completeClientRequest(db: Db, actor: Actor, requestId: str
     include: { matter: { select: { reference: true } } },
   });
   if (!row) throw new ValidationError("That request does not exist in your firm.");
-  await matterAccessFor(db, actor, row.matterId);
+  await matterWriteAccessFor(db, actor, row.matterId);
   if (row.status !== "submitted") throw new ValidationError("Only a submitted response can be marked completed.");
   const updated = await db.clientRequest.update({
     where: { id: row.id }, data: { status: "completed", completedAt: new Date(), completedById: actor.userId },
@@ -253,6 +254,7 @@ export async function reopenClientRequest(db: Db, actor: Actor, requestId: strin
   }
   const row = await db.clientRequest.findFirst({ where: { id: requestId, organizationId: actor.organizationId } });
   if (!row) throw new ValidationError("That request does not exist in your firm.");
+  await assertMatterNotQuarantined(db, actor.organizationId, row.matterId);
   if (row.status !== "completed") throw new ValidationError("Only a completed requirement can be reopened.");
   const updated = await db.clientRequest.update({
     where: { id: row.id },
@@ -275,6 +277,7 @@ export async function cancelClientRequest(db: Db, actor: Actor, requestId: strin
   }
   const row = await db.clientRequest.findFirst({ where: { id: requestId, organizationId: actor.organizationId } });
   if (!row) throw new ValidationError("That request does not exist in your firm.");
+  await assertMatterNotQuarantined(db, actor.organizationId, row.matterId);
   if (row.status === "completed") throw new ValidationError("A completed requirement cannot be cancelled.");
   if (row.status === "cancelled") throw new ValidationError("This requirement is already cancelled.");
   const updated = await db.clientRequest.update({
@@ -293,6 +296,7 @@ export async function cancelClientRequest(db: Db, actor: Actor, requestId: strin
 
 /** Auto-cancel open requests when a matter closes (spec §6, edge 21). */
 export async function cancelRequestsOnMatterClose(db: Db, actor: Actor, matterId: string): Promise<number> {
+  await assertMatterNotQuarantined(db, actor.organizationId, matterId);
   const rows = await db.clientRequest.findMany({
     where: { matterId, status: { in: ["open", "submitted"] } },
   });

@@ -40,6 +40,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   }).safeParse(await req.json().catch(() => null));
   if (!body.success) return apiError(400, "invalid_body", "Check the changes and try again.");
   const db = getDb();
+  // Conflict-quarantine freeze: no edit/protected-settle on an event
+  // linked to a quarantined matter until lawyer clearance.
+  if (m.matterId) {
+    const { assertMatterNotQuarantined, ValidationError } = await import("@/lib/access");
+    try { await assertMatterNotQuarantined(db, gate.actor.organizationId, m.matterId); }
+    catch (e) {
+      if (e instanceof ValidationError) return apiError(403, "conflict_quarantine", e.message);
+      throw e;
+    }
+  }
   const hasEdit = Boolean(body.data.title || body.data.startsAt || body.data.endsAt);
 
   // Protected records (QA D-5, Gate G3): the ONLY permitted actions are
@@ -95,11 +105,14 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const effectiveMatterId = body.data.matterId !== undefined ? body.data.matterId : m.matterId;
   if (body.data.matterId !== undefined) {
     if (body.data.matterId) {
-      const { matterAccessFor } = await import("@/lib/access");
+      const { matterWriteAccessFor, ValidationError } = await import("@/lib/access");
       try {
-        const { matter } = await matterAccessFor(db, gate.actor, body.data.matterId);
+        const { matter } = await matterWriteAccessFor(db, gate.actor, body.data.matterId);
         matterReference = matter.reference;
-      } catch { return apiError(403, "matter_forbidden", "You are not assigned to that matter."); }
+      } catch (e) {
+        if (e instanceof ValidationError) return apiError(403, "conflict_quarantine", e.message);
+        return apiError(403, "matter_forbidden", "You are not assigned to that matter.");
+      }
     }
     await db.connectEventMapping.update({ where: { id }, data: { matterId: body.data.matterId } });
     if (!hasEdit) return NextResponse.json({ ok: true });
@@ -155,6 +168,14 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const { id } = await params;
   const m = await ownMapping(gate.actor, id);
   if (!m) return apiError(404, "not_found", "Event not found.");
+  if (m.matterId) {
+    const { assertMatterNotQuarantined, ValidationError } = await import("@/lib/access");
+    try { await assertMatterNotQuarantined(getDb(), gate.actor.organizationId, m.matterId); }
+    catch (e) {
+      if (e instanceof ValidationError) return apiError(403, "conflict_quarantine", e.message);
+      throw e;
+    }
+  }
   if (m.protectedRecord) return apiError(403, "protected_record", "Protected court dates and deadlines cannot be deleted through calendar sync.");
   const blocked = writeBlock(m);
   if (blocked) return apiError(400, "mode_blocks_export", blocked);

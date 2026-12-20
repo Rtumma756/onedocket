@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { writeAuditEvent } from "../audit";
-import { ValidationError, requireOrgPermission, type Actor, type Db } from "../access";
+import { ValidationError, requireOrgPermission, type Actor, type Db, assertMatterNotQuarantined } from "../access";
 import { PermissionDeniedError } from "../permissions";
 import { runConflictCheck } from "./clients";
 import { createMatter, addParticipant } from "./matters";
@@ -631,6 +631,7 @@ export async function setRetainerRequirement(db: Db, actor: Actor, intakeId: str
     });
     return { intake: updated, retainer: null };
   }
+  await assertMatterNotQuarantined(db, actor.organizationId, intake.matterId);
   const existing = await db.retainer.findFirst({ where: { matterId: intake.matterId } });
   if (existing) throw new ValidationError("This matter already has a retainer.");
   const retainer = await db.retainer.create({
