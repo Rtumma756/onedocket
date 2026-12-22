@@ -21,11 +21,19 @@
 //
 // Only GET requests are redirected: server actions (e.g. the
 // sign-out form, which POSTs to the current page) must reach their
-// handler. API routes are outside the matcher and enforce their own
-// service-level gates (e.g. the document download route).
+// handler. API routes enforce their own service-level gates (e.g.
+// the document download route).
+//
+// Audit fix 2026-12-21: the matcher also covers /api/* so mutating
+// cookie-authenticated API calls get a CSRF/origin check and a
+// declared body-size cap (src/lib/http-security.ts) before any
+// handler runs. Provider-signed webhooks and the Bearer-key v1 API
+// are exempt (no ambient cookie authority). The session/DB lookup
+// below still runs only for GET /app page requests.
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, getSessionContext } from "./lib/auth";
 import { getDb } from "./lib/db";
+import { exceedsBodyCap, isCrossSiteRequest } from "./lib/http-security";
 import { isPendingExternalAllowedPath } from "./lib/portal-access";
 
 // Portal routes an external user may open. Everything else under
@@ -50,8 +58,25 @@ function isPortalPath(pathname: string): boolean {
 }
 
 export async function proxy(req: NextRequest): Promise<NextResponse> {
-  if (req.method !== "GET") return NextResponse.next();
   const { pathname } = req.nextUrl;
+  if (pathname.startsWith("/api/") && req.method !== "GET" && req.method !== "HEAD") {
+    if (
+      isCrossSiteRequest({
+        method: req.method,
+        pathname,
+        origin: req.headers.get("origin"),
+        host: req.headers.get("x-forwarded-host") ?? req.headers.get("host"),
+        secFetchSite: req.headers.get("sec-fetch-site"),
+      })
+    ) {
+      return NextResponse.json({ error: "Cross-site request refused." }, { status: 403 });
+    }
+    if (exceedsBodyCap(pathname, req.headers.get("content-length"))) {
+      return NextResponse.json({ error: "Request body too large." }, { status: 413 });
+    }
+    return NextResponse.next();
+  }
+  if (req.method !== "GET" || !pathname.startsWith("/app")) return NextResponse.next();
   const token = req.cookies.get(SESSION_COOKIE)?.value;
   if (!token) return NextResponse.next();
   let roles: string[];
@@ -81,5 +106,5 @@ export async function proxy(req: NextRequest): Promise<NextResponse> {
 }
 
 export const config = {
-  matcher: ["/app/:path*"],
+  matcher: ["/app/:path*", "/api/:path*"],
 };

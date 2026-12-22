@@ -44,7 +44,7 @@ export function AppNav({ items, orientation }: { items: AppNavItem[]; orientatio
               // whole page — Sign out and body text ran off the right edge).
               // whitespace-nowrap keeps each short label on one line.
               className={cn(
-                "flex min-w-0 flex-1 flex-col items-center gap-0.5 whitespace-nowrap px-2 py-1 text-[11px] hover:no-underline",
+                "flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 whitespace-nowrap px-2 py-1 text-[11px] hover:no-underline",
                 active ? "font-semibold text-[#1d4ed8]" : "text-[#5b6577]",
               )}
             >
@@ -67,7 +67,7 @@ export function AppNav({ items, orientation }: { items: AppNavItem[]; orientatio
             href={item.href}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "flex items-center gap-2.5 rounded-full px-3 py-2 text-sm transition-colors duration-200 hover:no-underline",
+              "flex min-h-[44px] items-center gap-2.5 rounded-full px-3 py-2 text-sm transition-colors duration-200 hover:no-underline",
               active ? "bg-[#1d4ed8] font-semibold text-white shadow-[0_8px_20px_-8px_rgba(29,78,216,0.65)]" : "text-[#1a2233] hover:bg-white/80",
             )}
           >

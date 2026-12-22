@@ -72,6 +72,13 @@
 
   body {
     margin: 0;
+    /* Audit 2026-12-21: no horizontal page scroll at phone/tablet
+       widths; `clip` (unlike hidden) keeps position: sticky working. */
+    overflow-x: clip;
+  }
+
+  img, video, svg {
+    max-width: 100%;
   }
 
   h1 {
