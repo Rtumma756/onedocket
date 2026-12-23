@@ -602,7 +602,9 @@ export function sessionCookie(token: string): string {
 }
 
 export function clearSessionCookie(): string {
-  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Expires=Thu, 01 Jan 1970 00:00:00 GMT${
+    process.env.NODE_ENV === "production" ? "; Secure" : ""
+  }`;
 }
 
 export { getDb };

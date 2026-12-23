@@ -39,7 +39,7 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
   return (
     <input
       className={cn(
-        "h-10 w-full rounded-[12px] border border-[#d9dee6] bg-white px-3 text-[15px] text-[#1a2233] shadow-[inset_0_1px_2px_rgba(16,24,40,0.04)] transition-[border-color,box-shadow] duration-200",
+        "h-10 min-h-[44px] w-full rounded-[12px] border border-[#d9dee6] bg-white px-3 text-[15px] text-[#1a2233] shadow-[inset_0_1px_2px_rgba(16,24,40,0.04)] transition-[border-color,box-shadow] duration-200",
         "placeholder:text-[#8a94a6] focus:border-[#1d4ed8] focus:outline-none focus:ring-4 focus:ring-[#1d4ed8]/15",
         "disabled:bg-[#f2f4f7] disabled:text-[#8a94a6]",
         className,
