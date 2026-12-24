@@ -1,7 +1,11 @@
 // SecurCase Phase 4b — shared form components for server actions.
 // ActionForm wraps a server action with useActionState: on failure it
-// shows the plain-words error at the top and field errors beside the
-// affected field. On success (non-redirect actions) it renders the
+// shows the plain-words error in a focused alert directly above the
+// submit button (where the user just tapped — a summary at the top of
+// a long form is off-screen on a 390px phone and reads as a silent
+// refusal, Slice 3 UAT Dec 23) and field errors beside the affected
+// field, wired with aria-invalid/aria-describedby. On success
+// (non-redirect actions) it renders the
 // action's message (BUG 5 fix round) — a silent success looks broken.
 // On failure the submitted values are preserved (BUG 6 fix round):
 // the server re-render resets uncontrolled inputs to their defaults
@@ -11,13 +15,16 @@
 // inputs excepted — browsers never allow setting those).
 "use client";
 
-import { createContext, useActionState, useContext, useEffect, useRef, type ReactNode } from "react";
+import { createContext, useActionState, useContext, useEffect, useId, useRef, type ReactNode } from "react";
 import type { ActionState } from "@/lib/action-helpers";
 import { Button, Callout } from "./primitives";
 
 type FormAction = (state: ActionState, formData: FormData) => Promise<ActionState>;
 
 const FormStateContext = createContext<ActionState>({ ok: false });
+// Unique-per-form prefix so field-error ids (aria-describedby targets)
+// never collide when the same field name repeats across forms on a page.
+const FormIdContext = createContext("");
 
 // Lets a form that submits without ActionForm (e.g. the create-retainer
 // card, which must own its submit so the confirmation survives the form
@@ -30,10 +37,13 @@ export function useFormState(): ActionState {
 
 export function FormFieldError({ name }: { name: string }) {
   const state = useFormState();
+  const prefix = useContext(FormIdContext);
   const msg = state.fieldErrors?.[name];
   if (!msg) return null;
+  // No role="alert" here: the form-level alert announces the refusal
+  // once; this text is the aria-describedby target for its input.
   return (
-    <p className="mt-1 text-[13px] font-medium text-[#b42318]" role="alert">
+    <p id={`${prefix}field-error-${name}`} className="mt-1 break-words text-[13px] font-medium text-[#b42318]">
       {msg}
     </p>
   );
@@ -78,12 +88,18 @@ export function ActionForm({
 }) {
   const [state, formAction, pending] = useActionState(action, { ok: false });
   const formRef = useRef<HTMLFormElement>(null);
+  const alertRef = useRef<HTMLDivElement>(null);
+  const idPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, "") + "-";
   const submittedRef = useRef<FormData | null>(null);
   const reportedRef = useRef<ActionState | null>(null);
 
   // Capture what the user submitted, then dispatch.
   const submit = (fd: FormData) => {
     submittedRef.current = fd;
+    formRef.current?.querySelectorAll("[aria-invalid]").forEach((el) => {
+      el.removeAttribute("aria-invalid");
+      el.removeAttribute("aria-describedby");
+    });
     formAction(fd);
   };
 
@@ -102,9 +118,23 @@ export function ActionForm({
   // form fields so valid work is not lost. Runs only on an error state;
   // a success leaves the form as the action left it.
   useEffect(() => {
-    if (!state.error || !submittedRef.current) return;
+    if (!state.error) return;
     const form = formRef.current;
     if (!form) return;
+    // Land the user on the refusal: focus + scroll the alert (above
+    // the submit button) into view instead of leaving them staring
+    // at an unchanged form. preventScroll avoids a double jump when
+    // scrollIntoView is available.
+    const alert = alertRef.current;
+    if (alert) {
+      if (typeof alert.scrollIntoView === "function") {
+        alert.scrollIntoView({ block: "center", behavior: "smooth" });
+        alert.focus({ preventScroll: true });
+      } else {
+        alert.focus();
+      }
+    }
+    if (!submittedRef.current) return;
     const fd = submittedRef.current;
     for (const el of Array.from(form.elements)) {
       const input = el as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
@@ -118,31 +148,43 @@ export function ActionForm({
       } else {
         input.value = String(fd.get(input.name) ?? "");
       }
+      if (state.fieldErrors?.[input.name]) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", `${idPrefix}field-error-${input.name}`);
+      }
     }
-  }, [state]);
+  }, [state, idPrefix]);
 
   return (
     <FormStateContext.Provider value={state}>
-      <form ref={formRef} action={submit} encType={encType} className={className}>
-        {state.error && (
-          <div className="mb-4">
-            <Callout tone="amber">
+      <FormIdContext.Provider value={idPrefix}>
+        <form ref={formRef} action={submit} encType={encType} className={className}>
+          {children}
+          {state.error && (
+            <div
+              ref={alertRef}
+              role="alert"
+              tabIndex={-1}
+              className="sc-soft mb-4 max-w-full break-words rounded-[16px] border border-[#f0b8b2] bg-[#fef3f2] px-4 py-3.5 text-[15px] text-[#7a271a] outline-none focus-visible:ring-2 focus-visible:ring-[#b42318]"
+            >
               <strong>{state.error}</strong>
-            </Callout>
-          </div>
-        )}
-        {state.ok && state.message && (
-          <div className="mb-4">
-            <Callout tone="green">
-              <span role="status">{state.message}</span>
-            </Callout>
-          </div>
-        )}
-        {children}
-        <Button type="submit" disabled={pending} variant={buttonVariant} className={buttonClassName}>
-          {pending ? "Saving…" : submitLabel}
-        </Button>
-      </form>
+              <span className="mt-1 block text-[13px]">
+                Nothing was saved. Your entries are still here — fix the highlighted field and try again.
+              </span>
+            </div>
+          )}
+          {state.ok && state.message && (
+            <div className="mb-4">
+              <Callout tone="green">
+                <span role="status">{state.message}</span>
+              </Callout>
+            </div>
+          )}
+          <Button type="submit" disabled={pending} variant={buttonVariant} className={buttonClassName}>
+            {pending ? "Saving…" : submitLabel}
+          </Button>
+        </form>
+      </FormIdContext.Provider>
     </FormStateContext.Provider>
   );
 }

@@ -72,6 +72,30 @@ function block(code: string, message: string): never {
   throw new Slice3BlockError(code, message);
 }
 
+/** Form fields each hard-block code belongs beside, so a refusal is
+ *  shown next to the input to fix — not only as a form-level message
+ *  a phone user can miss (Slice 3 UAT, Dec 23: 9-digit credit
+ *  account refused silently). "masked" guards three masked-account
+ *  inputs across the create and confirmation forms; only the field
+ *  present in the submitted form renders its error. Codes with no
+ *  single field (overdraw, dual control, state) map to none and
+ *  surface through the form-level alert alone. */
+const SLICE3_FIELD_ERROR_FIELDS: Record<string, string[]> = {
+  masked: ["creditAccountMasked", "destinationAccountMasked", "debitAccountMasked"],
+  credit: ["creditInstitution", "creditAccountHolder"],
+  amount: ["amount"],
+  method: ["method"],
+  method_unavailable: ["method"],
+  purpose: ["purposeCode"],
+  tie: ["matterClient", "debitAccountId"],
+  signature: ["signature"],
+};
+export function slice3FieldErrors(code: string, message: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const field of SLICE3_FIELD_ERROR_FIELDS[code] ?? []) out[field] = message;
+  return out;
+}
+
 export interface Slice3Actor { userId: string; isLicensee: boolean; roles: string[] }
 
 export interface Requisition {
@@ -446,7 +470,7 @@ export function createRequisition(
     block("credit", "Name the credit institution and account holder.");
   }
   if (!/^\D{0,4}\d{2,4}$/.test(input.creditAccountMasked.trim()) || input.creditAccountMasked.replace(/\D/g, "").length > 4) {
-    block("masked", "Store only the last 4 digits of the credit account (masked) — never the full account number.");
+    block("masked", "Not saved — enter only the last 4 digits of the credit account (for example ••4821). Never enter the full account number.");
   }
   if (!input.purposeCode.trim()) block("purpose", "Purpose is mandatory on every trust disbursement.");
   // H2: sequence derives from the highest existing number as well
@@ -711,10 +735,10 @@ export function recordConfirmation(
   if (input.amountCents <= 0n) block("amount", "Blocked: a bank confirmation amount must be greater than zero.");
   if (!input.destinationInstitution.trim()) block("destination", "Record the destination institution shown on the bank confirmation.");
   if (!maskedDigits(input.destinationAccountMasked) || input.destinationAccountMasked.replace(/\D/g, "").length > 4) {
-    block("masked", "Record only the last 4 digits of the destination account from the confirmation — never the full account number.");
+    block("masked", "Not saved — enter only the last 4 digits of the destination account from the confirmation. Never enter the full account number.");
   }
   if (!maskedDigits(input.debitAccountMasked) || input.debitAccountMasked.replace(/\D/g, "").length > 4) {
-    block("masked", "Record only the last 4 digits of the debit trust account from the confirmation.");
+    block("masked", "Not saved — enter only the last 4 digits of the debit trust account from the confirmation. Never enter the full account number.");
   }
   if (torontoDateString(input.bankExecutedAt) > torontoDateString(now ?? new Date())) {
     block("future_confirmation", "Blocked: the bank confirmation execution date cannot be in the future.");

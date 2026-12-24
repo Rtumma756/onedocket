@@ -35,7 +35,7 @@ import {
   assertNoOverdraw, recordConfirmation as coreConfirmation, recordEvent,
   rejectRequisition as coreReject, reviewConfirmation as coreReview,
   revokeSigningAuthority as coreRevoke, signRequisition as coreSign,
-  signedMonthsFromState, Slice3BlockError, torontoBankingDaysBetween,
+  signedMonthsFromState, Slice3BlockError, slice3FieldErrors, torontoBankingDaysBetween,
   type Availability, type Slice3Actor, type Slice3State,
 } from "./trust-slice3-core";
 
@@ -225,7 +225,12 @@ async function slice3Actor(db: Db, actor: Actor): Promise<Slice3Actor> {
 }
 
 function toValidation(e: unknown): never {
-  if (e instanceof Slice3BlockError) throw new ValidationError(e.message);
+  // Keep the block code's field mapping: dropping it here is what
+  // made refusals (e.g. a 9-digit credit account) surface nowhere
+  // beside the field the user must fix (Slice 3 UAT, Dec 23).
+  if (e instanceof Slice3BlockError) {
+    throw new ValidationError(e.message, slice3FieldErrors(e.code, e.message));
+  }
   throw e;
 }
 

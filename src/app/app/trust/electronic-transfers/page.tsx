@@ -11,7 +11,7 @@ import { getDb, isDatabaseConfigured } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { guardPage, requireOrgPermission } from "@/lib/access";
 import { PageHeader, Callout, Card, EmptyState, Field, Pill } from "@/components/ui/primitives";
-import { ActionForm } from "@/components/ui/forms";
+import { ActionForm, FormFieldError } from "@/components/ui/forms";
 import { DbNotConnected } from "@/components/ui/db-not-connected";
 import { fmtCents, listFinancialAccounts } from "@/lib/services/trust-ledger";
 import { listTrustOverview } from "@/lib/services/trust";
@@ -132,6 +132,7 @@ async function Content() {
               </Field>
               <Field label="Amount ($)" htmlFor="f9-amount">
                 <input name="amount" id="f9-amount" inputMode="decimal" required placeholder="1250.50" className={inputCls} />
+                <FormFieldError name="amount" />
               </Field>
               <Field label="Method" htmlFor="f9-method">
                 <select name="method" id="f9-method" className={inputCls}>
@@ -159,12 +160,15 @@ async function Content() {
               </Field>
               <Field label="Credit institution" htmlFor="f9-inst">
                 <input name="creditInstitution" id="f9-inst" required className={inputCls} />
+                <FormFieldError name="creditInstitution" />
               </Field>
-              <Field label="Credit account (last 4 only)" htmlFor="f9-masked">
-                <input name="creditAccountMasked" id="f9-masked" required placeholder="••4821" className={inputCls} />
+              <Field label="Credit account (last 4 only)" htmlFor="f9-masked" hint="Last 4 digits only, e.g. ••4821 — never the full account number.">
+                <input name="creditAccountMasked" id="f9-masked" required placeholder="••4821" autoComplete="off" className={inputCls} />
+                <FormFieldError name="creditAccountMasked" />
               </Field>
               <Field label="Credit account holder" htmlFor="f9-holder">
                 <input name="creditAccountHolder" id="f9-holder" required className={inputCls} />
+                <FormFieldError name="creditAccountHolder" />
               </Field>
               <Field label="Purpose detail" htmlFor="f9-detail">
                 <input name="purposeDetail" id="f9-detail" className={inputCls} />
@@ -320,13 +324,15 @@ async function Content() {
                           <input name="amount" id={`conf-amt-${r.id}`} inputMode="decimal" required className={inputCls} />
                         </Field>
                         <Field label="Debit account (masked)" htmlFor={`conf-debit-${r.id}`}>
-                          <input name="debitAccountMasked" id={`conf-debit-${r.id}`} required className={inputCls} />
+                          <input name="debitAccountMasked" id={`conf-debit-${r.id}`} required placeholder="••4821" autoComplete="off" className={inputCls} />
+                          <FormFieldError name="debitAccountMasked" />
                         </Field>
                         <Field label="Destination institution" htmlFor={`conf-inst-${r.id}`}>
                           <input name="destinationInstitution" id={`conf-inst-${r.id}`} required className={inputCls} />
                         </Field>
                         <Field label="Destination account (masked)" htmlFor={`conf-dest-${r.id}`}>
-                          <input name="destinationAccountMasked" id={`conf-dest-${r.id}`} required className={inputCls} />
+                          <input name="destinationAccountMasked" id={`conf-dest-${r.id}`} required placeholder="••4821" autoComplete="off" className={inputCls} />
+                          <FormFieldError name="destinationAccountMasked" />
                         </Field>
                         <Field label="Bank executed date" htmlFor={`conf-date-${r.id}`}>
                           <input name="bankExecutedAt" id={`conf-date-${r.id}`} type="date" className={inputCls} />
